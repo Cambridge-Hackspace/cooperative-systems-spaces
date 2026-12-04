@@ -421,9 +421,11 @@ async fn the_offline_device_surface_is_exactly_this_narrow() {
     // the current versions is Public, and not counted here.
     // 243 = 240 + #256 part 2's three kiosk routes (Auth, with
     // visitor_kiosks.manage checked in the handler): list, create, change.
-    assert_eq!(jwt_routes, 243, "JWT-authenticated routes");
+    // 246 = 243 + #256 part 6's three: the visits, a visit's record, and its
+    // media (visitors.read and visitors.media checked in the handler).
+    assert_eq!(jwt_routes, 246, "JWT-authenticated routes");
     assert_eq!(CREDS.iter().filter(|c| c.shape_only).count(), 3);
-    assert_eq!(asserted_pairs(), 243 * 7 + (22 + 6) * 3);
+    assert_eq!(asserted_pairs(), 246 * 7 + (22 + 6) * 3);
 
     // And the rows that are *not* asserted here have somewhere to be. They are
     // the live-database tier's: a device or session token can only be rejected

@@ -8126,3 +8126,122 @@ impl DatabaseManager {
         .map_err(DatabaseError::Diesel)
     }
 }
+
+// ---------------------------------------------------------------------------
+// Reading visits (#256, part 6)
+// ---------------------------------------------------------------------------
+
+/// A visit as the list shows it: with its kiosk's name.
+pub struct VisitRow {
+    pub visit: crate::models::Visit,
+    pub kiosk_name: String,
+}
+
+/// One agreement of a visit, with the version it names.
+pub struct AgreementRow {
+    pub answer: String,
+    pub sha256: String,
+    pub version: crate::models::VisitorDocumentVersion,
+    pub slug: String,
+}
+
+impl DatabaseManager {
+    /// Visits, newest first: up to `limit`, made before `before` when given.
+    pub fn list_visits(
+        &self,
+        limit: i64,
+        before: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<Vec<VisitRow>, DatabaseError> {
+        use crate::schema::{visitor_kiosks, visits};
+        let mut conn = self.get_connection()?;
+        let mut q = visits::table
+            .inner_join(visitor_kiosks::table)
+            .select((crate::models::Visit::as_select(), visitor_kiosks::name))
+            .order((visits::created_at.desc(), visits::id.desc()))
+            .limit(limit)
+            .into_boxed();
+        if let Some(b) = before {
+            q = q.filter(visits::created_at.lt(b));
+        }
+        Ok(q.load::<(crate::models::Visit, String)>(&mut conn)
+            .map_err(DatabaseError::Diesel)?
+            .into_iter()
+            .map(|(visit, kiosk_name)| VisitRow { visit, kiosk_name })
+            .collect())
+    }
+
+    pub fn get_visit(&self, id: uuid::Uuid) -> Result<VisitRow, DatabaseError> {
+        use crate::schema::{visitor_kiosks, visits};
+        let mut conn = self.get_connection()?;
+        let (visit, kiosk_name) = visits::table
+            .inner_join(visitor_kiosks::table)
+            .filter(visits::id.eq(id))
+            .select((crate::models::Visit::as_select(), visitor_kiosks::name))
+            .first::<(crate::models::Visit, String)>(&mut conn)
+            .map_err(DatabaseError::Diesel)?;
+        Ok(VisitRow { visit, kiosk_name })
+    }
+
+    /// What a visit agreed to, each with the exact version it names, in the
+    /// order the kiosk showed them.
+    pub fn visit_agreements(&self, id: uuid::Uuid) -> Result<Vec<AgreementRow>, DatabaseError> {
+        use crate::schema::{visit_agreements, visitor_document_versions, visitor_documents};
+        let mut conn = self.get_connection()?;
+        Ok(visit_agreements::table
+            .inner_join(visitor_document_versions::table)
+            .inner_join(
+                visitor_documents::table
+                    .on(visitor_documents::id.eq(visit_agreements::document_id)),
+            )
+            .filter(visit_agreements::visit_id.eq(id))
+            .order((
+                visitor_documents::position.asc(),
+                visitor_documents::slug.asc(),
+            ))
+            .select((
+                visit_agreements::answer,
+                visit_agreements::sha256,
+                crate::models::VisitorDocumentVersion::as_select(),
+                visitor_documents::slug,
+            ))
+            .load::<(
+                String,
+                String,
+                crate::models::VisitorDocumentVersion,
+                String,
+            )>(&mut conn)
+            .map_err(DatabaseError::Diesel)?
+            .into_iter()
+            .map(|(answer, sha256, version, slug)| AgreementRow {
+                answer,
+                sha256,
+                version,
+                slug,
+            })
+            .collect())
+    }
+
+    /// Which media a visit has: "signature", and "photo" when one was taken.
+    pub fn visit_media_kinds(&self, id: uuid::Uuid) -> Result<Vec<String>, DatabaseError> {
+        use crate::schema::visit_media;
+        let mut conn = self.get_connection()?;
+        visit_media::table
+            .filter(visit_media::visit_id.eq(id))
+            .select(visit_media::kind)
+            .order(visit_media::kind.desc())
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// One sealed blob of a visit; not found, as a 404, when it has none.
+    pub fn visit_media(&self, id: uuid::Uuid, kind: &str) -> Result<Vec<u8>, DatabaseError> {
+        use crate::schema::visit_media;
+        let mut conn = self.get_connection()?;
+        visit_media::table
+            .filter(visit_media::visit_id.eq(id))
+            .filter(visit_media::kind.eq(kind))
+            .select(visit_media::sealed)
+            .first(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+}

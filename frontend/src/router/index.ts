@@ -245,6 +245,19 @@ const router = createRouter({
       },
     },
     {
+      // #256 part 6: the visits made at the kiosks, and the record of one.
+      path: '/admin/visitors/visits',
+      name: 'admin-visits',
+      component: () => import('@/views/VisitsView.vue'),
+      meta: { requiresAuth: true, requiredRole: UserRole.Admin },
+    },
+    {
+      path: '/admin/visitors/visits/:id',
+      name: 'admin-visit',
+      component: () => import('@/views/VisitRecordView.vue'),
+      meta: { requiresAuth: true, requiredRole: UserRole.Admin },
+    },
+    {
       // #256: the visitor kiosk's own screen. Signed in as a paired device,
       // never as a member, and shown without the site's navigation.
       path: '/visitor-kiosk',

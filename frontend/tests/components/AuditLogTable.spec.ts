@@ -259,7 +259,7 @@ describe('the event-type filter', () => {
   // transactional-email options came with six, so the ratchet there still reads
   // 57. An option added without a server variant would be caught by the other
   // file's first test instead.
-  it('offers forty-two of the event types the server can write', async () => {
+  it('offers forty-three of the event types the server can write', async () => {
     const w = await table()
     const offered = w
       .findAll('select option')
@@ -302,8 +302,10 @@ describe('the event-type filter', () => {
         'changed it" must be answerable from the log. ' +
         'To forty-two with visit_recorded and the two visitor-kiosk types (#256): ' +
         '"who signed in at the front door last Tuesday" is the question the kiosk ' +
-        'exists to answer.'
-    ).toHaveLength(42)
+        'exists to answer. ' +
+        "To forty-three with visit_media_viewed (#256): a view of a visitor's " +
+        'signature or photo is recorded so that "who looked" can be asked.'
+    ).toHaveLength(43)
   })
 
   it('titles every option it does offer', async () => {

@@ -6,7 +6,12 @@
         <li>Visitors</li>
       </ul>
     </div>
-    <h1 class="text-3xl font-bold mb-1">Visitor documents</h1>
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+      <h1 class="text-3xl font-bold">Visitor documents</h1>
+      <router-link to="/admin/visitors/visits" class="btn btn-sm" data-test="to-visits"
+        >The visits</router-link
+      >
+    </div>
     <p class="text-base-content/70 mb-6">
       What guests read at the visitor kiosk: the expectations for guests, a liability waiver, image
       consent, or anything else. Each change of wording is saved as a new version and the old ones
