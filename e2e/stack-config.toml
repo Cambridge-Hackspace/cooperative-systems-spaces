@@ -468,3 +468,8 @@ minors = "guardian"
 minor_question = "Are you under 18?"
 minor_refusal = "Visitors under 18 need to come with a member."
 photo_notice = "photo-notice"
+# Seconds, so the visitors stage can watch the sweep: it waits past
+# keep_visits before sweeping.
+keep_visits = "20s"
+keep_signatures = "0s"
+keep_photos = "0s"

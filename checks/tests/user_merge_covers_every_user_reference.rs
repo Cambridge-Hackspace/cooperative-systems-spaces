@@ -29,7 +29,21 @@ fn references_from_migrations() -> BTreeSet<(String, String)> {
         let Ok(sql) = std::fs::read_to_string(migration.join("up.sql")) else {
             continue;
         };
+        scan_migration(&sql, &mut refs);
+    }
+    refs
+}
+
+/// One migration's effect on the set of `users(id)` references: the columns
+/// it adds that reference users, less the ones it drops.
+fn scan_migration(sql: &str, refs: &mut BTreeSet<(String, String)>) {
+    {
         let mut current_table: Option<String> = None;
+        // An `ALTER TABLE x` whose clauses run on over the lines below it
+        // (#256 part 5 added three columns in one), until its `;`. Read a line
+        // at a time without this, an `ADD COLUMN ... REFERENCES users` on a
+        // continuation line was not seen, and the merge would have left it.
+        let mut current_alter: Option<String> = None;
         for raw in sql.lines() {
             let line = raw.trim();
             if line.starts_with("--") {
@@ -57,10 +71,36 @@ fn references_from_migrations() -> BTreeSet<(String, String)> {
                 refs.retain(|(t, _)| t != &name);
                 continue;
             }
+            if let Some(table) = current_alter.clone() {
+                let clause = upper.trim_end_matches([',', ';']);
+                let words: Vec<&str> = clause.split_whitespace().collect();
+                if words.first() == Some(&"DROP") && words.get(1) == Some(&"COLUMN") {
+                    refs.remove(&(
+                        table.clone(),
+                        words.get(2).unwrap_or(&"").to_ascii_lowercase(),
+                    ));
+                } else if words.first() == Some(&"ADD")
+                    && words.get(1) == Some(&"COLUMN")
+                    && upper.contains("REFERENCES USERS")
+                {
+                    refs.insert((
+                        table.clone(),
+                        words.get(2).unwrap_or(&"").to_ascii_lowercase(),
+                    ));
+                }
+                if line.ends_with(';') {
+                    current_alter = None;
+                }
+                continue;
+            }
             if let Some(rest) = upper.strip_prefix("ALTER TABLE ") {
                 let mut words = rest.split_whitespace();
                 let table = words.next().unwrap_or("").to_ascii_lowercase();
                 let rest: Vec<&str> = words.collect();
+                if rest.is_empty() && !line.ends_with(';') {
+                    current_alter = Some(table);
+                    continue;
+                }
                 if rest.first() == Some(&"DROP") && rest.get(1) == Some(&"COLUMN") {
                     let col = rest
                         .get(2)
@@ -94,7 +134,6 @@ fn references_from_migrations() -> BTreeSet<(String, String)> {
             }
         }
     }
-    refs
 }
 
 /// Every `(...)` tuple in a slice literal, as the quoted strings it holds, in
@@ -182,6 +221,26 @@ fn the_scan_discriminates() {
             "{t}.{c} missing from the scan"
         );
     }
+    // A multi-line ALTER TABLE: the reference on a continuation line is
+    // found, and one dropped the same way is let go.
+    let mut multi = BTreeSet::new();
+    scan_migration(
+        "ALTER TABLE visits\n    ADD COLUMN held_at TIMESTAMPTZ,\n    ADD COLUMN held_by UUID REFERENCES users(id) ON DELETE SET NULL,\n    ADD COLUMN hold_reason TEXT;\n",
+        &mut multi,
+    );
+    assert_eq!(
+        multi.into_iter().collect::<Vec<_>>(),
+        vec![("visits".to_string(), "held_by".to_string())]
+    );
+    let mut dropped = BTreeSet::from([("visits".to_string(), "held_by".to_string())]);
+    scan_migration(
+        "ALTER TABLE visits\n    DROP COLUMN hold_reason,\n    DROP COLUMN held_by;\n",
+        &mut dropped,
+    );
+    assert!(
+        dropped.is_empty(),
+        "a column dropped in a multi-line ALTER TABLE is still reported"
+    );
     // Downward: a table dropped later is not reported. training_records was
     // created with two user references and dropped in 2026-09-13.
     assert!(

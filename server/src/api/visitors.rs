@@ -56,6 +56,9 @@ pub fn admin_routes() -> Router<AppState> {
         .route("/visits", get(list_visits))
         .route("/visits/{id}", get(visit_record))
         .route("/visits/{id}/media/{kind}", get(visit_media))
+        .route("/visits/{id}/hold", post(hold_visit).delete(release_visit))
+        .route("/removed", get(list_removed))
+        .route("/sweep", post(run_sweep))
 }
 
 /// Mounted at `/api/visitors`: a kiosk's display, on its device token.
@@ -850,6 +853,9 @@ fn visit_summary(row: &crate::database::VisitRow) -> serde_json::Value {
         "minor": v.minor,
         "guardian_name": v.guardian_name,
         "photo_status": v.photo_status,
+        "held_at": v.held_at,
+        "hold_reason": v.hold_reason,
+        "media_removed_at": v.media_removed_at,
     })
 }
 
@@ -957,4 +963,102 @@ async fn visit_media(
         bytes,
     )
         .into_response())
+}
+
+// ---------------------------------------------------------------------------
+// Retention and holds (#256, part 5)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct HoldRequest {
+    pub reason: String,
+}
+
+/// POST /api/admin/visitors/visits/{id}/hold -- keep a visit whole, whatever
+/// retention says, until released. A reason is required: a hold is for an
+/// incident, and says which.
+async fn hold_visit(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<HoldRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    needs(&state, &user, "visitors.hold", "Holding a visit").await?;
+    let reason = req.reason.trim();
+    if reason.is_empty() || reason.chars().count() > 500 {
+        return Err(ApiError::BadRequest(
+            "A hold needs a reason of at most 500 characters".to_string(),
+        ));
+    }
+    let visit = state
+        .db
+        .set_visit_hold(id, Some((user.0.id, reason.to_string())))?;
+    audit(
+        &state,
+        AuditEventType::VisitHeld,
+        user.0.id,
+        serde_json::json!({ "visit_id": id, "reason": reason }),
+    );
+    Ok(Json(ApiResponse::success(serde_json::json!({
+        "id": visit.id, "held_at": visit.held_at, "hold_reason": visit.hold_reason,
+    }))))
+}
+
+/// DELETE /api/admin/visitors/visits/{id}/hold -- let retention apply again.
+async fn release_visit(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    needs(&state, &user, "visitors.hold", "Releasing a visit").await?;
+    let visit = state.db.set_visit_hold(id, None)?;
+    audit(
+        &state,
+        AuditEventType::VisitReleased,
+        user.0.id,
+        serde_json::json!({ "visit_id": id }),
+    );
+    Ok(Json(ApiResponse::success(serde_json::json!({
+        "id": visit.id, "held_at": visit.held_at,
+    }))))
+}
+
+/// GET /api/admin/visitors/removed -- the visits retention removed: that
+/// there was one, when, where, and when it went. Nothing about who.
+async fn list_removed(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<impl IntoResponse, ApiError> {
+    needs(&state, &user, "visitors.read", "Seeing the visits").await?;
+    let rows: Vec<serde_json::Value> = state
+        .db
+        .list_visit_tombstones(200)?
+        .into_iter()
+        .map(|(visit_id, kiosk_id, visited_at, removed_at, reason)| {
+            serde_json::json!({
+                "visit_id": visit_id, "kiosk_id": kiosk_id, "visited_at": visited_at,
+                "removed_at": removed_at, "reason": reason,
+            })
+        })
+        .collect();
+    Ok(Json(ApiResponse::success(rows)))
+}
+
+/// POST /api/admin/visitors/sweep -- run the retention sweep now, as the
+/// daily run would, and say what it removed.
+async fn run_sweep(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<impl IntoResponse, ApiError> {
+    needs(
+        &state,
+        &user,
+        "visitors.hold",
+        "Running the retention sweep",
+    )
+    .await?;
+    let counts =
+        crate::visit_sweep::VisitSweep::new(state.db.clone(), state.config_manager.clone())
+            .sweep_once(Some(user.0.id))?;
+    Ok(Json(ApiResponse::success(counts)))
 }

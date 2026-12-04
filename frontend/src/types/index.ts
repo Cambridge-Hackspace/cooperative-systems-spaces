@@ -1143,6 +1143,20 @@ export interface VisitSummary {
   minor: boolean
   guardian_name: string | null
   photo_status: 'taken' | 'denied' | 'unavailable' | null
+  /** Held against retention (part 5): kept whole until released. */
+  held_at: string | null
+  hold_reason: string | null
+  /** When retention last removed its signature or photo. */
+  media_removed_at: string | null
+}
+
+/** A visit retention removed: that there was one, and when. Nothing about who. */
+export interface VisitTombstone {
+  visit_id: string
+  kiosk_id: string | null
+  visited_at: string
+  removed_at: string
+  reason: string
 }
 
 /** One document a visit agreed to, word for word, as it agreed to it. */

@@ -8245,3 +8245,150 @@ impl DatabaseManager {
             .map_err(DatabaseError::Diesel)
     }
 }
+
+// ---------------------------------------------------------------------------
+// Retention and holds (#256, part 5)
+// ---------------------------------------------------------------------------
+
+/// What one sweep removed.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct SweepCounts {
+    pub visits: usize,
+    pub signatures: usize,
+    pub photos: usize,
+}
+
+impl DatabaseManager {
+    /// Hold a visit against retention, or release it (`reason` None). Not
+    /// found, as a 404, for a visit that is not there.
+    pub fn set_visit_hold(
+        &self,
+        id: uuid::Uuid,
+        hold: Option<(uuid::Uuid, String)>,
+    ) -> Result<crate::models::Visit, DatabaseError> {
+        use crate::schema::visits;
+        let mut conn = self.get_connection()?;
+        let (at, by, reason) = match hold {
+            Some((by, reason)) => (Some(chrono::Utc::now()), Some(by), Some(reason)),
+            None => (None, None, None),
+        };
+        diesel::update(visits::table.find(id))
+            .set((
+                visits::held_at.eq(at),
+                visits::held_by.eq(by),
+                visits::hold_reason.eq(reason),
+            ))
+            .returning(crate::models::Visit::as_returning())
+            .get_result(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// One retention sweep, in one transaction: the signatures and photos of
+    /// visits made before their cutoffs go, and the visits made before
+    /// theirs go too, leaving a tombstone each. A held visit keeps all of
+    /// it. `None` for a cutoff keeps that kind forever.
+    pub fn sweep_visits(
+        &self,
+        visits_before: Option<chrono::DateTime<chrono::Utc>>,
+        signatures_before: Option<chrono::DateTime<chrono::Utc>>,
+        photos_before: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<SweepCounts, DatabaseError> {
+        use crate::schema::{visit_media, visit_tombstones, visits};
+        let mut conn = self.get_connection()?;
+        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            let now = chrono::Utc::now();
+            let mut counts = SweepCounts::default();
+            for (kind, before, count) in [
+                (
+                    crate::visits::media_kind::SIGNATURE,
+                    signatures_before,
+                    &mut counts.signatures,
+                ),
+                (
+                    crate::visits::media_kind::PHOTO,
+                    photos_before,
+                    &mut counts.photos,
+                ),
+            ] {
+                let Some(before) = before else { continue };
+                let gone: Vec<uuid::Uuid> = visits::table
+                    .filter(visits::created_at.lt(before))
+                    .filter(visits::held_at.is_null())
+                    .select(visits::id)
+                    .load(conn)?;
+                let removed: Vec<uuid::Uuid> = diesel::delete(
+                    visit_media::table
+                        .filter(visit_media::kind.eq(kind))
+                        .filter(visit_media::visit_id.eq_any(&gone)),
+                )
+                .returning(visit_media::visit_id)
+                .get_results(conn)?;
+                *count = removed.len();
+                diesel::update(visits::table.filter(visits::id.eq_any(&removed)))
+                    .set(visits::media_removed_at.eq(Some(now)))
+                    .execute(conn)?;
+            }
+            if let Some(before) = visits_before {
+                let gone: Vec<(uuid::Uuid, uuid::Uuid, chrono::DateTime<chrono::Utc>)> =
+                    visits::table
+                        .filter(visits::created_at.lt(before))
+                        .filter(visits::held_at.is_null())
+                        .select((visits::id, visits::kiosk_id, visits::created_at))
+                        .load(conn)?;
+                let stones: Vec<_> = gone
+                    .iter()
+                    .map(|(id, kiosk, at)| {
+                        (
+                            visit_tombstones::visit_id.eq(*id),
+                            visit_tombstones::kiosk_id.eq(Some(*kiosk)),
+                            visit_tombstones::visited_at.eq(*at),
+                            visit_tombstones::removed_at.eq(now),
+                            visit_tombstones::reason.eq(crate::visits::tombstone_reason::RETENTION),
+                        )
+                    })
+                    .collect();
+                diesel::insert_into(visit_tombstones::table)
+                    .values(&stones)
+                    .execute(conn)?;
+                let ids: Vec<uuid::Uuid> = gone.iter().map(|(id, _, _)| *id).collect();
+                counts.visits =
+                    diesel::delete(visits::table.filter(visits::id.eq_any(&ids))).execute(conn)?;
+            }
+            Ok(counts)
+        })
+        .map_err(DatabaseError::Diesel)
+    }
+
+    /// The visits removed by retention, newest removal first.
+    pub fn list_visit_tombstones(
+        &self,
+        limit: i64,
+    ) -> Result<
+        Vec<(
+            uuid::Uuid,
+            Option<uuid::Uuid>,
+            chrono::DateTime<chrono::Utc>,
+            chrono::DateTime<chrono::Utc>,
+            String,
+        )>,
+        DatabaseError,
+    > {
+        use crate::schema::visit_tombstones;
+        let mut conn = self.get_connection()?;
+        visit_tombstones::table
+            .order((
+                visit_tombstones::removed_at.desc(),
+                visit_tombstones::visited_at.desc(),
+            ))
+            .limit(limit)
+            .select((
+                visit_tombstones::visit_id,
+                visit_tombstones::kiosk_id,
+                visit_tombstones::visited_at,
+                visit_tombstones::removed_at,
+                visit_tombstones::reason,
+            ))
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+}

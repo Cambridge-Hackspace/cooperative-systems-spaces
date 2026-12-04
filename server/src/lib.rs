@@ -63,6 +63,7 @@ pub mod stripe;
 pub mod tool_billing;
 pub mod toolguard_broadcast;
 pub mod user_merge;
+pub mod visit_sweep;
 pub mod visitor_documents;
 pub mod visits;
 

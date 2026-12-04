@@ -29,6 +29,7 @@
               <router-link :to="`/admin/visitors/visits/${v.id}`" class="link">{{
                 v.visitor_name
               }}</router-link>
+              <span v-if="v.held_at" class="badge badge-info ml-1" data-test="held">held</span>
               <span v-if="v.minor" class="badge badge-warning ml-1"
                 >under 18, signed by {{ v.guardian_name }}</span
               >
@@ -39,6 +40,20 @@
         </tbody>
       </table>
     </div>
+    <section class="mt-8" data-test="retention">
+      <h2 class="text-xl font-semibold mb-2">Removed by retention</h2>
+      <p class="text-sm text-base-content/70 mb-2">
+        Visits are kept as long as the space's settings say, then removed by a daily sweep, except
+        any that are held. What was removed is listed here, without who.
+      </p>
+      <button class="btn btn-sm mb-2" data-test="sweep" @click="sweep">Run the sweep now</button>
+      <span v-if="swept" class="ml-2 text-sm" data-test="swept">{{ swept }}</span>
+      <ul class="text-sm">
+        <li v-for="t in removed" :key="t.visit_id" :data-test="`removed-${t.visit_id}`">
+          A visit on {{ when(t.visited_at) }}, removed {{ when(t.removed_at) }}
+        </li>
+      </ul>
+    </section>
     <button
       v-if="more"
       class="btn btn-sm mt-4"
@@ -54,13 +69,31 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { visitsApi } from '@/utils/api'
-import type { VisitSummary } from '@/types'
+import type { VisitSummary, VisitTombstone } from '@/types'
 
 const PAGE = 50
 const visits = ref<VisitSummary[]>([])
 const loading = ref(false)
 const more = ref(false)
 const error = ref('')
+const removed = ref<VisitTombstone[]>([])
+const swept = ref('')
+
+async function loadRemoved() {
+  const r = await visitsApi.removed()
+  if (r.success && r.data) removed.value = r.data
+}
+
+async function sweep() {
+  const r = await visitsApi.sweep()
+  if (r.success && r.data) {
+    swept.value = `Removed ${r.data.visits} visit(s), ${r.data.signatures} signature(s) and ${r.data.photos} photo(s).`
+    error.value = ''
+    await Promise.all([load(), loadRemoved()])
+  } else {
+    error.value = r.error || 'The sweep did not run'
+  }
+}
 
 const when = (iso: string) =>
   new Date(iso).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })
@@ -86,5 +119,5 @@ async function load(older = false) {
   }
 }
 
-onMounted(() => load())
+onMounted(() => Promise.all([load(), loadRemoved()]))
 </script>

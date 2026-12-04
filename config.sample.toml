@@ -583,3 +583,11 @@ minor_refusal = "Visitors under 18 need to come with a member. Please ask one."
 # taken when they sign in. A kiosk set to take photos takes none while this
 # document is missing or retired.
 photo_notice = "photo-notice"
+# How long visits, their signatures and their photos are kept: 365d, 12h, 30m
+# or 45s; empty keeps them forever. A daily sweep removes what is older --
+# except visits an admin holds, for an incident -- and a removed visit leaves
+# a record that there was one. How long a waiver must be kept depends on where
+# the space is; ask someone qualified.
+keep_visits = ""
+keep_signatures = ""
+keep_photos = ""

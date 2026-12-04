@@ -8,7 +8,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 
-const api = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn() }))
+const api = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), hold: vi.fn(), release: vi.fn() }))
 vi.mock('@/utils/api', () => ({ visitsApi: api }))
 vi.mock('vue-router', async () => {
   const actual = await vi.importActual<Record<string, unknown>>('vue-router')
@@ -42,6 +42,9 @@ const record = (over: Record<string, unknown> = {}) => ({
   guardian_name: null,
   photo_status: 'taken',
   client_time: null,
+  held_at: null,
+  hold_reason: null,
+  media_removed_at: null,
   agreements: [
     agreement(),
     agreement({
@@ -57,7 +60,9 @@ const record = (over: Record<string, unknown> = {}) => ({
   ...over,
 })
 
-beforeEach(() => api.get.mockReset())
+beforeEach(() => {
+  for (const m of Object.values(api)) m.mockReset()
+})
 
 const mountIt = async () => {
   const w = mount(VisitRecordView, { global: { stubs } })
@@ -111,5 +116,33 @@ describe('VisitRecordView', () => {
     expect(w.get('[data-test="minor"]').text()).toContain('Grace')
     expect(w.get('[data-test="no-photo"]').text()).toContain('camera was refused')
     expect(w.find('[data-test="media-photo"]').exists()).toBe(false)
+  })
+
+  it('holds a visit with its reason, and releases it', async () => {
+    api.get.mockResolvedValue({ success: true, data: record() })
+    api.hold.mockResolvedValue({
+      success: true,
+      data: { id: 'v1', held_at: '2026-12-05T00:00:00Z', hold_reason: 'the broken window' },
+    })
+    api.release.mockResolvedValue({ success: true, data: { id: 'v1', held_at: null } })
+    const w = await mountIt()
+    await w.get('#hold-reason').setValue('  the broken window ')
+    await w.get('[data-test="hold"] form').trigger('submit')
+    await flushPromises()
+    expect(api.hold).toHaveBeenCalledWith('v1', 'the broken window')
+    expect(w.get('[data-test="held"]').text()).toContain('the broken window')
+    await w.get('[data-test="release"]').trigger('click')
+    await flushPromises()
+    expect(api.release).toHaveBeenCalledWith('v1')
+    expect(w.find('[data-test="held"]').exists()).toBe(false)
+  })
+
+  it('says when retention removed its media', async () => {
+    api.get.mockResolvedValue({
+      success: true,
+      data: record({ media: [], media_removed_at: '2026-12-05T03:00:00Z' }),
+    })
+    const w = await mountIt()
+    expect(w.get('[data-test="media-removed"]').text()).toContain('Retention removed')
   })
 })

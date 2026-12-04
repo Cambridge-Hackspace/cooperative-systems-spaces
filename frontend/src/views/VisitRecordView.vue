@@ -18,6 +18,28 @@
           >Under 18: signed for by {{ visit.guardian_name }}.</span
         >
       </p>
+      <div class="mb-4 print:hidden" data-test="hold">
+        <p v-if="visit.held_at" class="alert alert-info" data-test="held">
+          Held since {{ when(visit.held_at) }}: {{ visit.hold_reason }}. Retention keeps it whole
+          until it is released.
+          <button class="btn btn-sm" data-test="release" @click="release">Release</button>
+        </p>
+        <form v-else class="flex flex-wrap gap-2" @submit.prevent="hold">
+          <input
+            id="hold-reason"
+            v-model="holdReason"
+            class="input input-bordered input-sm flex-1"
+            placeholder="Why it is kept: the incident"
+            required
+          />
+          <button class="btn btn-sm" type="submit" data-test="hold-button">
+            Hold it against retention
+          </button>
+        </form>
+      </div>
+      <p v-if="visit.media_removed_at" class="mb-4 text-sm" data-test="media-removed">
+        Retention removed its signature or photo on {{ when(visit.media_removed_at) }}.
+      </p>
       <p v-if="visit.email || visit.phone" class="mb-4 text-sm">
         {{ [visit.email, visit.phone].filter(Boolean).join(' · ') }}
       </p>
@@ -87,6 +109,30 @@ const visit = ref<VisitRecord | null>(null)
 const error = ref('')
 /** Media is fetched only when asked for: every view is audited. */
 const shown = reactive<Record<string, boolean>>({})
+const holdReason = ref('')
+
+async function hold() {
+  if (!visit.value) return
+  const r = await visitsApi.hold(visit.value.id, holdReason.value.trim())
+  if (r.success && r.data) {
+    visit.value = { ...visit.value, held_at: r.data.held_at, hold_reason: r.data.hold_reason }
+    holdReason.value = ''
+    error.value = ''
+  } else {
+    error.value = r.error || 'The visit was not held'
+  }
+}
+
+async function release() {
+  if (!visit.value) return
+  const r = await visitsApi.release(visit.value.id)
+  if (r.success) {
+    visit.value = { ...visit.value, held_at: null, hold_reason: null }
+    error.value = ''
+  } else {
+    error.value = r.error || 'The visit was not released'
+  }
+}
 
 const allVerified = computed(() => visit.value?.agreements.every((a) => a.verified) ?? true)
 const when = (iso: string) =>

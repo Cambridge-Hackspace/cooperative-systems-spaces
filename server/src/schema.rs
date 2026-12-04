@@ -1241,6 +1241,20 @@ diesel::table! {
         client_time -> Nullable<Timestamptz>,
         created_at -> Timestamptz,
         photo_status -> Nullable<Text>,
+        held_at -> Nullable<Timestamptz>,
+        held_by -> Nullable<Uuid>,
+        hold_reason -> Nullable<Text>,
+        media_removed_at -> Nullable<Timestamptz>,
+    }
+}
+
+diesel::table! {
+    visit_tombstones (visit_id) {
+        visit_id -> Uuid,
+        kiosk_id -> Nullable<Uuid>,
+        visited_at -> Timestamptz,
+        removed_at -> Timestamptz,
+        reason -> Text,
     }
 }
 
@@ -1349,4 +1363,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     visits,
     visit_agreements,
     visit_media,
+    visit_tombstones,
 );
