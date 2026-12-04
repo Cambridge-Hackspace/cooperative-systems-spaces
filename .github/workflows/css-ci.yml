@@ -182,9 +182,16 @@ jobs:
       # expression -- and later versions stopped doing it, which is how the
       # disagreement was found. checks/tests/reaper_runs_what_ci_runs.rs asserts
       # the two pins stay equal.
+      #
+      # The input is `shfmt-version`. It was written `version`, which the action
+      # does not read, so for as long as this step existed it installed latest
+      # -- unnoticed until shfmt 3.15.0 (2026-12-01) formatted a script
+      # differently. The step after it proves what was installed, so a misnamed
+      # or ignored input fails here rather than as a formatting dispute.
       - uses: mfinelli/setup-shfmt@v3
         with:
-          version: '3.13.1'
+          shfmt-version: '3.13.1'
+      - run: test "$(shfmt --version)" = "v3.13.1"
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
       - run: ./e2e/lint.sh
