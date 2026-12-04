@@ -1,7 +1,7 @@
 <template>
   <div id="app" class="min-h-screen bg-base-100">
-    <!-- Navigation -->
-    <nav class="navbar bg-base-300 shadow-lg">
+    <!-- Navigation: not on a bare page, such as the visitor kiosk (#256) -->
+    <nav v-if="!bare" class="navbar bg-base-300 shadow-lg">
       <div class="navbar-start">
         <div class="dropdown">
           <div tabindex="0" role="button" class="btn btn-ghost lg:hidden">
@@ -181,7 +181,7 @@
     </main>
 
     <!-- Footer -->
-    <footer class="footer footer-center bg-base-300 text-base-content/70 p-6 text-sm">
+    <footer v-if="!bare" class="footer footer-center bg-base-300 text-base-content/70 p-6 text-sm">
       <nav class="flex flex-wrap items-center justify-center gap-x-2">
         <router-link to="/" class="link link-hover">Home</router-link>
         <span>|</span>
@@ -296,7 +296,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useConfigStore } from '@/stores/config'
 import type { Notification } from '@/types'
@@ -304,6 +304,10 @@ import { UserRole as UserRoleEnum } from '@/types'
 import { resolveTheme, onSystemThemeChange } from '@/utils/theme'
 
 const router = useRouter()
+// A page shown without the site's navigation: the visitor kiosk (#256), where
+// a visitor must not be able to wander into the rest of the site.
+const currentRoute = useRoute()
+const bare = computed(() => currentRoute.meta.bare === true)
 const authStore = useAuthStore()
 const configStore = useConfigStore()
 

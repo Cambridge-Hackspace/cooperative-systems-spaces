@@ -460,3 +460,10 @@ notify_per_app_per_hour = 1000
 # The visitor kiosk (#256), on for the visitors stage.
 [visitors]
 enabled = true
+# A fixed test key: these runs seal nothing anyone needs to keep.
+media_key = "5656565656565656565656565656565656565656565656565656565656565656"
+ask_email = "optional"
+ask_phone = "required"
+minors = "guardian"
+minor_question = "Are you under 18?"
+minor_refusal = "Visitors under 18 need to come with a member."

@@ -1,0 +1,471 @@
+<template>
+  <div class="min-h-screen bg-base-200 flex items-center justify-center p-4" data-test="kiosk">
+    <div class="card w-full max-w-2xl bg-base-100 shadow-xl">
+      <div class="card-body gap-4">
+        <div v-if="error" class="alert alert-error" role="alert" data-test="error">
+          <span>{{ error }}</span>
+        </div>
+
+        <!-- This screen is not yet a kiosk's display -->
+        <form v-if="step === 'pair'" class="space-y-3" data-test="pair" @submit.prevent="pair">
+          <h1 class="text-2xl font-bold">Set up this screen as a visitor kiosk</h1>
+          <p class="text-base-content/70">
+            An admin makes a pairing code under Admin → Visitors. Enter it here, then they choose
+            this screen as the kiosk's display.
+          </p>
+          <label class="form-control">
+            <span class="label-text">Pairing code</span>
+            <input id="pair-code" v-model="pairCode" class="input input-bordered" required />
+          </label>
+          <label class="form-control">
+            <span class="label-text">A name for this screen</span>
+            <input id="pair-name" v-model="pairName" class="input input-bordered" required />
+          </label>
+          <button class="btn btn-primary" type="submit" :disabled="busy">Pair this screen</button>
+        </form>
+
+        <div v-else-if="step === 'unbound'" class="space-y-3" data-test="unbound">
+          <h1 class="text-2xl font-bold">Paired</h1>
+          <p>
+            This screen is paired as <strong>{{ pairedName || 'a kiosk display' }}</strong
+            >. An admin now chooses it as a kiosk's display under Admin → Visitors.
+          </p>
+          <button class="btn" @click="load">It's done; check again</button>
+        </div>
+
+        <div v-else-if="step === 'loading'" class="flex justify-center py-12">
+          <span class="loading loading-spinner loading-lg"></span>
+        </div>
+
+        <div v-else-if="step === 'welcome'" class="text-center space-y-6" data-test="welcome">
+          <h1 class="text-3xl font-bold">Welcome to {{ view?.kiosk.name }}</h1>
+          <p class="text-lg">Visiting? Please sign in here. It takes a minute or two.</p>
+          <button class="btn btn-primary btn-lg" data-test="start" @click="start">Sign in</button>
+        </div>
+
+        <form
+          v-else-if="step === 'details'"
+          class="space-y-3"
+          data-test="details"
+          @submit.prevent="toDocuments"
+        >
+          <h2 class="text-2xl font-bold">About you</h2>
+          <label class="form-control">
+            <span class="label-text">Your name</span>
+            <input id="visitor-name" v-model="form.name" class="input input-bordered" required />
+          </label>
+          <label v-if="view?.ask_email !== 'off'" class="form-control">
+            <span class="label-text"
+              >Email{{ view?.ask_email === 'optional' ? ' (optional)' : '' }}</span
+            >
+            <input
+              id="visitor-email"
+              v-model="form.email"
+              type="email"
+              class="input input-bordered"
+              :required="view?.ask_email === 'required'"
+            />
+          </label>
+          <label v-if="view?.ask_phone !== 'off'" class="form-control">
+            <span class="label-text"
+              >Phone{{ view?.ask_phone === 'optional' ? ' (optional)' : '' }}</span
+            >
+            <input
+              id="visitor-phone"
+              v-model="form.phone"
+              type="tel"
+              class="input input-bordered"
+              :required="view?.ask_phone === 'required'"
+            />
+          </label>
+          <fieldset class="space-y-1">
+            <legend class="label-text">{{ view?.minor_question }}</legend>
+            <label class="label cursor-pointer justify-start gap-2">
+              <input v-model="form.minor" type="radio" :value="false" class="radio" />
+              <span>No</span>
+            </label>
+            <label class="label cursor-pointer justify-start gap-2">
+              <input
+                v-model="form.minor"
+                type="radio"
+                :value="true"
+                class="radio"
+                data-test="minor-yes"
+              />
+              <span>Yes</span>
+            </label>
+          </fieldset>
+          <p v-if="refused" class="alert alert-warning" data-test="refused">
+            {{ view?.minor_refusal }}
+          </p>
+          <label v-if="form.minor && !refused" class="form-control">
+            <span class="label-text">Your parent or guardian's name (they sign for you)</span>
+            <input
+              id="guardian-name"
+              v-model="form.guardian"
+              class="input input-bordered"
+              required
+            />
+          </label>
+          <div class="flex justify-between">
+            <button type="button" class="btn" @click="reset">Start over</button>
+            <button class="btn btn-primary" type="submit" :disabled="refused">Next</button>
+          </div>
+        </form>
+
+        <div v-else-if="step === 'document' && doc" class="space-y-3" data-test="document">
+          <p class="text-sm text-base-content/60">
+            {{ docIndex + 1 }} of {{ view?.documents.length }}
+          </p>
+          <h2 class="text-2xl font-bold">{{ doc.title }}</h2>
+          <!-- Rendered by the server with comrak, raw HTML never passed through:
+               see frontend/tests/structure/markdown-rendering.spec.ts. -->
+          <!-- eslint-disable vue/no-v-html -->
+          <div
+            ref="docBody"
+            class="prose max-w-none max-h-96 overflow-y-auto border rounded p-4"
+            data-test="document-body"
+            @scroll="checkRead"
+            v-html="doc.html"
+          ></div>
+          <!-- eslint-enable vue/no-v-html -->
+          <p v-if="!read" class="text-sm text-base-content/60">Scroll to the end to go on.</p>
+          <div class="flex flex-wrap justify-end gap-2">
+            <button class="btn" @click="reset">Start over</button>
+            <template v-if="doc.kind === 'required'">
+              <button
+                class="btn btn-primary"
+                :disabled="!read"
+                data-test="agree"
+                @click="answer('agreed')"
+              >
+                I agree
+              </button>
+            </template>
+            <template v-else-if="doc.kind === 'choice'">
+              <button class="btn" :disabled="!read" data-test="no" @click="answer('no')">No</button>
+              <button
+                class="btn btn-primary"
+                :disabled="!read"
+                data-test="yes"
+                @click="answer('yes')"
+              >
+                Yes
+              </button>
+            </template>
+            <button
+              v-else
+              class="btn btn-primary"
+              :disabled="!read"
+              data-test="continue"
+              @click="answer('shown')"
+            >
+              Continue
+            </button>
+          </div>
+        </div>
+
+        <div v-else-if="step === 'sign'" class="space-y-3" data-test="sign">
+          <h2 class="text-2xl font-bold">
+            {{ form.minor ? `${form.guardian}, please sign for ${form.name}` : 'Please sign' }}
+          </h2>
+          <canvas
+            ref="pad"
+            width="600"
+            height="200"
+            class="w-full border rounded bg-white touch-none"
+            data-test="pad"
+            @pointerdown="penDown"
+            @pointermove="penMove"
+            @pointerup="penUp"
+            @pointerleave="penUp"
+          ></canvas>
+          <div class="flex justify-between">
+            <button class="btn" data-test="clear" @click="clearPad">Clear</button>
+            <button
+              class="btn btn-primary"
+              :disabled="!drawn || busy"
+              data-test="submit"
+              @click="submit"
+            >
+              Sign in
+            </button>
+          </div>
+        </div>
+
+        <div v-else-if="step === 'done'" class="text-center space-y-4" data-test="done">
+          <h2 class="text-3xl font-bold">Thanks, {{ doneName }}. You're signed in.</h2>
+          <p>Enjoy your visit.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+
+interface KioskDocument {
+  slug: string
+  version_id: string
+  title: string
+  kind: 'required' | 'choice' | 'notice'
+  html: string
+  sha256: string
+}
+interface KioskView {
+  kiosk: { id: string; name: string }
+  documents: KioskDocument[]
+  ask_email: 'off' | 'optional' | 'required'
+  ask_phone: 'off' | 'optional' | 'required'
+  minors: 'guardian' | 'refuse'
+  minor_question: string
+  minor_refusal: string
+}
+type Step = 'pair' | 'unbound' | 'loading' | 'welcome' | 'details' | 'document' | 'sign' | 'done'
+
+/** Where this screen keeps its device token: the one thing it remembers. */
+const TOKEN_KEY = 'css-visitor-kiosk-token'
+const NAME_KEY = 'css-visitor-kiosk-name'
+/** An unfinished sign-in is wiped after this long untouched. */
+const IDLE_MS = 2 * 60 * 1000
+/** How long the thank-you stays up before the next visitor. */
+const DONE_MS = 8 * 1000
+
+const step = ref<Step>('loading')
+const view = ref<KioskView | null>(null)
+const error = ref('')
+const busy = ref(false)
+const pairCode = ref('')
+const pairName = ref('')
+const pairedName = ref(localStorage.getItem(NAME_KEY) || '')
+const blank = () => ({ name: '', email: '', phone: '', minor: false, guardian: '' })
+const form = reactive(blank())
+const answers = ref<{ version_id: string; sha256: string; answer: string }[]>([])
+const docIndex = ref(0)
+const read = ref(false)
+const docBody = ref<HTMLElement | null>(null)
+const pad = ref<HTMLCanvasElement | null>(null)
+const drawn = ref(false)
+const doneName = ref('')
+let pen = false
+let idleTimer: ReturnType<typeof setTimeout> | undefined
+let doneTimer: ReturnType<typeof setTimeout> | undefined
+
+const doc = computed(() => view.value?.documents[docIndex.value] ?? null)
+const refused = computed(() => form.minor && view.value?.minors === 'refuse')
+
+function token(): string | null {
+  return localStorage.getItem(TOKEN_KEY)
+}
+
+async function call(method: string, path: string, body?: unknown) {
+  const res = await fetch(path, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token() ? { Authorization: `Bearer ${token()}` } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const json = await res.json().catch(() => null)
+  return { status: res.status, json }
+}
+
+/** Back to a blank screen: nothing of the last visitor stays. */
+function reset() {
+  Object.assign(form, blank())
+  answers.value = []
+  docIndex.value = 0
+  drawn.value = false
+  error.value = ''
+  step.value = view.value ? 'welcome' : 'loading'
+}
+
+function touch() {
+  clearTimeout(idleTimer)
+  idleTimer = setTimeout(() => {
+    if (step.value !== 'pair' && step.value !== 'unbound') reset()
+  }, IDLE_MS)
+}
+
+async function load() {
+  error.value = ''
+  if (!token()) {
+    step.value = 'pair'
+    return
+  }
+  step.value = 'loading'
+  const r = await call('GET', '/api/visitors/kiosk')
+  if (r.status === 200 && r.json?.data) {
+    view.value = r.json.data as KioskView
+    reset()
+  } else if (r.status === 401) {
+    localStorage.removeItem(TOKEN_KEY)
+    step.value = 'pair'
+    error.value = 'This screen is no longer paired. Ask an admin for a new pairing code.'
+  } else if (r.status === 403) {
+    step.value = 'unbound'
+  } else {
+    step.value = 'unbound'
+    error.value = r.json?.error || 'The kiosk could not be loaded'
+  }
+}
+
+/** A made-up hardware address: a browser has none it can share. Locally administered. */
+function madeUpMac(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(6))
+  bytes[0] = ((bytes[0] ?? 0) & 0xfe) | 0x02
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join(':')
+}
+
+async function pair() {
+  busy.value = true
+  error.value = ''
+  const r = await call('POST', '/api/devices/register', {
+    device_code: pairCode.value.trim(),
+    name: pairName.value.trim(),
+    capabilities: { roles: ['kiosk'] },
+    mac_address: madeUpMac(),
+    software_version: 'browser',
+    platform: 'other',
+  })
+  busy.value = false
+  const t = r.json?.data?.auth_token ?? r.json?.auth_token
+  if (r.status < 300 && t) {
+    localStorage.setItem(TOKEN_KEY, t)
+    localStorage.setItem(NAME_KEY, pairName.value.trim())
+    pairedName.value = pairName.value.trim()
+    await load()
+  } else {
+    error.value = r.json?.error || 'That pairing code did not work'
+  }
+}
+
+function start() {
+  if (!view.value?.documents.length) {
+    error.value = 'This kiosk has nothing to sign yet. Please ask a member.'
+    return
+  }
+  step.value = 'details'
+}
+
+async function showDocument(i: number) {
+  docIndex.value = i
+  read.value = false
+  step.value = 'document'
+  await nextTick()
+  checkRead()
+}
+
+function toDocuments() {
+  if (refused.value) return
+  answers.value = []
+  void showDocument(0)
+}
+
+/** Read to the end, or short enough that there is no end to scroll to. */
+function checkRead() {
+  const el = docBody.value
+  if (!el || el.scrollTop + el.clientHeight >= el.scrollHeight - 4) read.value = true
+}
+
+async function answer(a: string) {
+  const d = doc.value
+  if (!d || !read.value) return
+  answers.value.push({ version_id: d.version_id, sha256: d.sha256, answer: a })
+  if (docIndex.value + 1 < (view.value?.documents.length ?? 0)) {
+    await showDocument(docIndex.value + 1)
+  } else {
+    drawn.value = false
+    step.value = 'sign'
+  }
+}
+
+function at(c: HTMLCanvasElement, e: PointerEvent): [number, number] {
+  const r = c.getBoundingClientRect()
+  const sx = r.width ? c.width / r.width : 1
+  const sy = r.height ? c.height / r.height : 1
+  return [(e.clientX - r.left) * sx, (e.clientY - r.top) * sy]
+}
+
+function penDown(e: PointerEvent) {
+  const c = pad.value
+  const ctx = c?.getContext('2d')
+  if (!c || !ctx) return
+  pen = true
+  const [x, y] = at(c, e)
+  ctx.lineWidth = 3
+  ctx.lineCap = 'round'
+  ctx.strokeStyle = '#000'
+  ctx.beginPath()
+  ctx.moveTo(x, y)
+}
+
+function penMove(e: PointerEvent) {
+  const c = pad.value
+  const ctx = c?.getContext('2d')
+  if (!pen || !c || !ctx) return
+  const [x, y] = at(c, e)
+  ctx.lineTo(x, y)
+  ctx.stroke()
+  drawn.value = true
+}
+
+function penUp() {
+  pen = false
+}
+
+function clearPad() {
+  const c = pad.value
+  c?.getContext('2d')?.clearRect(0, 0, c.width, c.height)
+  drawn.value = false
+}
+
+async function submit() {
+  if (!drawn.value || !pad.value) return
+  busy.value = true
+  error.value = ''
+  const png = pad.value.toDataURL('image/png').replace(/^data:image\/png;base64,/, '')
+  const r = await call('POST', '/api/visitors/kiosk/visits', {
+    name: form.name,
+    email: form.email || null,
+    phone: form.phone || null,
+    minor: form.minor,
+    guardian_name: form.minor ? form.guardian : null,
+    answers: answers.value,
+    signature: png,
+    client_time: new Date().toISOString(),
+  })
+  busy.value = false
+  if (r.status === 201) {
+    doneName.value = form.name.trim().split(/\s+/)[0] ?? ''
+    Object.assign(form, blank())
+    answers.value = []
+    step.value = 'done'
+    clearTimeout(doneTimer)
+    doneTimer = setTimeout(reset, DONE_MS)
+  } else if (r.status === 409) {
+    // The documents changed while this visitor was reading: show them the new ones.
+    const keep = { ...form }
+    await load()
+    Object.assign(form, keep)
+    error.value = 'The documents changed while you were signing in. Please read them again.'
+    toDocuments()
+  } else {
+    error.value = r.json?.error || 'Signing in did not work. Please ask a member.'
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('pointerdown', touch)
+  window.addEventListener('keydown', touch)
+  void load()
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('pointerdown', touch)
+  window.removeEventListener('keydown', touch)
+  clearTimeout(idleTimer)
+  clearTimeout(doneTimer)
+})
+</script>

@@ -259,7 +259,7 @@ describe('the event-type filter', () => {
   // transactional-email options came with six, so the ratchet there still reads
   // 57. An option added without a server variant would be caught by the other
   // file's first test instead.
-  it('offers thirty-nine of the event types the server can write', async () => {
+  it('offers forty-two of the event types the server can write', async () => {
     const w = await table()
     const offered = w
       .findAll('select option')
@@ -299,8 +299,11 @@ describe('the event-type filter', () => {
         'factor at one is a refused sign-in, perhaps on a found card. ' +
         'To thirty-nine with the three visitor-document types (#256): what guests ' +
         'agree to is evidence, and "when did the waiver\'s wording change, and who ' +
-        'changed it" must be answerable from the log.'
-    ).toHaveLength(39)
+        'changed it" must be answerable from the log. ' +
+        'To forty-two with visit_recorded and the two visitor-kiosk types (#256): ' +
+        '"who signed in at the front door last Tuesday" is the question the kiosk ' +
+        'exists to answer.'
+    ).toHaveLength(42)
   })
 
   it('titles every option it does offer', async () => {

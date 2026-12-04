@@ -627,6 +627,38 @@ export const visitorDocumentsApi = withErrorGuard({
   },
 })
 
+/** #256 part 2: the visitor kiosks, and pairing their displays. */
+export const visitorKiosksApi = withErrorGuard({
+  list() {
+    return apiClient.get<import('@/types').VisitorKiosk[]>('/admin/visitors/kiosks')
+  },
+  create(name: string) {
+    return apiClient.post<import('@/types').VisitorKiosk>('/admin/visitors/kiosks', { name })
+  },
+  devices() {
+    return apiClient.get<import('@/types').SpaceDeviceSummary[]>('/admin/devices')
+  },
+  bindings() {
+    return apiClient.get<import('@/types').DeviceBinding[]>('/admin/device-bindings')
+  },
+  invite() {
+    return apiClient.post<{ device_code: string; expires_at: string }>('/admin/devices/invite', {})
+  },
+  /** The display is bound in the `kiosk` role; it holds no lease, so a lost link is ignored. */
+  bindDisplay(kiosk: string, device: string, name: string) {
+    return apiClient.post<import('@/types').DeviceBinding>('/admin/device-bindings', {
+      resource_id: kiosk,
+      device_id: device,
+      role: 'kiosk',
+      name,
+      on_disconnect: 'ignore',
+    })
+  },
+  unbind(binding: string) {
+    return apiClient.delete<{ deleted: boolean }>(`/admin/device-bindings/${binding}`)
+  },
+})
+
 export const resourcesApi = withErrorGuard({
   /** #228: every resource's administrator-set attributes. */
   list() {

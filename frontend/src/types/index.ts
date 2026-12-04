@@ -1120,6 +1120,23 @@ export interface VisitorDocumentUpdate {
   retired?: boolean
 }
 
+/** A visitor kiosk (#256 part 2): a resource whose display is a paired device. */
+export interface VisitorKiosk {
+  id: string
+  name: string
+  place_id: string | null
+  created_at: string
+  updated_at: string
+}
+
+/** A space device as the admin device list shows it. */
+export interface SpaceDeviceSummary {
+  id: string
+  name: string
+  roles: string[]
+  is_online: boolean
+}
+
 // ── the notification relay (#226) ───────────────────────────────────────────
 
 /** One kind of message an app sends, and whether it reaches this member. */

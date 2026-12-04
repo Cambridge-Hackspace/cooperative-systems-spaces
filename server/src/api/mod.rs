@@ -62,6 +62,7 @@ pub fn api_routes() -> Router<AppState> {
         .nest("/public", schedules::public_routes())
         .nest("/public", home_links::public_routes())
         .nest("/public", visitors::public_routes())
+        .nest("/visitors", visitors::display_routes())
         .nest("/instance", instance::instance_routes())
         .nest("/groupsio", groupsio::routes())
         .nest("/membership", membership::routes())

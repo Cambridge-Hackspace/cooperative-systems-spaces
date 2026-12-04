@@ -8026,3 +8026,103 @@ impl DatabaseManager {
             .map_err(DatabaseError::Diesel)
     }
 }
+
+// ---------------------------------------------------------------------------
+// Visitor kiosks and visits (#256, part 2)
+// ---------------------------------------------------------------------------
+
+impl DatabaseManager {
+    /// Make a kiosk and its `resources` row together (shared id, deferred FK).
+    pub fn create_visitor_kiosk(
+        &self,
+        name: String,
+        place_id: Option<uuid::Uuid>,
+    ) -> Result<crate::models::VisitorKiosk, DatabaseError> {
+        use crate::schema::{resources, visitor_kiosks};
+        let mut conn = self.get_connection()?;
+        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            let id = uuid::Uuid::new_v4();
+            let made = diesel::insert_into(visitor_kiosks::table)
+                .values(&crate::models::NewVisitorKiosk { id, name, place_id })
+                .returning(crate::models::VisitorKiosk::as_returning())
+                .get_result(conn)?;
+            diesel::insert_into(resources::table)
+                .values(crate::models::NewResource::of_kind(
+                    id,
+                    crate::models::ResourceKind::Kiosk,
+                ))
+                .execute(conn)?;
+            Ok(made)
+        })
+        .map_err(DatabaseError::Diesel)
+    }
+
+    pub fn list_visitor_kiosks(&self) -> Result<Vec<crate::models::VisitorKiosk>, DatabaseError> {
+        use crate::schema::visitor_kiosks;
+        let mut conn = self.get_connection()?;
+        visitor_kiosks::table
+            .order(visitor_kiosks::name.asc())
+            .select(crate::models::VisitorKiosk::as_select())
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    pub fn update_visitor_kiosk(
+        &self,
+        id: uuid::Uuid,
+        changes: &crate::models::UpdateVisitorKiosk,
+    ) -> Result<crate::models::VisitorKiosk, DatabaseError> {
+        use crate::schema::visitor_kiosks;
+        let mut conn = self.get_connection()?;
+        diesel::update(visitor_kiosks::table.find(id))
+            .set(changes)
+            .returning(crate::models::VisitorKiosk::as_returning())
+            .get_result(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// The kiosks a device is the display of: bound to them in the `kiosk`
+    /// role. One, for a display set up as intended.
+    pub fn kiosks_displayed_by(
+        &self,
+        device: uuid::Uuid,
+    ) -> Result<Vec<crate::models::VisitorKiosk>, DatabaseError> {
+        use crate::schema::{device_bindings, visitor_kiosks};
+        let mut conn = self.get_connection()?;
+        visitor_kiosks::table
+            .inner_join(
+                device_bindings::table.on(device_bindings::resource_id.eq(visitor_kiosks::id)),
+            )
+            .filter(device_bindings::device_id.eq(device))
+            .filter(device_bindings::role.eq(crate::models::binding_role::KIOSK))
+            .select(crate::models::VisitorKiosk::as_select())
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Record a visit, what it agreed to, and its sealed media, together: a
+    /// visit without its agreements would be a record of nothing.
+    pub fn record_visit(
+        &self,
+        visit: &crate::models::NewVisit,
+        agreements: &[crate::models::NewVisitAgreement],
+        media: &[crate::models::NewVisitMedia],
+    ) -> Result<crate::models::Visit, DatabaseError> {
+        use crate::schema::{visit_agreements, visit_media, visits};
+        let mut conn = self.get_connection()?;
+        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            let made = diesel::insert_into(visits::table)
+                .values(visit)
+                .returning(crate::models::Visit::as_returning())
+                .get_result(conn)?;
+            diesel::insert_into(visit_agreements::table)
+                .values(agreements)
+                .execute(conn)?;
+            diesel::insert_into(visit_media::table)
+                .values(media)
+                .execute(conn)?;
+            Ok(made)
+        })
+        .map_err(DatabaseError::Diesel)
+    }
+}

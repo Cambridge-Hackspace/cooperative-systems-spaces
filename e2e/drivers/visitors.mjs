@@ -18,6 +18,21 @@
 //     with no author: the database's immutability trigger lets created_by
 //     alone change, and this is the one path that changes it.
 //
+// And for part 2, the kiosk and its visits:
+//
+//   * a kiosk is set up by whoever holds visitor_kiosks.manage, and its
+//     display is a device paired with a code and bound in the `kiosk` role;
+//   * only that display, on its own device token, reads the kiosk and
+//     records visits -- not a device that is not bound, not a member;
+//   * a visit must answer every current document, at the version and digest
+//     being served, as its kind allows; a kiosk out of date is told so (409);
+//   * the name, contact details, the under-18 rule and the signature are
+//     checked; the audit record of a visit names nobody.
+//
+// run.sh's stage then reads, read-only, that the recorded agreements carry
+// the digests of the versions they name, and that the signature is stored
+// sealed: the marker inside the drawn PNG is not in the stored bytes.
+//
 // What this does not prove: that the trigger refuses an edit to a version's
 // text. Nothing in the application edits one, and this tier never writes SQL
 // (e2e/lint.sh). That the trigger exists is asserted by run.sh's stage from
@@ -25,7 +40,7 @@
 // checks/tests/visitor_document_versions_are_immutable.rs.
 
 import { createHash } from 'node:crypto'
-import { main, ok, assertEq, GET, POST, PATCH, PUT, DELETE, account, adminAccount, RUN_TAG } from './lib.mjs'
+import { main, ok, assertEq, GET, POST, PATCH, PUT, DELETE, account, adminAccount, boundDevice, RUN_TAG } from './lib.mjs'
 
 const tag = String(RUN_TAG).toLowerCase().replace(/[^a-z0-9]/g, '')
 const WAIVER = `waiver-${tag}`
@@ -180,6 +195,108 @@ main(async () => {
     c1after && c1after.id === c1.id && c1after.html === c1.html && c1after.sha256 === c1.sha256,
     JSON.stringify(c1after),
   )
+
+  // --- part 2: the kiosk -------------------------------------------------------
+  const kioskRefused = await POST('/api/admin/visitors/kiosks', { ...as(member), body: { name: 'No' } })
+  assertEq('visitors/member-cannot-make-a-kiosk', 403, kioskRefused.status, kioskRefused.text.slice(0, 200))
+  const kiosk = await POST('/api/admin/visitors/kiosks', { ...as(admin), body: { name: ` Front door ${tag} ` } })
+  assertEq('visitors/kiosk-created', 201, kiosk.status, kiosk.text.slice(0, 200))
+  assertEq('visitors/kiosk-name-trimmed', `Front door ${tag}`, kiosk.json?.data?.name)
+  const kioskId = kiosk.json?.data?.id
+
+  const display = await boundDevice(admin.token, kioskId, {
+    role: 'kiosk',
+    name: `visitor-display-${tag}`,
+    mac: '02:00:00:00:56:01',
+  })
+  ok('visitors/display-paired-and-bound', display.registerStatus < 300 && display.bindStatus === 201, display.text)
+  const stray = await POST('/api/admin/devices/invite', { ...as(admin), body: { expires_in_hours: 1 } })
+  const strayReg = await POST('/api/devices/register', {
+    body: {
+      device_code: stray.json?.data?.device_code,
+      name: `unbound-display-${tag}`,
+      capabilities: { roles: ['kiosk'] },
+      mac_address: '02:00:00:00:56:02',
+      software_version: '0.0.0-e2e',
+      platform: 'other',
+    },
+  })
+  const strayToken = strayReg.json?.data?.auth_token ?? strayReg.json?.auth_token
+
+  const noToken = await GET('/api/visitors/kiosk')
+  assertEq('visitors/kiosk-needs-a-device', 401, noToken.status)
+  const asMember = await GET('/api/visitors/kiosk', as(member))
+  assertEq('visitors/kiosk-not-for-members', 401, asMember.status, asMember.text.slice(0, 200))
+  const unbound = await GET('/api/visitors/kiosk', { token: strayToken })
+  assertEq('visitors/kiosk-not-for-an-unbound-device', 403, unbound.status, unbound.text.slice(0, 200))
+
+  const kv = await GET('/api/visitors/kiosk', { token: display.token })
+  assertEq('visitors/kiosk-read', 200, kv.status, kv.text.slice(0, 200))
+  const kview = kv.json?.data
+  assertEq('visitors/kiosk-is-this-kiosk', kioskId, kview?.kiosk?.id)
+  ok('visitors/kiosk-serves-the-current-waiver', (kview?.documents ?? []).some((d) => d.version_id === v2?.id && d.sha256 === v2?.sha256), JSON.stringify(kview?.documents?.map?.((d) => d.slug)))
+  assertEq('visitors/kiosk-asks-for-a-phone', 'required', kview?.ask_phone)
+
+  // A drawn signature: a PNG with a marker inside, which run.sh then looks
+  // for in the stored bytes. It is there in what was sent -- asserted -- so
+  // not finding it stored means it was sealed, not that it was never sent.
+  const marker = `e2e-signature-marker-${tag}`
+  const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.from(`....tEXt${marker}....`)])
+  ok('visitors/the-marker-is-in-the-signature', png.includes(Buffer.from(marker)), 'fixture')
+  const answersFor = (docs, how = {}) =>
+    docs.map((d) => ({
+      version_id: d.version_id,
+      sha256: d.sha256,
+      answer: how[d.slug] ?? (d.kind === 'required' ? 'agreed' : d.kind === 'choice' ? 'yes' : 'shown'),
+    }))
+  const visitor = `E2E Visitor ${tag}`
+  const visit = (body, token = display.token) =>
+    POST('/api/visitors/kiosk/visits', {
+      token,
+      body: {
+        name: visitor,
+        email: 'visitor@e2e.invalid',
+        phone: '+1 555 010 0100',
+        minor: false,
+        answers: answersFor(kview?.documents ?? []),
+        signature: png.toString('base64'),
+        ...body,
+      },
+    })
+  const refuse = async (name, status, body, token) => {
+    const res = await visit(body, token)
+    assertEq(`visitors/visit-refuses-${name}`, status, res.status, res.text.slice(0, 200))
+  }
+  const docs0 = kview?.documents ?? []
+  const required = docs0.find((d) => d.kind === 'required')
+  await refuse('an-unbound-device', 403, {}, strayToken)
+  await refuse('no-name', 400, { name: '  ' })
+  await refuse('no-phone', 400, { phone: '' })
+  await refuse('a-bad-email', 400, { email: 'not an email' })
+  await refuse('a-required-document-refused', 400, { answers: answersFor(docs0, { [required?.slug]: 'no' }) })
+  await refuse('a-document-unanswered', 409, { answers: answersFor(docs0).slice(1) })
+  await refuse('a-changed-digest', 409, { answers: answersFor(docs0).map((a, i) => (i === 0 ? { ...a, sha256: 'f'.repeat(64) } : a)) })
+  await refuse('a-minor-with-no-guardian', 400, { minor: true })
+  await refuse('a-signature-that-is-not-a-png', 400, { signature: Buffer.from('GIF89a').toString('base64') })
+  await refuse('a-signature-too-large', 400, { signature: Buffer.concat([png, Buffer.alloc(300 * 1024)]).toString('base64') })
+
+  const recorded = await visit({})
+  assertEq('visitors/visit-recorded', 201, recorded.status, recorded.text.slice(0, 300))
+  const minorVisit = await visit({ name: `E2E Minor ${tag}`, minor: true, guardian_name: 'E2E Guardian' })
+  assertEq('visitors/minor-visit-with-a-guardian', 201, minorVisit.status, minorVisit.text.slice(0, 300))
+
+  // New wording while a visitor is mid-way: their kiosk is out of date.
+  const changedWaiver = await POST(`/api/admin/visitors/documents/${doc?.id}/versions`, {
+    ...as(admin),
+    body: { title: 'Liability waiver', kind: 'required', body: `${body2}\n\nAnd one more line (${tag}).` },
+  })
+  assertEq('visitors/waiver-changed-mid-visit', 201, changedWaiver.status, changedWaiver.text.slice(0, 200))
+  await refuse('a-kiosk-out-of-date', 409, {})
+
+  const visitAudit = await GET('/api/admin/audit-logs?event_type=visit_recorded&per_page=100', as(admin))
+  const visitRow = (visitAudit.json?.data ?? []).find((r) => r.event_data?.visit_id === recorded.json?.data?.visit_id)
+  ok('visitors/visit-audited', !!visitRow, JSON.stringify(visitAudit.json?.data?.slice?.(0, 2)))
+  ok('visitors/visit-audit-names-nobody', visitRow && !JSON.stringify(visitRow).includes(visitor), JSON.stringify(visitRow))
 
   // --- audited --------------------------------------------------------------
   const audit = await GET('/api/admin/audit-logs?event_type=visitor_document_published&per_page=100', as(admin))

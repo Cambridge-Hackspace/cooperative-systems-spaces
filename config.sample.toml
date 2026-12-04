@@ -567,3 +567,15 @@ notify_per_app_per_hour = 1000
 # Admin, Visitors. Off unless enabled.
 [visitors]
 enabled = false
+# Hex-encoded 32-byte key sealing what visitors draw, at rest. Required when
+# enabled: `openssl rand -hex 32`. Keep it with the card keys; without it the
+# signatures already stored cannot be read.
+media_key = ""
+# Asking for a visitor's email and phone: "off", "optional" or "required".
+ask_email = "optional"
+ask_phone = "off"
+# A visitor under 18: "guardian" (a parent or guardian signs for them) or
+# "refuse", with what the kiosk asks and says.
+minors = "guardian"
+minor_question = "Are you under 18?"
+minor_refusal = "Visitors under 18 need to come with a member. Please ask one."

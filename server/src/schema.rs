@@ -1014,6 +1014,10 @@ diesel::joinable!(doors -> resources (id));
 diesel::joinable!(resource_sessions -> resources (resource_id));
 diesel::joinable!(home_links -> users (created_by));
 diesel::joinable!(visitor_document_versions -> visitor_documents (document_id));
+diesel::joinable!(visits -> visitor_kiosks (kiosk_id));
+diesel::joinable!(visit_agreements -> visits (visit_id));
+diesel::joinable!(visit_agreements -> visitor_document_versions (version_id));
+diesel::joinable!(visit_media -> visits (visit_id));
 diesel::joinable!(access_rules -> resources (resource_id));
 diesel::joinable!(door_access_events -> doors (door_id));
 diesel::joinable!(door_access_events -> users (user_id));
@@ -1214,6 +1218,50 @@ diesel::table! {
 }
 
 diesel::table! {
+    visitor_kiosks (id) {
+        id -> Uuid,
+        name -> Text,
+        place_id -> Nullable<Uuid>,
+        created_at -> Timestamptz,
+        updated_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    visits (id) {
+        id -> Uuid,
+        kiosk_id -> Uuid,
+        place_id -> Nullable<Uuid>,
+        visitor_name -> Text,
+        email -> Nullable<Text>,
+        phone -> Nullable<Text>,
+        minor -> Bool,
+        guardian_name -> Nullable<Text>,
+        client_time -> Nullable<Timestamptz>,
+        created_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    visit_agreements (visit_id, document_id) {
+        visit_id -> Uuid,
+        document_id -> Uuid,
+        version_id -> Uuid,
+        sha256 -> Text,
+        answer -> Text,
+    }
+}
+
+diesel::table! {
+    visit_media (visit_id, kind) {
+        visit_id -> Uuid,
+        kind -> Text,
+        sealed -> Bytea,
+        created_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     oauth_consents (user_id, client_id) {
         user_id -> Uuid,
         client_id -> Uuid,
@@ -1295,4 +1343,8 @@ diesel::allow_tables_to_appear_in_same_query!(
     notification_messages,
     visitor_documents,
     visitor_document_versions,
+    visitor_kiosks,
+    visits,
+    visit_agreements,
+    visit_media,
 );

@@ -226,6 +226,14 @@ async fn main() -> Result<(), anyhow::Error> {
             .map_err(|e| anyhow::anyhow!(e))?,
     ));
 
+    // #256: a visitor kiosk that is on must have its media key, and settings
+    // that name something; checked now, so the server does not start and then
+    // refuse every visit.
+    app_config
+        .visitors
+        .require_key()
+        .map_err(|e| anyhow::anyhow!(e))?;
+
     // #120 (#122/H3): digest any legacy plaintext card values in door rules at
     // rest. Keyed by the device pepper, so it runs here (cipher in hand) rather
     // than in a SQL migration; idempotent, so a no-op on migrated/fresh installs.

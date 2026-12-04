@@ -1633,10 +1633,84 @@ pub struct AppConfig {
 
 /// The visitor kiosk (#256): guests read and agree to the space's documents,
 /// sign, and get a name label. Off unless enabled.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct VisitorsConfig {
     pub enabled: bool,
+    /// Hex-encoded 32-byte key that seals what visitors draw (and, from part
+    /// 3, the security photo) at rest. Required when the kiosk is on: the
+    /// server will not start without it, rather than store signatures it
+    /// cannot seal.
+    pub media_key: String,
+    /// Asking for a visitor's email and phone: "off", "optional" or
+    /// "required".
+    pub ask_email: String,
+    pub ask_phone: String,
+    /// What happens when a visitor says they are under 18: "guardian" (a
+    /// parent or guardian signs for them) or "refuse".
+    pub minors: String,
+    /// The question the kiosk asks, and what it says when minors are refused.
+    pub minor_question: String,
+    pub minor_refusal: String,
+}
+
+impl Default for VisitorsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            media_key: String::new(),
+            ask_email: "optional".to_string(),
+            ask_phone: "off".to_string(),
+            minors: "guardian".to_string(),
+            minor_question: "Are you under 18?".to_string(),
+            minor_refusal: "Visitors under 18 need to come with a member. Please ask one."
+                .to_string(),
+        }
+    }
+}
+
+/// How a contact field is asked for at the kiosk.
+pub mod ask {
+    pub const OFF: &str = "off";
+    pub const OPTIONAL: &str = "optional";
+    pub const REQUIRED: &str = "required";
+    pub const ALL: [&str; 3] = [OFF, OPTIONAL, REQUIRED];
+}
+
+impl VisitorsConfig {
+    /// The sealing key, and every other setting checked: `None` while the
+    /// kiosk is off. `main` calls this at boot, so a kiosk that is on with a
+    /// missing or malformed key -- or a setting that names nothing -- stops
+    /// the server, instead of failing each visit.
+    pub fn require_key(&self) -> Result<Option<[u8; 32]>, String> {
+        if !self.enabled {
+            return Ok(None);
+        }
+        for (name, value) in [
+            ("ask_email", &self.ask_email),
+            ("ask_phone", &self.ask_phone),
+        ] {
+            if !ask::ALL.contains(&value.as_str()) {
+                return Err(format!(
+                    "visitors.{name} must be \"off\", \"optional\" or \"required\", not {value:?}"
+                ));
+            }
+        }
+        if crate::visits::Minors::parse(&self.minors).is_none() {
+            return Err(format!(
+                "visitors.minors must be \"guardian\" or \"refuse\", not {:?}",
+                self.minors
+            ));
+        }
+        if self.media_key.trim().is_empty() {
+            return Err(
+                "visitors.media_key is required when the visitor kiosk is enabled: \
+                 64 hex digits, e.g. from `openssl rand -hex 32`"
+                    .to_string(),
+            );
+        }
+        crate::visits::parse_key(&self.media_key).map(Some)
+    }
 }
 
 impl Default for AppConfig {
@@ -2375,6 +2449,26 @@ mod tests {
     const CARDS_ENC: &str = "0101010101010101010101010101010101010101010101010101010101010101";
     const CARDS_IDX: &str = "0202020202020202020202020202020202020202020202020202020202020202";
     const CARDS_PEP: &str = "0404040404040404040404040404040404040404040404040404040404040404";
+
+    #[test]
+    fn visitors_need_a_key_only_when_on() {
+        let mut v = VisitorsConfig::default();
+        assert_eq!(v.require_key(), Ok(None), "off, nothing is needed");
+        v.enabled = true;
+        assert!(v
+            .require_key()
+            .unwrap_err()
+            .contains("media_key is required"));
+        v.media_key = "ab".repeat(31);
+        assert!(v.require_key().unwrap_err().contains("32 bytes"));
+        v.media_key = "ab".repeat(32);
+        assert_eq!(v.require_key(), Ok(Some([0xab; 32])));
+        v.minors = "sometimes".to_string();
+        assert!(v.require_key().unwrap_err().contains("visitors.minors"));
+        v.minors = "refuse".to_string();
+        v.ask_phone = "please".to_string();
+        assert!(v.require_key().unwrap_err().contains("visitors.ask_phone"));
+    }
 
     #[test]
     fn require_cipher_refuses_absent_keys() {
