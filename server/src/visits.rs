@@ -61,6 +61,17 @@ pub struct Agreement {
     pub version_id: uuid::Uuid,
     pub sha256: String,
     pub answer: &'static str,
+    /// The earlier visit this was carried from; `None` when answered now.
+    pub carried_from: Option<uuid::Uuid>,
+}
+
+/// An agreement a recognized member made at an earlier visit to the version
+/// now current, still within its document's agreement period (part 4a).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prior {
+    pub version_id: uuid::Uuid,
+    pub answer: String,
+    pub visit_id: uuid::Uuid,
 }
 
 /// What a visitor may answer, by kind of document. Held to the CHECK on
@@ -148,6 +159,18 @@ pub fn check_answers(
     current: &[Current],
     submitted: &[Submitted],
 ) -> Result<Vec<Agreement>, VisitError> {
+    check_answers_carrying(current, submitted, &[])
+}
+
+/// [`check_answers`], for a recognized member: a document they agreed to at
+/// its current version, within its period (`priors`), is carried rather than
+/// asked again -- unless the kiosk asked it anyway, when the answer given now
+/// is the one recorded. Everything else is as for anyone.
+pub fn check_answers_carrying(
+    current: &[Current],
+    submitted: &[Submitted],
+    priors: &[Prior],
+) -> Result<Vec<Agreement>, VisitError> {
     if current.is_empty() {
         return Err(VisitError::Invalid(
             "The visitor kiosk has no documents yet; ask a member".to_string(),
@@ -161,7 +184,22 @@ pub fn check_answers(
             .collect();
         let s = match mine.as_slice() {
             [one] => *one,
-            [] => return Err(VisitError::Stale),
+            [] => {
+                let Some(prior) = priors.iter().find(|p| p.version_id == doc.version_id) else {
+                    return Err(VisitError::Stale);
+                };
+                let Some(answer) = answer::ALL.iter().find(|a| **a == prior.answer) else {
+                    return Err(VisitError::Stale);
+                };
+                out.push(Agreement {
+                    document_id: doc.document_id,
+                    version_id: doc.version_id,
+                    sha256: doc.sha256.clone(),
+                    answer,
+                    carried_from: Some(prior.visit_id),
+                });
+                continue;
+            }
             _ => {
                 return Err(VisitError::Invalid(format!(
                     "{} was answered twice",
@@ -190,10 +228,12 @@ pub fn check_answers(
             version_id: doc.version_id,
             sha256: doc.sha256.clone(),
             answer,
+            carried_from: None,
         });
     }
     // An answer to a version the kiosk is not serving: the kiosk is out of date.
-    if submitted.len() != current.len() {
+    let answered_now = out.iter().filter(|a| a.carried_from.is_none()).count();
+    if submitted.len() != answered_now {
         return Err(VisitError::Stale);
     }
     Ok(out)
@@ -260,6 +300,16 @@ pub fn check_signature(png: &[u8]) -> Result<(), VisitError> {
         ));
     }
     Ok(())
+}
+
+/// Whether a kiosk asks the member being visited to tap their card (part
+/// 4a). Held to the CHECK on `visitor_kiosks.host_tap` by
+/// `checks/tests/text_check_vocabularies_match.rs`.
+pub mod host_tap {
+    pub const OFF: &str = "off";
+    pub const OPTIONAL: &str = "optional";
+    pub const REQUIRED: &str = "required";
+    pub const ALL: [&str; 3] = [OFF, OPTIONAL, REQUIRED];
 }
 
 /// What a name label can be printed with (part 7): the keys of the values
@@ -519,6 +569,71 @@ mod tests {
         let d = doc("choice", 1);
         assert!(
             matches!(check_answers(&[d.clone()], &[says(&d, "yes"), says(&d, "no")]), Err(VisitError::Invalid(m)) if m.contains("twice"))
+        );
+    }
+
+    #[test]
+    fn a_recognized_member_is_asked_only_what_is_not_carried() {
+        let docs = [doc("required", 1), doc("choice", 2), doc("notice", 3)];
+        let earlier = Uuid::from_u128(77);
+        let priors = [
+            Prior {
+                version_id: docs[0].version_id,
+                answer: "agreed".into(),
+                visit_id: earlier,
+            },
+            Prior {
+                version_id: docs[1].version_id,
+                answer: "no".into(),
+                visit_id: earlier,
+            },
+        ];
+        // Only the notice is asked now; the two others are carried as they were.
+        let got = check_answers_carrying(&docs, &[says(&docs[2], "shown")], &priors).unwrap();
+        let summary: Vec<_> = got
+            .iter()
+            .map(|a| (a.version_id, a.answer, a.carried_from))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (docs[0].version_id, "agreed", Some(earlier)),
+                (docs[1].version_id, "no", Some(earlier)),
+                (docs[2].version_id, "shown", None),
+            ]
+        );
+        // Asked anyway: the answer now is the one kept, not the carried one.
+        let again = check_answers_carrying(
+            &docs,
+            &[says(&docs[1], "yes"), says(&docs[2], "shown")],
+            &priors,
+        )
+        .unwrap();
+        assert_eq!((again[1].answer, again[1].carried_from), ("yes", None));
+        // Not carried and not answered: out of date.
+        assert_eq!(
+            check_answers_carrying(&docs, &[], &priors),
+            Err(VisitError::Stale)
+        );
+        // A carried answer that is not an answer at all is not taken.
+        let odd = [Prior {
+            version_id: docs[2].version_id,
+            answer: "maybe".into(),
+            visit_id: earlier,
+        }];
+        assert_eq!(
+            check_answers_carrying(&docs[2..], &[], &odd),
+            Err(VisitError::Stale)
+        );
+        // A stray answer beside carried ones is still out of date.
+        let stray = Submitted {
+            version_id: Uuid::from_u128(555),
+            sha256: "0".repeat(64),
+            answer: "agreed".into(),
+        };
+        assert_eq!(
+            check_answers_carrying(&docs, &[says(&docs[2], "shown"), stray], &priors),
+            Err(VisitError::Stale)
         );
     }
 

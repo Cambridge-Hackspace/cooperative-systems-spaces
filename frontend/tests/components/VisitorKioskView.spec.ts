@@ -18,6 +18,9 @@ type Reply = { status: number; body: unknown }
 let replies: Record<string, Reply[]>
 let sent: { method: string; url: string; headers: Record<string, string>; body: unknown }[]
 
+/** The last visit sent: the screen also polls for a card, between times. */
+const lastVisit = () => [...sent].reverse().find((r) => r.url === '/api/visitors/kiosk/visits')
+
 function reply(key: string, status: number, body: unknown) {
   ;(replies[key] ??= []).push({ status, body })
 }
@@ -56,6 +59,8 @@ const view = (over: Record<string, unknown> = {}) => ({
   minors: 'guardian',
   minor_question: 'Are you under 18?',
   minor_refusal: 'Come with a member.',
+  take_photo: false,
+  host_tap: 'off',
   ...over,
 })
 
@@ -323,7 +328,7 @@ describe('VisitorKioskView: a visit', () => {
     await draw(w)
     await w.get('[data-test="submit"]').trigger('click')
     await flushPromises()
-    expect(sent.at(-1)?.body).toMatchObject({
+    expect(lastVisit()?.body).toMatchObject({
       name: 'Ada Lovelace',
       answers: [{ version_id: 'v-rules-2', sha256: 'd'.repeat(64), answer: 'agreed' }],
     })
@@ -341,7 +346,7 @@ describe('VisitorKioskView: a visit', () => {
     await draw(w)
     await w.get('[data-test="submit"]').trigger('click')
     await flushPromises()
-    expect(sent.at(-1)?.body).toMatchObject({ minor: false, guardian_name: null })
+    expect(lastVisit()?.body).toMatchObject({ minor: false, guardian_name: null })
   })
 
   it('will not take an agreement before the document is read to its end', async () => {
@@ -421,7 +426,7 @@ describe('VisitorKioskView: the security photo', () => {
     await draw(w)
     await w.get('[data-test="submit"]').trigger('click')
     await flushPromises()
-    return { w, body: sent.at(-1)?.body as Record<string, unknown> }
+    return { w, body: lastVisit()?.body as Record<string, unknown> }
   }
 
   it('takes one, with no preview, and lets the camera go', async () => {
@@ -437,7 +442,7 @@ describe('VisitorKioskView: the security photo', () => {
     camera(() => Promise.reject(Object.assign(new Error('no'), { name: 'NotAllowedError' })))
     const { body } = await visitWith(true)
     expect(body).toMatchObject({ photo_status: 'denied', photo: null })
-    expect(sent.at(-1)?.url).toBe('/api/visitors/kiosk/visits')
+    expect(lastVisit()?.url).toBe('/api/visitors/kiosk/visits')
   })
 
   it('records no camera at all', async () => {
@@ -451,5 +456,96 @@ describe('VisitorKioskView: the security photo', () => {
     expect(asked).not.toHaveBeenCalled()
     expect(body).not.toHaveProperty('photo_status')
     expect(body).not.toHaveProperty('photo')
+  })
+})
+
+describe('VisitorKioskView: a card at the reader', () => {
+  beforeEach(() => {
+    localStorage.setItem('css-visitor-kiosk-token', 'TOKEN')
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+  })
+  const tap = async (body: unknown) => {
+    reply('GET /api/visitors/kiosk/tap', 200, { data: body })
+    vi.advanceTimersByTime(1500)
+    await flushPromises()
+  }
+
+  it('recognizes a member, and asks only what they have not agreed to', async () => {
+    reply('GET /api/visitors/kiosk', 200, { data: view() })
+    reply('POST /api/visitors/kiosk/visits', 201, { data: { visit_id: 'v1', label: 'off' } })
+    const w = await mountIt()
+    await tap({ id: 't1', known: true, first_name: 'Ada', carried: ['v-rules'] })
+    expect(w.get('[data-test="document"] h2').text()).toBe('Image consent')
+    await w.get('[data-test="no"]').trigger('click')
+    await flushPromises()
+    await w.get('[data-test="continue"]').trigger('click')
+    await flushPromises()
+    await draw(w)
+    await w.get('[data-test="submit"]').trigger('click')
+    await flushPromises()
+    expect(lastVisit()?.body).toMatchObject({
+      tap_id: 't1',
+      answers: [
+        { version_id: 'v-photos', sha256: 'b'.repeat(64), answer: 'no' },
+        { version_id: 'v-camera', sha256: 'c'.repeat(64), answer: 'shown' },
+      ],
+    })
+    expect(lastVisit()?.body).not.toHaveProperty('host_tap_id')
+    expect(w.get('[data-test="done"]').text()).toContain('Thanks, Ada.')
+  })
+
+  it('goes straight to the signature when everything is carried', async () => {
+    reply('GET /api/visitors/kiosk', 200, { data: view() })
+    const w = await mountIt()
+    await tap({
+      id: 't1',
+      known: true,
+      first_name: 'Ada',
+      carried: ['v-rules', 'v-photos', 'v-camera'],
+    })
+    expect(w.find('[data-test="sign"]').exists()).toBe(true)
+  })
+
+  it('says a card it does not know, and lets them sign in instead', async () => {
+    reply('GET /api/visitors/kiosk', 200, { data: view() })
+    const w = await mountIt()
+    await tap({ id: 't1', known: false })
+    expect(w.get('[data-test="error"]').text()).toContain('not known here')
+    expect(w.find('[data-test="welcome"]').exists()).toBe(true)
+  })
+
+  it('waits for the member visited to tap, where the kiosk requires it', async () => {
+    reply('GET /api/visitors/kiosk', 200, { data: view({ host_tap: 'required' }) })
+    reply('POST /api/visitors/kiosk/visits', 201, { data: { visit_id: 'v1' } })
+    const w = await mountIt()
+    await signIn(w)
+    await w.get('[data-test="details"]').trigger('submit')
+    await flushPromises()
+    expect(w.find('[data-test="host"]').exists()).toBe(true)
+    expect(w.find('[data-test="skip-host"]').exists()).toBe(false)
+    await tap({ id: 'h1', known: true, first_name: 'Grace', carried: [] })
+    expect(w.find('[data-test="document"]').exists()).toBe(true)
+    await w.get('[data-test="agree"]').trigger('click')
+    await flushPromises()
+    await w.get('[data-test="yes"]').trigger('click')
+    await flushPromises()
+    await w.get('[data-test="continue"]').trigger('click')
+    await flushPromises()
+    await draw(w)
+    await w.get('[data-test="submit"]').trigger('click')
+    await flushPromises()
+    expect(lastVisit()?.body).toMatchObject({ name: 'Ada Lovelace', host_tap_id: 'h1' })
+    expect(lastVisit()?.body).not.toHaveProperty('tap_id')
+  })
+
+  it('lets a visitor say nobody in particular, where the host is optional', async () => {
+    reply('GET /api/visitors/kiosk', 200, { data: view({ host_tap: 'optional' }) })
+    const w = await mountIt()
+    await signIn(w)
+    await w.get('[data-test="details"]').trigger('submit')
+    await flushPromises()
+    await w.get('[data-test="skip-host"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-test="document"]').exists()).toBe(true)
   })
 })

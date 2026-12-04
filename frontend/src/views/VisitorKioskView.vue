@@ -41,13 +41,29 @@
           <h1 class="text-3xl font-bold">Welcome to {{ view?.kiosk.name }}</h1>
           <p class="text-lg">Visiting? Please sign in here. It takes a minute or two.</p>
           <button class="btn btn-primary btn-lg" data-test="start" @click="start">Sign in</button>
+          <p class="text-base-content/70">Been before, with a card? Tap it on the reader.</p>
+        </div>
+
+        <div v-else-if="step === 'host'" class="text-center space-y-4" data-test="host">
+          <h2 class="text-2xl font-bold">
+            {{ member ? `Welcome back, ${member.firstName}.` : '' }} Who are you visiting?
+          </h2>
+          <p class="text-lg">Ask the member you are visiting to tap their card on the reader.</p>
+          <button
+            v-if="view?.host_tap === 'optional'"
+            class="btn"
+            data-test="skip-host"
+            @click="toDocuments"
+          >
+            Nobody in particular
+          </button>
         </div>
 
         <form
           v-else-if="step === 'details'"
           class="space-y-3"
           data-test="details"
-          @submit.prevent="toDocuments"
+          @submit.prevent="refused || afterIdentity()"
         >
           <h2 class="text-2xl font-bold">About you</h2>
           <label class="form-control">
@@ -114,9 +130,7 @@
         </form>
 
         <div v-else-if="step === 'document' && doc" class="space-y-3" data-test="document">
-          <p class="text-sm text-base-content/60">
-            {{ docIndex + 1 }} of {{ view?.documents.length }}
-          </p>
+          <p class="text-sm text-base-content/60">{{ docIndex + 1 }} of {{ shownDocs.length }}</p>
           <h2 class="text-2xl font-bold">{{ doc.title }}</h2>
           <!-- Rendered by the server with comrak, raw HTML never passed through:
                see frontend/tests/structure/markdown-rendering.spec.ts. -->
@@ -223,6 +237,8 @@ interface KioskView {
   kiosk: { id: string; name: string }
   /** Take a security photo on sign-in: set on the kiosk, and its notice current. */
   take_photo: boolean
+  /** Whether the member being visited taps their card (part 4a). */
+  host_tap: 'off' | 'optional' | 'required'
   documents: KioskDocument[]
   ask_email: 'off' | 'optional' | 'required'
   ask_phone: 'off' | 'optional' | 'required'
@@ -230,7 +246,8 @@ interface KioskView {
   minor_question: string
   minor_refusal: string
 }
-type Step = 'pair' | 'unbound' | 'loading' | 'welcome' | 'details' | 'document' | 'sign' | 'done'
+type Step =
+  'pair' | 'unbound' | 'loading' | 'welcome' | 'details' | 'host' | 'document' | 'sign' | 'done'
 
 /** Where this screen keeps its device token: the one thing it remembers. */
 const TOKEN_KEY = 'css-visitor-kiosk-token'
@@ -268,7 +285,18 @@ const PHOTO_WIDTH = 640
 let idleTimer: ReturnType<typeof setTimeout> | undefined
 let doneTimer: ReturnType<typeof setTimeout> | undefined
 
-const doc = computed(() => view.value?.documents[docIndex.value] ?? null)
+/** A member recognized by their card (part 4a): what they need not answer again. */
+const member = ref<{ tapId: string; firstName: string; carried: string[] } | null>(null)
+/** The member being visited, when the kiosk asks. */
+const host = ref<{ tapId: string; firstName: string } | null>(null)
+/** The documents this visitor is asked: all, less what a member carries. */
+const shownDocs = computed(() =>
+  (view.value?.documents ?? []).filter((d) => !member.value?.carried.includes(d.version_id))
+)
+const doc = computed(() => shownDocs.value[docIndex.value] ?? null)
+/** How often the screen asks whether a card was tapped, while it waits for one. */
+const TAP_POLL_MS = 1500
+let tapPoll: ReturnType<typeof setInterval> | undefined
 const refused = computed(() => form.minor && view.value?.minors === 'refuse')
 
 function token(): string | null {
@@ -331,6 +359,8 @@ function capture(): string | null {
 /** Back to a blank screen: nothing of the last visitor stays. */
 function reset() {
   stopCamera()
+  member.value = null
+  host.value = null
   Object.assign(form, blank())
   answers.value = []
   docIndex.value = 0
@@ -407,6 +437,36 @@ function start() {
   step.value = 'details'
 }
 
+/** After who they are: who they are visiting, where the kiosk asks. */
+function afterIdentity() {
+  if (view.value && view.value.host_tap !== 'off') step.value = 'host'
+  else toDocuments()
+}
+
+/** A card at the reader, while the screen waits for one. */
+async function pollTap() {
+  if (step.value !== 'welcome' && step.value !== 'host') return
+  const r = await call('GET', '/api/visitors/kiosk/tap')
+  const tap = r.json?.data as
+    { id: string; known: boolean; first_name?: string; carried?: string[] } | null | undefined
+  if (r.status !== 200 || !tap) return
+  if (!tap.known) {
+    error.value =
+      step.value === 'host'
+        ? 'That card is not known here. Please try another.'
+        : 'That card is not known here. Please sign in instead.'
+    return
+  }
+  error.value = ''
+  if (step.value === 'welcome') {
+    member.value = { tapId: tap.id, firstName: tap.first_name ?? '', carried: tap.carried ?? [] }
+    afterIdentity()
+  } else {
+    host.value = { tapId: tap.id, firstName: tap.first_name ?? '' }
+    toDocuments()
+  }
+}
+
 async function showDocument(i: number) {
   docIndex.value = i
   read.value = false
@@ -418,7 +478,15 @@ async function showDocument(i: number) {
 function toDocuments() {
   if (refused.value) return
   answers.value = []
-  void showDocument(0)
+  if (shownDocs.value.length === 0) void toSign()
+  else void showDocument(0)
+}
+
+async function toSign() {
+  drawn.value = false
+  step.value = 'sign'
+  await nextTick()
+  await startCamera()
 }
 
 /** Read to the end, or short enough that there is no end to scroll to. */
@@ -431,13 +499,10 @@ async function answer(a: string) {
   const d = doc.value
   if (!d || !read.value) return
   answers.value.push({ version_id: d.version_id, sha256: d.sha256, answer: a })
-  if (docIndex.value + 1 < (view.value?.documents.length ?? 0)) {
+  if (docIndex.value + 1 < shownDocs.value.length) {
     await showDocument(docIndex.value + 1)
   } else {
-    drawn.value = false
-    step.value = 'sign'
-    await nextTick()
-    await startCamera()
+    await toSign()
   }
 }
 
@@ -500,13 +565,15 @@ async function submit() {
     minor: form.minor,
     guardian_name: form.minor ? form.guardian : null,
     answers: answers.value,
+    ...(member.value ? { tap_id: member.value.tapId } : {}),
+    ...(host.value ? { host_tap_id: host.value.tapId } : {}),
     signature: png,
     client_time: new Date().toISOString(),
     ...(photoStatus ? { photo_status: photoStatus, photo } : {}),
   })
   busy.value = false
   if (r.status === 201) {
-    doneName.value = form.name.trim().split(/\s+/)[0] ?? ''
+    doneName.value = member.value?.firstName || (form.name.trim().split(/\s+/)[0] ?? '')
     label.value = (r.json?.data?.label as 'printed' | 'failed' | 'off' | undefined) ?? 'off'
     Object.assign(form, blank())
     answers.value = []
@@ -528,6 +595,7 @@ async function submit() {
 onMounted(() => {
   window.addEventListener('pointerdown', touch)
   window.addEventListener('keydown', touch)
+  tapPoll = setInterval(() => void pollTap(), TAP_POLL_MS)
   void load()
 })
 onBeforeUnmount(() => {
@@ -535,5 +603,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', touch)
   clearTimeout(idleTimer)
   clearTimeout(doneTimer)
+  clearInterval(tapPoll)
 })
 </script>

@@ -1225,6 +1225,17 @@ diesel::table! {
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
         take_photo -> Bool,
+        host_tap -> Text,
+    }
+}
+
+diesel::table! {
+    kiosk_taps (id) {
+        id -> Uuid,
+        kiosk_id -> Uuid,
+        user_id -> Nullable<Uuid>,
+        created_at -> Timestamptz,
+        taken_at -> Nullable<Timestamptz>,
     }
 }
 
@@ -1245,6 +1256,8 @@ diesel::table! {
         held_by -> Nullable<Uuid>,
         hold_reason -> Nullable<Text>,
         media_removed_at -> Nullable<Timestamptz>,
+        user_id -> Nullable<Uuid>,
+        host_user_id -> Nullable<Uuid>,
     }
 }
 
@@ -1265,6 +1278,7 @@ diesel::table! {
         version_id -> Uuid,
         sha256 -> Text,
         answer -> Text,
+        carried_from -> Nullable<Uuid>,
     }
 }
 
@@ -1364,4 +1378,5 @@ diesel::allow_tables_to_appear_in_same_query!(
     visit_agreements,
     visit_media,
     visit_tombstones,
+    kiosk_taps,
 );

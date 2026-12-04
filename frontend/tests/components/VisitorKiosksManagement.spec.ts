@@ -27,6 +27,7 @@ const kiosk = {
   name: 'Front door',
   place_id: null,
   take_photo: false,
+  host_tap: 'off',
   created_at: '',
   updated_at: '',
 }
@@ -137,6 +138,26 @@ describe('VisitorKiosksManagement', () => {
     await flushPromises()
     expect(w.get('[data-test="kiosk-error"]').text()).toContain('photo-notice')
     expect((w.get('[data-test="photo-k1"]').element as HTMLInputElement).checked).toBe(false)
+  })
+
+  it('sets whether the member visited taps their card', async () => {
+    api.update.mockResolvedValue({ success: true, data: { ...kiosk, host_tap: 'required' } })
+    const w = await mountIt()
+    await w.get('[data-test="host-k1"]').setValue('required')
+    await flushPromises()
+    expect(api.update).toHaveBeenCalledWith('k1', { host_tap: 'required' })
+  })
+
+  it('shows the host setting unchanged when the server refuses it', async () => {
+    api.update.mockResolvedValue({
+      success: false,
+      error: 'host_tap must be "off", "optional" or "required"',
+    })
+    const w = await mountIt()
+    await w.get('[data-test="host-k1"]').setValue('optional')
+    await flushPromises()
+    expect((w.get('[data-test="host-k1"]').element as HTMLSelectElement).value).toBe('off')
+    expect(w.get('[data-test="kiosk-error"]').text()).toContain('host_tap')
   })
 
   it('shows the server refusing', async () => {

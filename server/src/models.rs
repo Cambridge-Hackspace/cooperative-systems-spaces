@@ -396,6 +396,8 @@ pub enum AuditEventType {
     VisitsSwept,
     // #256 part 7: a visitor's name label did not print.
     VisitLabelFailed,
+    // #256 part 4a: a card tapped at a visitor kiosk's reader.
+    VisitorKioskTap,
     ToolInterlockCreated,
     ToolInterlockDeleted,
     // Bypass detection (#84). Transition events, not level events: a module
@@ -665,6 +667,7 @@ impl AuditEventType {
             Self::VisitReleased => "visit_released",
             Self::VisitsSwept => "visits_swept",
             Self::VisitLabelFailed => "visit_label_failed",
+            Self::VisitorKioskTap => "visitor_kiosk_tap",
             Self::ToolInterlockCreated => "tool_interlock_created",
             Self::ToolInterlockDeleted => "tool_interlock_deleted",
             Self::ToolModuleSilent => "tool_module_silent",
@@ -840,6 +843,7 @@ impl AuditEventType {
             VisitReleased,
             VisitsSwept,
             VisitLabelFailed,
+            VisitorKioskTap,
             ToolInterlockCreated,
             ToolInterlockDeleted,
             ToolModuleSilent,
@@ -1055,7 +1059,8 @@ impl AuditEventType {
             | VisitHeld
             | VisitReleased
             | VisitsSwept
-            | VisitLabelFailed => Category::Visitors,
+            | VisitLabelFailed
+            | VisitorKioskTap => Category::Visitors,
         }
     }
 
@@ -1241,6 +1246,8 @@ impl AuditEventType {
             VisitHeld | VisitReleased | VisitsSwept => Severity::Notice,
             // Wrong until someone looks at the printer.
             VisitLabelFailed => Severity::Warning,
+            // A card used, as at a door: the ordinary record.
+            VisitorKioskTap => Severity::Info,
             // New wording of what visitors agree to: worth an admin seeing.
             VisitorDocumentPublished => Severity::Notice,
         }

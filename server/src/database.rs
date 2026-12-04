@@ -8141,6 +8141,7 @@ pub struct VisitRow {
 pub struct AgreementRow {
     pub answer: String,
     pub sha256: String,
+    pub carried_from: Option<uuid::Uuid>,
     pub version: crate::models::VisitorDocumentVersion,
     pub slug: String,
 }
@@ -8201,23 +8202,28 @@ impl DatabaseManager {
             .select((
                 visit_agreements::answer,
                 visit_agreements::sha256,
+                visit_agreements::carried_from,
                 crate::models::VisitorDocumentVersion::as_select(),
                 visitor_documents::slug,
             ))
             .load::<(
                 String,
                 String,
+                Option<uuid::Uuid>,
                 crate::models::VisitorDocumentVersion,
                 String,
             )>(&mut conn)
             .map_err(DatabaseError::Diesel)?
             .into_iter()
-            .map(|(answer, sha256, version, slug)| AgreementRow {
-                answer,
-                sha256,
-                version,
-                slug,
-            })
+            .map(
+                |(answer, sha256, carried_from, version, slug)| AgreementRow {
+                    answer,
+                    sha256,
+                    carried_from,
+                    version,
+                    slug,
+                },
+            )
             .collect())
     }
 
@@ -8387,6 +8393,159 @@ impl DatabaseManager {
                 visit_tombstones::visited_at,
                 visit_tombstones::removed_at,
                 visit_tombstones::reason,
+            ))
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A card at the visitor kiosk (#256, part 4a)
+// ---------------------------------------------------------------------------
+
+/// How long a tap waits for its display, and how long after being taken it
+/// can still be used for a visit.
+pub const TAP_WAITS_SECS: i64 = 60;
+pub const TAP_USABLE_SECS: i64 = 15 * 60;
+
+impl DatabaseManager {
+    pub fn get_visitor_kiosk(
+        &self,
+        id: uuid::Uuid,
+    ) -> Result<crate::models::VisitorKiosk, DatabaseError> {
+        use crate::schema::visitor_kiosks;
+        let mut conn = self.get_connection()?;
+        visitor_kiosks::table
+            .find(id)
+            .select(crate::models::VisitorKiosk::as_select())
+            .first(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Whether `device` is bound to `resource` in `role`.
+    pub fn device_bound_as(
+        &self,
+        device: uuid::Uuid,
+        resource: uuid::Uuid,
+        role: &str,
+    ) -> Result<bool, DatabaseError> {
+        use crate::schema::device_bindings;
+        let mut conn = self.get_connection()?;
+        diesel::select(diesel::dsl::exists(
+            device_bindings::table
+                .filter(device_bindings::device_id.eq(device))
+                .filter(device_bindings::resource_id.eq(resource))
+                .filter(device_bindings::role.eq(role)),
+        ))
+        .get_result(&mut conn)
+        .map_err(DatabaseError::Diesel)
+    }
+
+    /// A card tapped at a kiosk's reader; `user` is `None` for a card
+    /// nobody holds.
+    pub fn record_kiosk_tap(
+        &self,
+        kiosk: uuid::Uuid,
+        user: Option<uuid::Uuid>,
+    ) -> Result<crate::models::KioskTap, DatabaseError> {
+        use crate::schema::kiosk_taps;
+        let mut conn = self.get_connection()?;
+        diesel::insert_into(kiosk_taps::table)
+            .values((kiosk_taps::kiosk_id.eq(kiosk), kiosk_taps::user_id.eq(user)))
+            .returning(crate::models::KioskTap::as_returning())
+            .get_result(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// The newest tap at a kiosk not yet taken, made in the last
+    /// [`TAP_WAITS_SECS`], marked taken: a tap is used once. Taps an hour old
+    /// are cleared on the way.
+    pub fn take_kiosk_tap(
+        &self,
+        kiosk: uuid::Uuid,
+    ) -> Result<Option<crate::models::KioskTap>, DatabaseError> {
+        use crate::schema::kiosk_taps;
+        let mut conn = self.get_connection()?;
+        let now = chrono::Utc::now();
+        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            diesel::delete(
+                kiosk_taps::table
+                    .filter(kiosk_taps::kiosk_id.eq(kiosk))
+                    .filter(kiosk_taps::created_at.lt(now - chrono::Duration::hours(1))),
+            )
+            .execute(conn)?;
+            let Some(id) = kiosk_taps::table
+                .filter(kiosk_taps::kiosk_id.eq(kiosk))
+                .filter(kiosk_taps::taken_at.is_null())
+                .filter(kiosk_taps::created_at.gt(now - chrono::Duration::seconds(TAP_WAITS_SECS)))
+                .order(kiosk_taps::created_at.desc())
+                .select(kiosk_taps::id)
+                .for_update()
+                .skip_locked()
+                .first::<uuid::Uuid>(conn)
+                .optional()?
+            else {
+                return Ok(None);
+            };
+            diesel::update(kiosk_taps::table.find(id))
+                .set(kiosk_taps::taken_at.eq(Some(now)))
+                .returning(crate::models::KioskTap::as_returning())
+                .get_result(conn)
+                .map(Some)
+        })
+        .map_err(DatabaseError::Diesel)
+    }
+
+    /// A tap this kiosk took, recently enough to use for a visit; not found,
+    /// as a 404, otherwise.
+    pub fn usable_kiosk_tap(
+        &self,
+        kiosk: uuid::Uuid,
+        id: uuid::Uuid,
+    ) -> Result<crate::models::KioskTap, DatabaseError> {
+        use crate::schema::kiosk_taps;
+        let mut conn = self.get_connection()?;
+        kiosk_taps::table
+            .filter(kiosk_taps::id.eq(id))
+            .filter(kiosk_taps::kiosk_id.eq(kiosk))
+            .filter(
+                kiosk_taps::taken_at
+                    .gt(chrono::Utc::now() - chrono::Duration::seconds(TAP_USABLE_SECS)),
+            )
+            .select(crate::models::KioskTap::as_select())
+            .first(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// A member's agreements to these versions, newest first: the answer,
+    /// the visit, and when. Carried agreements count, so a run of visits
+    /// carries from the visit that first agreed -- a period is from then.
+    pub fn prior_agreements(
+        &self,
+        user: uuid::Uuid,
+        versions: &[uuid::Uuid],
+    ) -> Result<
+        Vec<(
+            uuid::Uuid,
+            String,
+            uuid::Uuid,
+            chrono::DateTime<chrono::Utc>,
+        )>,
+        DatabaseError,
+    > {
+        use crate::schema::{visit_agreements, visits};
+        let mut conn = self.get_connection()?;
+        visit_agreements::table
+            .inner_join(visits::table)
+            .filter(visits::user_id.eq(user))
+            .filter(visit_agreements::version_id.eq_any(versions))
+            .filter(visit_agreements::carried_from.is_null())
+            .order(visits::created_at.desc())
+            .select((
+                visit_agreements::version_id,
+                visit_agreements::answer,
+                visits::id,
+                visits::created_at,
             ))
             .load(&mut conn)
             .map_err(DatabaseError::Diesel)

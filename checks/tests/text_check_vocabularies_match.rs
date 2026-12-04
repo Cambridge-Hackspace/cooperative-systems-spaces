@@ -125,7 +125,7 @@ fn quoted(s: &str, q: char) -> BTreeSet<String> {
 /// not all belong to one model: `usage_basis` is a property of a tool, not of a
 /// binding, and putting it in `tool_modules.rs` to satisfy this table would be
 /// the test deciding where production code lives.
-const VOCABULARIES: [(&str, &str, &str, &str); 13] = [
+const VOCABULARIES: [(&str, &str, &str, &str); 14] = [
     // Widened with `edge` by the door-coordinator fold, via a named constraint.
     (
         MODULES,
@@ -191,6 +191,8 @@ const VOCABULARIES: [(&str, &str, &str, &str); 13] = [
     // #256: what a visitor answered a document -- agreed, yes or no, or that
     // a notice was put in front of them.
     (VISITS, "answer", "answer", "CREATE TABLE visit_agreements"),
+    // #256 part 4a: whether a kiosk asks the member visited to tap.
+    (VISITS, "host_tap", "host_tap", "ADD COLUMN host_tap"),
     // #256 part 5: why a visit was removed.
     (
         VISITS,
