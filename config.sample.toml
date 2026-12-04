@@ -602,5 +602,8 @@ bam_url = ""
 bam_token = ""
 printer_id = ""
 template_id = ""
+# A second template, for a member's name label with their pass: it binds
+# {{value.pass}} too, as a QR code. Empty, and the kiosk prints no passes.
+pass_template_id = ""
 values = ["name"]
 timeout_secs = 5

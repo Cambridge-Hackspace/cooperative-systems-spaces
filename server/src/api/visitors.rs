@@ -67,11 +67,23 @@ pub fn display_routes() -> Router<AppState> {
         .route("/kiosk", get(kiosk_view))
         .route("/kiosk/visits", post(record_visit))
         .route("/kiosk/tap", get(take_tap))
+        .route("/kiosk/pass", post(kiosk_pass))
+        .route(
+            "/kiosk/register-card",
+            post(register_card).get(register_card_outcome),
+        )
+        .route("/kiosk/print-pass", post(kiosk_print_pass))
+        .route(
+            "/passes/mine",
+            get(my_pass).post(issue_my_pass).delete(revoke_my_pass),
+        )
 }
 
 /// Mounted at `/api/public`.
 pub fn public_routes() -> Router<AppState> {
-    Router::new().route("/visitor-documents", get(current_documents))
+    Router::new()
+        .route("/visitor-documents", get(current_documents))
+        .route("/visitor-claims/{token}", get(get_claim))
 }
 
 const MANAGE: &str = "visitor_documents.manage";
@@ -854,6 +866,23 @@ async fn record_visit(
         &media,
     )?;
     let label = print_label(&state, &cfg, &visit, &kiosk).await;
+    // An anonymous visitor is offered an account, on their own phone: a link
+    // carrying a single-use claim, good for a day, that makes this visit theirs.
+    let sign_up_url = if member.is_none() {
+        let token = visits::new_token();
+        state.db.create_visit_claim(
+            visit.id,
+            &visits::token_hash(&token),
+            Utc::now() + chrono::Duration::days(1),
+        )?;
+        let site = state.config_manager.get_config().site.site_url.clone();
+        Some(format!(
+            "{}/register?claim={token}",
+            site.trim_end_matches('/')
+        ))
+    } else {
+        None
+    };
     // No name: the audit trail and the webhooks it feeds say that a visitor
     // signed in, and where, not who.
     if let Err(e) = state.db.create_audit_log(&NewAuditLog {
@@ -872,6 +901,7 @@ async fn record_visit(
             "visit_id": visit.id,
             "created_at": visit.created_at,
             "label": label,
+            "sign_up_url": sign_up_url,
         }))),
     ))
 }
@@ -1146,27 +1176,8 @@ async fn print_label(
     let tz = crate::schedules::resolve_tz(&state.config_manager.get_config().site.timezone);
     let at = visit.created_at.with_timezone(&tz).naive_local();
     let values = visits::label_values(&l.values, &visit.visitor_name, &kiosk.name, at);
-    let url = format!(
-        "{}/api/v1/printers/{}/print",
-        l.bam_url.trim_end_matches('/'),
-        l.printer_id
-    );
-    let sent = async {
-        reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(l.timeout_secs))
-            .build()?
-            .post(&url)
-            .bearer_auth(&l.bam_token)
-            .json(&serde_json::json!({ "template_id": l.template_id, "values": values }))
-            .send()
-            .await
-    }
-    .await;
-    let problem = match sent {
-        Ok(r) if r.status().is_success() => return "printed",
-        Ok(r) => format!("BAM! answered {}", r.status()),
-        Err(e) if e.is_timeout() => "BAM! did not answer in time".to_string(),
-        Err(_) => "BAM! could not be reached".to_string(),
+    let Err(problem) = send_label(l, &l.template_id, &values).await else {
+        return "printed";
     };
     tracing::warn!("A visitor's name label did not print: {problem}");
     if let Err(e) = state.db.create_audit_log(&NewAuditLog {
@@ -1180,6 +1191,36 @@ async fn print_label(
         tracing::error!("Failed to write visit_label_failed audit log: {e}");
     }
     "failed"
+}
+
+/// Ask BAM! to print `template` with `values`; why not, when it did not.
+async fn send_label(
+    l: &crate::config::VisitorLabelConfig,
+    template: &str,
+    values: &std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    let url = format!(
+        "{}/api/v1/printers/{}/print",
+        l.bam_url.trim_end_matches('/'),
+        l.printer_id
+    );
+    let sent = async {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(l.timeout_secs))
+            .build()?
+            .post(&url)
+            .bearer_auth(&l.bam_token)
+            .json(&serde_json::json!({ "template_id": template, "values": values }))
+            .send()
+            .await
+    }
+    .await;
+    match sent {
+        Ok(r) if r.status().is_success() => Ok(()),
+        Ok(r) => Err(format!("BAM! answered {}", r.status())),
+        Err(e) if e.is_timeout() => Err("BAM! did not answer in time".to_string()),
+        Err(_) => Err("BAM! could not be reached".to_string()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1205,6 +1246,10 @@ pub(crate) async fn kiosk_scan(
         return Err(ApiError::Unauthorized(
             "This device is not bound to that resource".to_string(),
         ));
+    }
+    // #256 part 4b: the kiosk is waiting to register this card to a member.
+    if let Some(holder) = state.db.kiosk_awaiting_card(kiosk.id)? {
+        return register_tapped_card(state, kiosk, holder, card).await;
     }
     let user = match toolguard::resolve_card(state, card).await? {
         crate::models::CardResolution::Active { user, card } => {
@@ -1315,22 +1360,325 @@ async fn take_tap(
         Some(u) => state.db.find_user_by_id(u)?,
         None => None,
     };
+    Ok(Json(ApiResponse::success(tap_json(&state, &tap, member)?)))
+}
+
+/// What the display is told of a tap: that it is not known; or the member's
+/// first name, which current documents they need not answer again, and what
+/// else the kiosk can do for them (part 4b) -- which needs a verified email.
+fn tap_json(
+    state: &AppState,
+    tap: &crate::models::KioskTap,
+    member: Option<crate::models::User>,
+) -> Result<serde_json::Value, ApiError> {
     let Some(member) = member else {
-        return Ok(Json(ApiResponse::success(
-            serde_json::json!({ "id": tap.id, "known": false }),
-        )));
+        return Ok(serde_json::json!({ "id": tap.id, "known": false }));
     };
     let documents = state.db.list_visitor_documents(false)?;
-    let carried: Vec<Uuid> = priors_for(&state, member.id, &documents)?
+    let carried: Vec<Uuid> = priors_for(state, member.id, &documents)?
         .into_iter()
         .map(|p| p.version_id)
         .collect();
     let name = member_name(&member);
     let first = name.split_whitespace().next().unwrap_or(&name).to_string();
-    Ok(Json(ApiResponse::success(serde_json::json!({
+    let label = state.config_manager.get_config().visitors.label.clone();
+    let verified = member.email_verified_at.is_some();
+    Ok(serde_json::json!({
         "id": tap.id,
         "known": true,
         "first_name": first,
         "carried": carried,
+        "verified": verified,
+        "can_print_pass": verified && label.enabled && !label.pass_template_id.trim().is_empty(),
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Signing up, passes and cards (#256, part 4b)
+// ---------------------------------------------------------------------------
+
+/// Use a sign-up claim for a new account: the visit it was shown after
+/// becomes theirs. A claim that is no good -- used, expired, made up -- does
+/// nothing; the account stands either way.
+pub(crate) fn claim_visit(state: &AppState, claim: &str, user: Uuid) {
+    match state
+        .db
+        .use_visit_claim(&visits::token_hash(claim.trim()), user)
+    {
+        Ok(Some(visit)) => audit(
+            state,
+            AuditEventType::VisitClaimed,
+            user,
+            serde_json::json!({ "visit_id": visit }),
+        ),
+        Ok(None) => tracing::info!("A sign-up came with a visit claim that is not live"),
+        Err(e) => tracing::error!("Could not use a visit claim: {e}"),
+    }
+}
+
+/// GET /api/public/visitor-claims/{token} -- what the sign-up page fills in
+/// from a live claim: the name and email the visitor gave. Public: the
+/// claim is the credential, and says nothing else.
+async fn get_claim(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    enabled(&state)?;
+    let visit = state
+        .db
+        .claimed_visit(&visits::token_hash(token.trim()))
+        .map_err(|e| match ApiError::from(e) {
+            ApiError::NotFound(_) => ApiError::NotFound(
+                "That sign-up link is used or out of date; sign up without it".to_string(),
+            ),
+            other => other,
+        })?;
+    Ok(Json(ApiResponse::success(serde_json::json!({
+        "name": visit.visitor_name,
+        "email": visit.email,
     }))))
+}
+
+/// The member a tap recognized, who must have verified their email for a
+/// pass or a card: a credential is never made for an address nobody has
+/// shown is theirs.
+fn verified_member(
+    state: &AppState,
+    kiosk: &VisitorKiosk,
+    tap: Uuid,
+) -> Result<crate::models::User, ApiError> {
+    let member = tapped_member(state, kiosk, tap, "your card")?;
+    if member.email_verified_at.is_none() {
+        return Err(ApiError::Forbidden(
+            "Confirm your email first: the link is in the message CS:S sent you".to_string(),
+        ));
+    }
+    Ok(member)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PassRequest {
+    pub code: String,
+}
+
+/// POST /api/visitors/kiosk/pass -- a pass held to the kiosk's camera, read
+/// as its reader reads a card: the tap it makes, taken at once.
+async fn kiosk_pass(
+    State(state): State<AppState>,
+    device: DeviceAuth,
+    Json(req): Json<PassRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let kiosk = displayed(&state, &device)?;
+    let secret = visits::parse_pass(&req.code)
+        .ok_or_else(|| ApiError::BadRequest("That is not a pass".to_string()))?;
+    let Some(user) = state.db.pass_holder(&visits::token_hash(secret))? else {
+        return Err(ApiError::BadRequest(
+            "That pass is not known here, or has been replaced".to_string(),
+        ));
+    };
+    let member = state.db.find_user_by_id(user)?;
+    let tap = state.db.record_taken_tap(kiosk.id, user)?;
+    if let Err(e) = state.db.create_audit_log(&NewAuditLog {
+        event_type: AuditEventType::VisitorKioskTap.as_str().to_string(),
+        user_id: Some(user),
+        actor_id: Some(user),
+        event_data: serde_json::json!({ "kiosk_id": kiosk.id, "tap_id": tap.id, "known": true, "pass": true }),
+        ip_address: None,
+        user_agent: None,
+    }) {
+        tracing::error!("Failed to write visitor_kiosk_tap audit log: {e}");
+    }
+    Ok(Json(ApiResponse::success(tap_json(&state, &tap, member)?)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TapRequest {
+    pub tap_id: Uuid,
+}
+
+/// POST /api/visitors/kiosk/register-card -- the next card tapped at this
+/// kiosk's reader, within a minute, becomes the member's.
+async fn register_card(
+    State(state): State<AppState>,
+    device: DeviceAuth,
+    Json(req): Json<TapRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let kiosk = displayed(&state, &device)?;
+    let member = verified_member(&state, &kiosk, req.tap_id)?;
+    state.db.await_kiosk_card(kiosk.id, member.id)?;
+    Ok(Json(ApiResponse::success(
+        serde_json::json!({ "waiting": true, "seconds": 60 }),
+    )))
+}
+
+/// GET /api/visitors/kiosk/register-card -- what became of it: waiting,
+/// registered, taken (the card is already somebody's, not said whose),
+/// expired, or none.
+async fn register_card_outcome(
+    State(state): State<AppState>,
+    device: DeviceAuth,
+) -> Result<impl IntoResponse, ApiError> {
+    let kiosk = displayed(&state, &device)?;
+    let outcome = state.db.take_kiosk_card_outcome(kiosk.id)?;
+    Ok(Json(ApiResponse::success(
+        serde_json::json!({ "outcome": outcome }),
+    )))
+}
+
+/// A card at the reader while the kiosk waits to register one: the member's
+/// now, sealed as every card is, unless it is already somebody's.
+async fn register_tapped_card(
+    state: &AppState,
+    kiosk: &VisitorKiosk,
+    holder: Uuid,
+    card: &str,
+) -> Result<crate::api::toolguard::ToolGuardResponse, ApiError> {
+    use crate::api::toolguard::{self, ToolGuardResponse};
+    use visits::card_registration_outcome as outcome;
+    let taken = || ToolGuardResponse {
+        authorized: Some(false),
+        ..ToolGuardResponse::ok_with_message("Card already registered")
+    };
+    if !matches!(
+        toolguard::resolve_card(state, card).await?,
+        crate::models::CardResolution::Unknown
+    ) {
+        state.db.settle_kiosk_card(kiosk.id, outcome::TAKEN)?;
+        return Ok(taken());
+    }
+    let made = match state
+        .db
+        .create_card(holder, card.trim(), state.card_cipher.as_deref())
+        .map_err(ApiError::from)
+    {
+        Ok(c) => c,
+        // Another tap made it first, or the code is otherwise held.
+        Err(ApiError::Conflict(_)) => {
+            state.db.settle_kiosk_card(kiosk.id, outcome::TAKEN)?;
+            return Ok(taken());
+        }
+        Err(e) => return Err(e),
+    };
+    state.db.settle_kiosk_card(kiosk.id, outcome::REGISTERED)?;
+    audit(
+        state,
+        AuditEventType::VisitorCardRegistered,
+        holder,
+        serde_json::json!({ "card_id": made.id, "kiosk_id": kiosk.id }),
+    );
+    // Doors and tools learn the card now, as they do any card's change.
+    toolguard::broadcast_toolguard_state(state).await;
+    state.door_service.republish_all();
+    Ok(ToolGuardResponse {
+        authorized: Some(true),
+        ..ToolGuardResponse::ok_with_message("Card registered")
+    })
+}
+
+/// POST /api/visitors/kiosk/print-pass -- a new pass for the member,
+/// printed on their name label as a QR code; the old one stops working.
+async fn kiosk_print_pass(
+    State(state): State<AppState>,
+    device: DeviceAuth,
+    Json(req): Json<TapRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let kiosk = displayed(&state, &device)?;
+    let member = verified_member(&state, &kiosk, req.tap_id)?;
+    let l = state.config_manager.get_config().visitors.label.clone();
+    if !l.enabled || l.pass_template_id.trim().is_empty() {
+        return Err(ApiError::NotFound(
+            "This kiosk prints no passes".to_string(),
+        ));
+    }
+    let token = visits::new_token();
+    state
+        .db
+        .issue_pass(member.id, &visits::token_hash(&token))?;
+    audit(
+        &state,
+        AuditEventType::PassIssued,
+        member.id,
+        serde_json::json!({ "kiosk_id": kiosk.id, "printed": true }),
+    );
+    let tz = crate::schedules::resolve_tz(&state.config_manager.get_config().site.timezone);
+    let mut values = visits::label_values(
+        &l.values,
+        &member_name(&member),
+        &kiosk.name,
+        Utc::now().with_timezone(&tz).naive_local(),
+    );
+    values.insert(
+        "pass".to_string(),
+        format!("{}{token}", visits::PASS_PREFIX),
+    );
+    let label = match send_label(&l, &l.pass_template_id, &values).await {
+        Ok(()) => "printed",
+        Err(problem) => {
+            tracing::warn!("A pass did not print: {problem}");
+            "failed"
+        }
+    };
+    Ok(Json(ApiResponse::success(
+        serde_json::json!({ "label": label }),
+    )))
+}
+
+/// GET /api/visitors/passes/mine -- whether the signed-in member has a pass.
+async fn my_pass(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<impl IntoResponse, ApiError> {
+    enabled(&state)?;
+    let issued = state.db.live_pass_issued(user.0.id)?;
+    Ok(Json(ApiResponse::success(
+        serde_json::json!({ "active": issued.is_some(), "issued_at": issued }),
+    )))
+}
+
+/// POST /api/visitors/passes/mine -- a new pass, shown this once; any older
+/// one stops working. Only to a member who has verified their email.
+async fn issue_my_pass(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<impl IntoResponse, ApiError> {
+    enabled(&state)?;
+    if user.0.email_verified_at.is_none() {
+        return Err(ApiError::Forbidden(
+            "Confirm your email first: the link is in the message CS:S sent you".to_string(),
+        ));
+    }
+    let token = visits::new_token();
+    let issued = state
+        .db
+        .issue_pass(user.0.id, &visits::token_hash(&token))?;
+    audit(
+        &state,
+        AuditEventType::PassIssued,
+        user.0.id,
+        serde_json::json!({ "printed": false }),
+    );
+    Ok(Json(ApiResponse::success(serde_json::json!({
+        "pass": format!("{}{token}", visits::PASS_PREFIX),
+        "issued_at": issued,
+    }))))
+}
+
+/// DELETE /api/visitors/passes/mine -- the member's pass stops working.
+async fn revoke_my_pass(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<impl IntoResponse, ApiError> {
+    enabled(&state)?;
+    let n = state.db.revoke_pass(user.0.id)?;
+    if n > 0 {
+        audit(
+            &state,
+            AuditEventType::PassRevoked,
+            user.0.id,
+            serde_json::json!({}),
+        );
+    }
+    Ok(Json(ApiResponse::success(
+        serde_json::json!({ "revoked": n }),
+    )))
 }

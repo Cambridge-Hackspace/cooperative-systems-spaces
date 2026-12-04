@@ -691,6 +691,8 @@ export interface RegisterRequest {
   challenge_phrase?: string
   terms_of_service_accepted?: boolean
   recaptcha_token?: string
+  /** From the visitor kiosk's sign-up link (#256 part 4b): the visit becomes this account's. */
+  visit_claim?: string
 }
 
 export interface UpdateUserRequest {

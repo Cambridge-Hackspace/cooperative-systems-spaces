@@ -259,7 +259,7 @@ describe('the event-type filter', () => {
   // transactional-email options came with six, so the ratchet there still reads
   // 57. An option added without a server variant would be caught by the other
   // file's first test instead.
-  it('offers forty-eight of the event types the server can write', async () => {
+  it('offers fifty-two of the event types the server can write', async () => {
     const w = await table()
     const offered = w
       .findAll('select option')
@@ -311,8 +311,12 @@ describe('the event-type filter', () => {
         'To forty-seven with visit_label_failed (#256): a printer that keeps ' +
         'failing must be findable before visitors notice they have no labels. ' +
         'To forty-eight with visitor_kiosk_tap (#256): a card used at a kiosk ' +
-        'is a card used, as at a door, and must be findable as one.'
-    ).toHaveLength(48)
+        'is a card used, as at a door, and must be findable as one. ' +
+        'To fifty-two with visit_claimed, pass_issued, pass_revoked and ' +
+        'visitor_card_registered (#256): a pass and a card registered at a kiosk ' +
+        'are credentials, and when one was made, stopped or tied to an account ' +
+        'must be findable as a card issued at the desk is.'
+    ).toHaveLength(52)
   })
 
   it('titles every option it does offer', async () => {

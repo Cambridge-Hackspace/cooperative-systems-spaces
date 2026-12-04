@@ -245,6 +245,12 @@ async fn register(
     // registration over a message it was never going to send.
     issue_verification_mail(&state, &created_user).await;
 
+    // #256 part 4b: signed up from the visitor kiosk's link. A claim that is
+    // no good does not undo the account; the visit just stays anonymous.
+    if let Some(claim) = payload.visit_claim.as_deref() {
+        crate::api::visitors::claim_visit(&state, claim, created_user.id);
+    }
+
     let message = if should_be_admin {
         "Admin user registered successfully".to_string()
     } else {

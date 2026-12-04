@@ -8551,3 +8551,255 @@ impl DatabaseManager {
             .map_err(DatabaseError::Diesel)
     }
 }
+
+// ---------------------------------------------------------------------------
+// Signing up, passes and cards (#256, part 4b)
+// ---------------------------------------------------------------------------
+
+impl DatabaseManager {
+    /// A sign-up claim for an anonymous visit, by its hash, good until
+    /// `expires_at`.
+    pub fn create_visit_claim(
+        &self,
+        visit: uuid::Uuid,
+        token_hash: &str,
+        expires_at: chrono::DateTime<chrono::Utc>,
+    ) -> Result<(), DatabaseError> {
+        use crate::schema::visit_claims;
+        let mut conn = self.get_connection()?;
+        diesel::insert_into(visit_claims::table)
+            .values((
+                visit_claims::token_hash.eq(token_hash),
+                visit_claims::visit_id.eq(visit),
+                visit_claims::expires_at.eq(expires_at),
+            ))
+            .execute(&mut conn)
+            .map(|_| ())
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// The visit a live claim is for: unused and unexpired. Not found, as a
+    /// 404, otherwise.
+    pub fn claimed_visit(&self, token_hash: &str) -> Result<crate::models::Visit, DatabaseError> {
+        use crate::schema::{visit_claims, visits};
+        let mut conn = self.get_connection()?;
+        visit_claims::table
+            .inner_join(visits::table)
+            .filter(visit_claims::token_hash.eq(token_hash))
+            .filter(visit_claims::used_at.is_null())
+            .filter(visit_claims::expires_at.gt(chrono::Utc::now()))
+            .select(crate::models::Visit::as_select())
+            .first(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Use a live claim for `user`, once: the visit becomes theirs, unless
+    /// it already was somebody's. The visit, when the claim was good.
+    pub fn use_visit_claim(
+        &self,
+        token_hash: &str,
+        user: uuid::Uuid,
+    ) -> Result<Option<uuid::Uuid>, DatabaseError> {
+        use crate::schema::{visit_claims, visits};
+        let mut conn = self.get_connection()?;
+        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            let now = chrono::Utc::now();
+            let visit: Option<uuid::Uuid> = diesel::update(
+                visit_claims::table
+                    .filter(visit_claims::token_hash.eq(token_hash))
+                    .filter(visit_claims::used_at.is_null())
+                    .filter(visit_claims::expires_at.gt(now)),
+            )
+            .set((
+                visit_claims::used_at.eq(Some(now)),
+                visit_claims::user_id.eq(Some(user)),
+            ))
+            .returning(visit_claims::visit_id)
+            .get_result(conn)
+            .optional()?;
+            if let Some(v) = visit {
+                diesel::update(visits::table.find(v).filter(visits::user_id.is_null()))
+                    .set(visits::user_id.eq(Some(user)))
+                    .execute(conn)?;
+            }
+            Ok(visit)
+        })
+        .map_err(DatabaseError::Diesel)
+    }
+
+    /// A new pass for `user`, by its hash, revoking any live one: one at a
+    /// time.
+    pub fn issue_pass(
+        &self,
+        user: uuid::Uuid,
+        token_hash: &str,
+    ) -> Result<chrono::DateTime<chrono::Utc>, DatabaseError> {
+        use crate::schema::passes;
+        let mut conn = self.get_connection()?;
+        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            let now = chrono::Utc::now();
+            diesel::update(
+                passes::table
+                    .filter(passes::user_id.eq(user))
+                    .filter(passes::revoked_at.is_null()),
+            )
+            .set(passes::revoked_at.eq(Some(now)))
+            .execute(conn)?;
+            diesel::insert_into(passes::table)
+                .values((passes::user_id.eq(user), passes::token_hash.eq(token_hash)))
+                .returning(passes::issued_at)
+                .get_result(conn)
+        })
+        .map_err(DatabaseError::Diesel)
+    }
+
+    /// When `user`'s live pass was issued, if they have one.
+    pub fn live_pass_issued(
+        &self,
+        user: uuid::Uuid,
+    ) -> Result<Option<chrono::DateTime<chrono::Utc>>, DatabaseError> {
+        use crate::schema::passes;
+        let mut conn = self.get_connection()?;
+        passes::table
+            .filter(passes::user_id.eq(user))
+            .filter(passes::revoked_at.is_null())
+            .select(passes::issued_at)
+            .first(&mut conn)
+            .optional()
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Revoke `user`'s live pass; how many were revoked (0 or 1).
+    pub fn revoke_pass(&self, user: uuid::Uuid) -> Result<usize, DatabaseError> {
+        use crate::schema::passes;
+        let mut conn = self.get_connection()?;
+        diesel::update(
+            passes::table
+                .filter(passes::user_id.eq(user))
+                .filter(passes::revoked_at.is_null()),
+        )
+        .set(passes::revoked_at.eq(Some(chrono::Utc::now())))
+        .execute(&mut conn)
+        .map_err(DatabaseError::Diesel)
+    }
+
+    /// Whose live pass has this hash.
+    pub fn pass_holder(&self, token_hash: &str) -> Result<Option<uuid::Uuid>, DatabaseError> {
+        use crate::schema::passes;
+        let mut conn = self.get_connection()?;
+        passes::table
+            .filter(passes::token_hash.eq(token_hash))
+            .filter(passes::revoked_at.is_null())
+            .select(passes::user_id)
+            .first(&mut conn)
+            .optional()
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// A tap a pass made: recorded and taken at once, as the display read it
+    /// itself.
+    pub fn record_taken_tap(
+        &self,
+        kiosk: uuid::Uuid,
+        user: uuid::Uuid,
+    ) -> Result<crate::models::KioskTap, DatabaseError> {
+        use crate::schema::kiosk_taps;
+        let mut conn = self.get_connection()?;
+        diesel::insert_into(kiosk_taps::table)
+            .values((
+                kiosk_taps::kiosk_id.eq(kiosk),
+                kiosk_taps::user_id.eq(Some(user)),
+                kiosk_taps::taken_at.eq(Some(chrono::Utc::now())),
+            ))
+            .returning(crate::models::KioskTap::as_returning())
+            .get_result(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Set a kiosk to register the next card tapped there to `user`, for a
+    /// minute, replacing any earlier wait.
+    pub fn await_kiosk_card(
+        &self,
+        kiosk: uuid::Uuid,
+        user: uuid::Uuid,
+    ) -> Result<(), DatabaseError> {
+        use crate::schema::kiosk_card_registrations as r;
+        let mut conn = self.get_connection()?;
+        let until = chrono::Utc::now() + chrono::Duration::seconds(60);
+        diesel::insert_into(r::table)
+            .values((
+                r::kiosk_id.eq(kiosk),
+                r::user_id.eq(user),
+                r::expires_at.eq(until),
+            ))
+            .on_conflict(r::kiosk_id)
+            .do_update()
+            .set((
+                r::user_id.eq(user),
+                r::expires_at.eq(until),
+                r::outcome.eq(None::<String>),
+            ))
+            .execute(&mut conn)
+            .map(|_| ())
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Who a kiosk is waiting to register a card for, if it is, still.
+    pub fn kiosk_awaiting_card(
+        &self,
+        kiosk: uuid::Uuid,
+    ) -> Result<Option<uuid::Uuid>, DatabaseError> {
+        use crate::schema::kiosk_card_registrations as r;
+        let mut conn = self.get_connection()?;
+        r::table
+            .filter(r::kiosk_id.eq(kiosk))
+            .filter(r::outcome.is_null())
+            .filter(r::expires_at.gt(chrono::Utc::now()))
+            .select(r::user_id)
+            .first(&mut conn)
+            .optional()
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Say what became of a kiosk's card registration.
+    pub fn settle_kiosk_card(&self, kiosk: uuid::Uuid, outcome: &str) -> Result<(), DatabaseError> {
+        use crate::schema::kiosk_card_registrations as r;
+        let mut conn = self.get_connection()?;
+        diesel::update(r::table.find(kiosk))
+            .set(r::outcome.eq(Some(outcome)))
+            .execute(&mut conn)
+            .map(|_| ())
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// What became of a kiosk's card registration: the outcome once settled,
+    /// "waiting" while it waits, "expired" after. Taken once settled.
+    pub fn take_kiosk_card_outcome(
+        &self,
+        kiosk: uuid::Uuid,
+    ) -> Result<&'static str, DatabaseError> {
+        use crate::schema::kiosk_card_registrations as r;
+        let mut conn = self.get_connection()?;
+        let row: Option<(Option<String>, chrono::DateTime<chrono::Utc>)> = r::table
+            .find(kiosk)
+            .select((r::outcome, r::expires_at))
+            .first(&mut conn)
+            .optional()
+            .map_err(DatabaseError::Diesel)?;
+        let answer = match row {
+            None => "none",
+            Some((Some(o), _)) => crate::visits::card_registration_outcome::ALL
+                .into_iter()
+                .find(|k| *k == o)
+                .unwrap_or("none"),
+            Some((None, until)) if until > chrono::Utc::now() => "waiting",
+            Some((None, _)) => "expired",
+        };
+        if answer != "waiting" {
+            diesel::delete(r::table.find(kiosk))
+                .execute(&mut conn)
+                .map_err(DatabaseError::Diesel)?;
+        }
+        Ok(answer)
+    }
+}

@@ -253,6 +253,7 @@ pub const ROUTES: &[R] = &[
     R("GET", "/api/profiles/config/versions", Guard::Admin), // profiles::list_profile_config_versions
     R("GET", "/api/public/home-links", Guard::Public), // home_links::list_links_public
     R("GET", "/api/public/visitor-documents", Guard::Public), // visitors::current_documents (#256): what guests agree to, public on purpose
+    R("GET", "/api/public/visitor-claims/00000000-0000-4000-8000-000000000001", Guard::Public), // visitors::get_claim (#256 part 4b): the claim in the path is the credential
     R("GET", "/api/public/schedules", Guard::Public), // schedules::list_schedules_public
     R("GET", "/api/schedules", Guard::Auth), // schedules::list_schedules_member
     R("GET", "/api/schedules/00000000-0000-4000-8000-000000000001", Guard::Auth), // schedules::get_schedule_member
@@ -296,6 +297,13 @@ pub const ROUTES: &[R] = &[
     R("GET", "/api/visitors/kiosk", Guard::Device), // visitors::kiosk_view: a kiosk's display, on its device token
     R("POST", "/api/visitors/kiosk/visits", Guard::Device), // visitors::record_visit
     R("GET", "/api/visitors/kiosk/tap", Guard::Device), // visitors::take_tap (#256 part 4a)
+    R("POST", "/api/visitors/kiosk/pass", Guard::Device), // visitors::kiosk_pass (#256 part 4b)
+    R("POST", "/api/visitors/kiosk/register-card", Guard::Device), // visitors::register_card
+    R("GET", "/api/visitors/kiosk/register-card", Guard::Device), // visitors::register_card_outcome
+    R("POST", "/api/visitors/kiosk/print-pass", Guard::Device), // visitors::kiosk_print_pass
+    R("GET", "/api/visitors/passes/mine", Guard::Auth), // visitors::my_pass
+    R("POST", "/api/visitors/passes/mine", Guard::Auth), // visitors::issue_my_pass: a verified email required in the handler
+    R("DELETE", "/api/visitors/passes/mine", Guard::Auth), // visitors::revoke_my_pass
     R("GET", "/api/oauth/jwks", Guard::Public), // oidc::jwks (#225)
     R("GET", "/api/oauth/authorize", Guard::Public), // oidc::authorize
     R("GET", "/api/oauth/requests/00000000-0000-4000-8000-000000000001", Guard::Auth), // oidc::request_info

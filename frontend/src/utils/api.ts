@@ -627,6 +627,19 @@ export const visitorDocumentsApi = withErrorGuard({
   },
 })
 
+/** #256 part 4b: the signed-in member's own visitor pass. */
+export const visitorPassApi = withErrorGuard({
+  mine() {
+    return apiClient.get<{ active: boolean; issued_at: string | null }>('/visitors/passes/mine')
+  },
+  issue() {
+    return apiClient.post<{ pass: string; issued_at: string }>('/visitors/passes/mine')
+  },
+  revoke() {
+    return apiClient.delete<{ revoked: number }>('/visitors/passes/mine')
+  },
+})
+
 /** #256 part 6: the visits made at the kiosks. */
 export const visitsApi = withErrorGuard({
   list(before?: string) {

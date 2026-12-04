@@ -481,5 +481,6 @@ bam_url = "http://127.0.0.1:@BAM_PORT@"
 bam_token = "e2e-bam-token"
 printer_id = "e2e-printer"
 template_id = "e2e-badge"
+pass_template_id = "e2e-pass-badge"
 values = ["name", "first_name", "kiosk"]
 timeout_secs = 3

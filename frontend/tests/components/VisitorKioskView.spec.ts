@@ -12,6 +12,12 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+const decode = vi.hoisted(() => vi.fn())
+vi.mock('jsqr', () => ({ default: decode }))
+vi.mock('qrcode', () => ({
+  default: { toDataURL: vi.fn((text: string) => Promise.resolve(`data:qr,${text}`)) },
+}))
+
 import VisitorKioskView from '@/views/VisitorKioskView.vue'
 
 type Reply = { status: number; body: unknown }
@@ -89,6 +95,7 @@ beforeEach(() => {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
     beginPath() {},
     drawImage() {},
+    getImageData: () => ({ data: new Uint8ClampedArray(4) }),
     moveTo() {},
     lineTo() {},
     stroke() {},
@@ -547,5 +554,205 @@ describe('VisitorKioskView: a card at the reader', () => {
     await w.get('[data-test="skip-host"]').trigger('click')
     await flushPromises()
     expect(w.find('[data-test="document"]').exists()).toBe(true)
+  })
+})
+
+describe('VisitorKioskView: signing up, passes and cards', () => {
+  beforeEach(() => {
+    localStorage.setItem('css-visitor-kiosk-token', 'TOKEN')
+    decode.mockReset()
+  })
+  afterEach(() => Reflect.deleteProperty(navigator, 'mediaDevices'))
+
+  it('offers an anonymous visitor a sign-up code on their own phone', async () => {
+    reply('GET /api/visitors/kiosk', 200, { data: view() })
+    reply('POST /api/visitors/kiosk/visits', 201, {
+      data: { visit_id: 'v1', label: 'off', sign_up_url: 'https://css.example/register?claim=C' },
+    })
+    const w = await mountIt()
+    await signIn(w)
+    await readAll(w)
+    await draw(w)
+    await w.get('[data-test="submit"]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-test="sign-up"] img').attributes('src')).toBe(
+      'data:qr,https://css.example/register?claim=C'
+    )
+    expect(w.find('[data-test="register-card"]').exists()).toBe(false)
+  })
+
+  it('reads a pass from the camera, and recognizes its member', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    Object.defineProperty(HTMLVideoElement.prototype, 'videoWidth', {
+      configurable: true,
+      get: () => 640,
+    })
+    let stopped = 0
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: vi.fn(() =>
+          Promise.resolve({ getTracks: () => [{ stop: () => (stopped += 1) }] })
+        ),
+      },
+    })
+    decode.mockReturnValueOnce(null).mockReturnValue({ data: 'csspass:SECRET' })
+    reply('GET /api/visitors/kiosk', 200, { data: view() })
+    reply('POST /api/visitors/kiosk/pass', 200, {
+      data: {
+        id: 't1',
+        known: true,
+        first_name: 'Ada',
+        carried: ['v-rules', 'v-photos', 'v-camera'],
+        verified: true,
+      },
+    })
+    try {
+      const w = await mountIt()
+      await w.get('[data-test="show-pass"]').trigger('click')
+      await flushPromises()
+      expect(w.find('[data-test="scan"]').exists()).toBe(true)
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+      expect(sent.some((r) => r.url === '/api/visitors/kiosk/pass')).toBe(false)
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+      expect(sent.find((r) => r.url === '/api/visitors/kiosk/pass')?.body).toEqual({
+        code: 'csspass:SECRET',
+      })
+      expect(stopped).toBe(1)
+      expect(w.find('[data-test="sign"]').exists()).toBe(true)
+    } finally {
+      Reflect.deleteProperty(HTMLVideoElement.prototype, 'videoWidth')
+    }
+  })
+
+  it('says a pass that did not work, and goes back', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    Object.defineProperty(HTMLVideoElement.prototype, 'videoWidth', {
+      configurable: true,
+      get: () => 640,
+    })
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: vi.fn(() => Promise.resolve({ getTracks: () => [] })) },
+    })
+    decode.mockReturnValue({ data: 'csspass:OLD' })
+    reply('GET /api/visitors/kiosk', 200, { data: view() })
+    reply('POST /api/visitors/kiosk/pass', 400, {
+      error: 'That pass is not known here, or has been replaced',
+    })
+    try {
+      const w = await mountIt()
+      await w.get('[data-test="show-pass"]').trigger('click')
+      await flushPromises()
+      vi.advanceTimersByTime(300)
+      await flushPromises()
+      expect(w.find('[data-test="welcome"]').exists()).toBe(true)
+      expect(w.get('[data-test="error"]').text()).toContain('replaced')
+    } finally {
+      Reflect.deleteProperty(HTMLVideoElement.prototype, 'videoWidth')
+    }
+  })
+
+  it('ignores a code that is not a pass', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    Object.defineProperty(HTMLVideoElement.prototype, 'videoWidth', {
+      configurable: true,
+      get: () => 640,
+    })
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: vi.fn(() => Promise.resolve({ getTracks: () => [] })) },
+    })
+    decode.mockReturnValue({ data: 'https://example.org' })
+    reply('GET /api/visitors/kiosk', 200, { data: view() })
+    try {
+      const w = await mountIt()
+      await w.get('[data-test="show-pass"]').trigger('click')
+      await flushPromises()
+      vi.advanceTimersByTime(900)
+      await flushPromises()
+      expect(sent.some((r) => r.url === '/api/visitors/kiosk/pass')).toBe(false)
+      expect(w.find('[data-test="scan"]').exists()).toBe(true)
+    } finally {
+      Reflect.deleteProperty(HTMLVideoElement.prototype, 'videoWidth')
+    }
+  })
+
+  async function recognizedVisit(tap: Record<string, unknown>) {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    reply('GET /api/visitors/kiosk', 200, { data: view() })
+    reply('POST /api/visitors/kiosk/visits', 201, {
+      data: { visit_id: 'v1', label: 'off', sign_up_url: null },
+    })
+    const w = await mountIt()
+    reply('GET /api/visitors/kiosk/tap', 200, {
+      data: {
+        id: 't1',
+        known: true,
+        first_name: 'Ada',
+        carried: ['v-rules', 'v-photos', 'v-camera'],
+        ...tap,
+      },
+    })
+    vi.advanceTimersByTime(1500)
+    await flushPromises()
+    await draw(w)
+    await w.get('[data-test="submit"]').trigger('click')
+    await flushPromises()
+    return w
+  }
+
+  it('lets a verified member register a card after their visit', async () => {
+    const w = await recognizedVisit({ verified: true })
+    expect(w.find('[data-test="sign-up"]').exists()).toBe(false)
+    expect(w.find('[data-test="print-pass"]').exists()).toBe(false)
+    reply('POST /api/visitors/kiosk/register-card', 200, { data: { waiting: true } })
+    await w.get('[data-test="register-card"]').trigger('click')
+    await flushPromises()
+    expect(
+      sent.find((r) => r.url === '/api/visitors/kiosk/register-card' && r.method === 'POST')?.body
+    ).toEqual({ tap_id: 't1' })
+    expect(w.get('[data-test="extra"]').text()).toContain('Tap the card')
+    reply('GET /api/visitors/kiosk/register-card', 200, { data: { outcome: 'waiting' } })
+    reply('GET /api/visitors/kiosk/register-card', 200, { data: { outcome: 'registered' } })
+    vi.advanceTimersByTime(1500)
+    await flushPromises()
+    expect(w.get('[data-test="extra"]').text()).toContain('Tap the card')
+    vi.advanceTimersByTime(1500)
+    await flushPromises()
+    expect(w.get('[data-test="extra"]').text()).toBe('Your card is registered.')
+  })
+
+  it('says a card already registered, without whose', async () => {
+    const w = await recognizedVisit({ verified: true })
+    reply('POST /api/visitors/kiosk/register-card', 200, { data: { waiting: true } })
+    await w.get('[data-test="register-card"]').trigger('click')
+    await flushPromises()
+    reply('GET /api/visitors/kiosk/register-card', 200, { data: { outcome: 'taken' } })
+    vi.advanceTimersByTime(1500)
+    await flushPromises()
+    expect(w.get('[data-test="extra"]').text()).toContain('already registered')
+  })
+
+  it('prints a verified member a new pass, where the kiosk can', async () => {
+    const w = await recognizedVisit({ verified: true, can_print_pass: true })
+    reply('POST /api/visitors/kiosk/print-pass', 200, { data: { label: 'printed' } })
+    await w.get('[data-test="print-pass"]').trigger('click')
+    await flushPromises()
+    expect(sent.find((r) => r.url === '/api/visitors/kiosk/print-pass')?.body).toEqual({
+      tap_id: 't1',
+    })
+    expect(w.get('[data-test="extra"]').text()).toContain('old pass no longer works')
+  })
+
+  it('offers a member who has not verified their email neither', async () => {
+    const w = await recognizedVisit({ verified: false, can_print_pass: false })
+    expect(w.find('[data-test="register-card"]').exists()).toBe(false)
+    expect(w.find('[data-test="print-pass"]').exists()).toBe(false)
   })
 })

@@ -126,6 +126,32 @@ const WRITERS: &[Writer] = &[
     // Every other writer that used to be here has been fixed: each reads the row
     // count and returns `NotFound` when it is zero. The check below -- "no writer
     // matching this pattern is unlisted" -- is what stops a new one appearing.
+    Writer {
+        name: "create_visit_claim",
+        exempt: Some(
+            "An INSERT of one visit_claims row (#256 part 4b), not a write \
+                      to a row the caller names: it adds a row or fails, and a \
+                      failure is the error. Zero rows is not an outcome it has.",
+        ),
+    },
+    Writer {
+        name: "await_kiosk_card",
+        exempt: Some(
+            "An upsert (`on_conflict ... do_update`) of the one \
+                      kiosk_card_registrations row per kiosk (#256 part 4b): the \
+                      count is always 1, as `record_step_completion`'s is.",
+        ),
+    },
+    Writer {
+        name: "settle_kiosk_card",
+        exempt: Some(
+            "Records what became of a kiosk's card registration (#256 part \
+                      4b), right after `kiosk_awaiting_card` found it. Zero rows \
+                      means the display read an expired wait in between and \
+                      cleared it; the card is registered or refused either way, \
+                      and nothing decides on the count.",
+        ),
+    },
 ];
 
 /// The number of writers that ignore a row count they should be reading.

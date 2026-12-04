@@ -31,6 +31,10 @@
           </div>
         </div>
 
+        <p v-if="fromKiosk" class="alert alert-info mb-4" data-test="from-kiosk">
+          Welcome back. Your visit today will be part of your account, and once you confirm your
+          email the kiosk can recognize you by a pass or a card.
+        </p>
         <form v-if="!registrationSuccess" @submit.prevent="handleRegister">
           <div class="form-control">
             <label class="label">
@@ -176,6 +180,11 @@ import { useAuthStore } from '@/stores/auth'
 import type { RegisterRequest } from '@/types'
 
 const authStore = useAuthStore()
+/** Signing up from the visitor kiosk's link (#256 part 4b). */
+// Read from the address itself, not the router: the page works mounted
+// outside one, as its specs mount it.
+const claim = new URLSearchParams(window.location.search).get('claim') ?? ''
+const fromKiosk = ref(false)
 
 const userData = ref<RegisterRequest>({
   username: '',
@@ -200,6 +209,18 @@ const challengeConfig = ref<{
 
 // Fetch registration challenge configuration on mount
 onMounted(async () => {
+  if (claim) {
+    // What the visitor gave at the kiosk, so they need not type it again.
+    // A claim that is used or out of date just signs up without it.
+    const r = await fetch(`/api/public/visitor-claims/${encodeURIComponent(claim)}`)
+    if (r.ok) {
+      const body = await r.json()
+      userData.value.full_name ||= body.data?.name ?? ''
+      userData.value.email ||= body.data?.email ?? ''
+      userData.value.visit_claim = claim
+      fromKiosk.value = true
+    }
+  }
   try {
     // We'll need to create an endpoint to get this configuration
     // For now, assume it's available from a config endpoint

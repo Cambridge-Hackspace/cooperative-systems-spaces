@@ -76,6 +76,10 @@ pub const PLAIN: &[(&str, &str)] = &[
     ("visits", "user_id"),
     ("visits", "host_user_id"),
     ("kiosk_taps", "user_id"),
+    // #256 part 4b: a claimed visit, a pass, a kiosk set to register a card.
+    ("visit_claims", "user_id"),
+    ("passes", "user_id"),
+    ("kiosk_card_registrations", "user_id"),
     // #256. The versions are otherwise immutable; their trigger lets
     // created_by alone change, for this and for ON DELETE SET NULL.
     ("visitor_document_versions", "created_by"),
