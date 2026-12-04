@@ -1074,6 +1074,52 @@ export interface OAuthClientWithSecret {
   client_secret: string | null
 }
 
+// ── the visitor kiosk's documents (#256) ───────────────────────────────────
+
+/** What a visitor is asked about a document. */
+export type VisitorDocumentKind = 'required' | 'choice' | 'notice'
+
+/** One immutable version: everything a visitor is shown and asked. */
+export interface VisitorDocumentVersion {
+  id: string
+  version: number
+  title: string
+  kind: VisitorDocumentKind
+  body_markdown: string
+  /** As the kiosk shows it: rendered by the server, raw HTML never passed through. */
+  html: string
+  sha256: string
+  created_by: string | null
+  created_at: string
+}
+
+export interface VisitorDocument {
+  id: string
+  slug: string
+  position: number
+  /** Days an agreement lasts; null until the wording changes. */
+  agreement_days: number | null
+  retired_at: string | null
+  created_at: string
+  updated_at: string
+  current: VisitorDocumentVersion
+}
+
+export interface VisitorDocumentCreate {
+  slug: string
+  title: string
+  kind: VisitorDocumentKind
+  body: string
+  position: number
+  agreement_days: number | null
+}
+
+export interface VisitorDocumentUpdate {
+  position?: number
+  agreement_days?: number | null
+  retired?: boolean
+}
+
 // ── the notification relay (#226) ───────────────────────────────────────────
 
 /** One kind of message an app sends, and whether it reaches this member. */

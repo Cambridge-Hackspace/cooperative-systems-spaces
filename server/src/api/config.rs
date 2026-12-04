@@ -131,6 +131,13 @@ pub struct PublicToolBillingConfig {
     pub currency: String,
 }
 
+/// Whether the visitor kiosk is on (#256): the admin screen for its
+/// documents is shown only then.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicVisitorsConfig {
+    pub enabled: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PublicConfig {
     pub auth: PublicAuthConfig,
@@ -145,6 +152,7 @@ pub struct PublicConfig {
     pub groupsio: PublicGroupsioConfig,
     pub membership: PublicMembershipConfig,
     pub tool_billing: PublicToolBillingConfig,
+    pub visitors: PublicVisitorsConfig,
 }
 
 fn build_public_config(state: &AppState) -> PublicConfig {
@@ -218,6 +226,9 @@ fn build_public_config(state: &AppState) -> PublicConfig {
             enabled: config.tool_billing.enabled,
             billing_mode: config.tool_billing.billing_mode,
             currency: config.tool_billing.currency.clone(),
+        },
+        visitors: PublicVisitorsConfig {
+            enabled: config.visitors.enabled,
         },
     }
 }

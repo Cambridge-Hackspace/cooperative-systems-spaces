@@ -456,3 +456,7 @@ key_rotation_days = 90
 # Low, so the `notify` stage can reach the limit in a handful of requests.
 notify_per_member_per_hour = 6
 notify_per_app_per_hour = 1000
+
+# The visitor kiosk (#256), on for the visitors stage.
+[visitors]
+enabled = true

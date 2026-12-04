@@ -43,10 +43,12 @@ pub enum Category {
     Groupsio,
     Rbac,
     Alerts,
+    /// The visitor kiosk (#256): the documents visitors agree to, and visits.
+    Visitors,
 }
 
 impl Category {
-    pub const ALL: [Category; 19] = [
+    pub const ALL: [Category; 20] = [
         Category::User,
         Category::Training,
         Category::Tool,
@@ -66,6 +68,7 @@ impl Category {
         Category::Groupsio,
         Category::Rbac,
         Category::Alerts,
+        Category::Visitors,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -89,6 +92,7 @@ impl Category {
             Category::Groupsio => "groupsio",
             Category::Rbac => "rbac",
             Category::Alerts => "alerts",
+            Category::Visitors => "visitors",
         }
     }
 

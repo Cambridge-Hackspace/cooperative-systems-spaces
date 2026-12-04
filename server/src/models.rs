@@ -20,6 +20,7 @@ mod tools;
 mod user_emails;
 mod user_merges;
 mod user_stripe_customers;
+mod visitor_documents;
 // `pub`, not `pub(crate)`: these types appear in the public signatures of
 // handlers and models reachable through AppState, and a public item exposing a
 // crate-private type trips `private_interfaces`, which is a hard error under
@@ -51,6 +52,7 @@ pub use training::*;
 pub use user_emails::*;
 pub use user_merges::*;
 pub use user_stripe_customers::*;
+pub use visitor_documents::*;
 pub use waivers::*;
 pub use webhooks::*;
 
@@ -376,6 +378,10 @@ pub enum AuditEventType {
     // kinds of message it sends.
     MemberNotified,
     NotificationKindsDeclared,
+    // #256: the documents visitors read and agree to at the visitor kiosk.
+    VisitorDocumentCreated,
+    VisitorDocumentUpdated,
+    VisitorDocumentPublished,
     ToolInterlockCreated,
     ToolInterlockDeleted,
     // Bypass detection (#84). Transition events, not level events: a module
@@ -634,6 +640,9 @@ impl AuditEventType {
             Self::CardSignInSecondFactorFailed => "card_sign_in_second_factor_failed",
             Self::MemberNotified => "member_notified",
             Self::NotificationKindsDeclared => "notification_kinds_declared",
+            Self::VisitorDocumentCreated => "visitor_document_created",
+            Self::VisitorDocumentUpdated => "visitor_document_updated",
+            Self::VisitorDocumentPublished => "visitor_document_published",
             Self::ToolInterlockCreated => "tool_interlock_created",
             Self::ToolInterlockDeleted => "tool_interlock_deleted",
             Self::ToolModuleSilent => "tool_module_silent",
@@ -798,6 +807,9 @@ impl AuditEventType {
             CardSignInSecondFactorFailed,
             MemberNotified,
             NotificationKindsDeclared,
+            VisitorDocumentCreated,
+            VisitorDocumentUpdated,
+            VisitorDocumentPublished,
             ToolInterlockCreated,
             ToolInterlockDeleted,
             ToolModuleSilent,
@@ -1003,6 +1015,9 @@ impl AuditEventType {
             | OauthClientDeleted
             | OauthSigningKeyRotated => Category::Rbac,
             AlertAcknowledged | AlertHeartbeat => Category::Alerts,
+            VisitorDocumentCreated | VisitorDocumentUpdated | VisitorDocumentPublished => {
+                Category::Visitors
+            }
         }
     }
 
@@ -1173,7 +1188,11 @@ impl AuditEventType {
             | OauthSignin
             | CardSignIn
             | MemberNotified
-            | NotificationKindsDeclared => Severity::Info,
+            | NotificationKindsDeclared
+            | VisitorDocumentCreated
+            | VisitorDocumentUpdated => Severity::Info,
+            // New wording of what visitors agree to: worth an admin seeing.
+            VisitorDocumentPublished => Severity::Notice,
         }
     }
 

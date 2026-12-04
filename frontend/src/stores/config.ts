@@ -72,6 +72,10 @@ export interface PublicMembershipConfig {
   plan_name: string
 }
 
+export interface PublicVisitorsConfig {
+  enabled: boolean
+}
+
 export interface PublicToolBillingConfig {
   enabled: boolean
   billing_mode: string
@@ -104,6 +108,7 @@ export interface PublicConfig {
   groupsio?: PublicGroupsioConfig
   membership?: PublicMembershipConfig
   tool_billing?: PublicToolBillingConfig
+  visitors?: PublicVisitorsConfig
 }
 
 export const useConfigStore = defineStore('config', () => {
@@ -253,6 +258,10 @@ export const useConfigStore = defineStore('config', () => {
     return config.value?.tool_billing ?? null
   }
 
+  function visitorsEnabled(): boolean {
+    return !!config.value?.visitors?.enabled
+  }
+
   // The organization's display name, and its short label. Configurable so no
   // view hardcodes the organization name; `siteShortName` falls back to the full
   // name when no abbreviation is set.
@@ -289,6 +298,7 @@ export const useConfigStore = defineStore('config', () => {
     membershipInfo,
     toolBillingEnabled,
     toolBillingInfo,
+    visitorsEnabled,
     siteName,
     siteShortName,
     cardIdField,

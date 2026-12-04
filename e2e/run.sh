@@ -81,8 +81,8 @@ mkdir -p "${OUT}/junit" "${OUT}/logs"
 # the server, it drives its own scratch database, and it opens no HTTP session at
 # all -- so it claims no address and nothing in it cares where the admin comes
 # from.
-STAGES_ALL="preflight,up,schema,toolpass,calendar,restart,contract,pages,roles,mfa,cookie,mail,emails,groupsio,stripe,toolbilling,cards,merge,alerts,waivers,circuits,doors,resources,oidc,notify,toolmodules,bypass,lease,bridge,conditions,mqttloss,fuzz,concurrency,journeys,cmi5,health,devices,browser,audit,evidence,devseed,logs,down"
-STAGES_DEFAULT="preflight,up,schema,toolpass,calendar,restart,contract,pages,roles,mfa,cookie,mail,emails,groupsio,stripe,toolbilling,cards,merge,alerts,waivers,circuits,doors,resources,oidc,notify,toolmodules,bypass,lease,bridge,conditions,mqttloss,fuzz,concurrency,journeys,cmi5,health,devices,browser,audit,evidence,devseed,logs,down"
+STAGES_ALL="preflight,up,schema,toolpass,calendar,restart,contract,pages,roles,mfa,cookie,mail,emails,groupsio,stripe,toolbilling,cards,merge,alerts,waivers,circuits,doors,resources,oidc,notify,visitors,toolmodules,bypass,lease,bridge,conditions,mqttloss,fuzz,concurrency,journeys,cmi5,health,devices,browser,audit,evidence,devseed,logs,down"
+STAGES_DEFAULT="preflight,up,schema,toolpass,calendar,restart,contract,pages,roles,mfa,cookie,mail,emails,groupsio,stripe,toolbilling,cards,merge,alerts,waivers,circuits,doors,resources,oidc,notify,visitors,toolmodules,bypass,lease,bridge,conditions,mqttloss,fuzz,concurrency,journeys,cmi5,health,devices,browser,audit,evidence,devseed,logs,down"
 # Everything a stage name is allowed to be. Both validation sites read this.
 STAGES_VALID="${STAGES_ALL}"
 
@@ -1664,6 +1664,37 @@ stage_notify() {
 
   collect_server_log
   emit_junit notify "driver=notify.mjs"
+}
+
+# ===========================================================================
+# visitors -- the documents visitors agree to at the visitor kiosk (#256)
+# ===========================================================================
+# Each change of wording is a new, immutable version; the public read serves
+# the current ones; deleting a version's author leaves it unchanged. The
+# driver says what it proves and what it does not. Here: the immutability
+# trigger is in the database, attached before UPDATE and DELETE, read from the
+# catalog -- its refusal cannot be exercised, as this suite never writes SQL.
+stage_visitors() {
+  cases_begin visitors
+  stack_paths
+
+  if ! server_ready; then
+    record_case "visitors/stack-is-up" fail "css-server is not answering; run the up stage first"
+    emit_junit visitors
+    return 1
+  fi
+  record_case "visitors/stack-is-up" ok
+
+  # tgtype: 1 ROW, 2 BEFORE, 8 DELETE, 16 UPDATE -- so 27 is BEFORE UPDATE OR
+  # DELETE FOR EACH ROW, and nothing else.
+  assert_eq "visitors/immutability-trigger-attached" "27" \
+    "$(sql_ro "SELECT tgtype FROM pg_trigger WHERE tgname = 'visitor_document_versions_immutable' AND tgrelid = 'visitor_document_versions'::regclass AND tgenabled = 'O'" | tr -d ' ')"
+
+  run_node visitors.mjs >"${OUT}/logs/visitors.log" 2>&1 || true
+  absorb_driver_cases || true
+
+  collect_server_log
+  emit_junit visitors "driver=visitors.mjs"
 }
 
 # ===========================================================================

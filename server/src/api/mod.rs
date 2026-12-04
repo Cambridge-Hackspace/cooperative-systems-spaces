@@ -31,6 +31,7 @@ pub mod toolguard;
 pub mod tools;
 pub mod training;
 pub mod users;
+pub mod visitors;
 pub mod waivers;
 pub mod webhooks;
 
@@ -60,6 +61,7 @@ pub fn api_routes() -> Router<AppState> {
         .nest("/schedules", schedules::member_routes())
         .nest("/public", schedules::public_routes())
         .nest("/public", home_links::public_routes())
+        .nest("/public", visitors::public_routes())
         .nest("/instance", instance::instance_routes())
         .nest("/groupsio", groupsio::routes())
         .nest("/membership", membership::routes())
