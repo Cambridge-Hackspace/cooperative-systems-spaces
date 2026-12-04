@@ -197,6 +197,10 @@
 
         <div v-else-if="step === 'done'" class="text-center space-y-4" data-test="done">
           <h2 class="text-3xl font-bold">Thanks, {{ doneName }}. You're signed in.</h2>
+          <p v-if="label === 'printed'" data-test="label-printing">Your name label is printing.</p>
+          <p v-else-if="label === 'failed'" class="alert alert-warning" data-test="label-failed">
+            Your name label did not print. Please ask a member for one.
+          </p>
           <p>Enjoy your visit.</p>
         </div>
       </div>
@@ -252,6 +256,8 @@ const docBody = ref<HTMLElement | null>(null)
 const pad = ref<HTMLCanvasElement | null>(null)
 const drawn = ref(false)
 const doneName = ref('')
+/** How the name label went, as the server says: printed, failed or off. */
+const label = ref<'printed' | 'failed' | 'off'>('off')
 let pen = false
 const video = ref<HTMLVideoElement | null>(null)
 let stream: MediaStream | null = null
@@ -501,6 +507,7 @@ async function submit() {
   busy.value = false
   if (r.status === 201) {
     doneName.value = form.name.trim().split(/\s+/)[0] ?? ''
+    label.value = (r.json?.data?.label as 'printed' | 'failed' | 'off' | undefined) ?? 'off'
     Object.assign(form, blank())
     answers.value = []
     step.value = 'done'

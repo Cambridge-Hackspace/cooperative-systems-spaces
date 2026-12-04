@@ -1661,6 +1661,41 @@ pub struct VisitorsConfig {
     pub keep_visits: String,
     pub keep_signatures: String,
     pub keep_photos: String,
+    /// A name label for each visitor, printed through BAM! (part 7).
+    pub label: VisitorLabelConfig,
+}
+
+/// Printing a visitor's name label through BAM!'s print-from-values API
+/// (BAM! v0.21.0). Off unless enabled. The template, designed in BAM!, binds
+/// `{{value.<key>}}` for exactly the keys in `values`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VisitorLabelConfig {
+    pub enabled: bool,
+    /// Where BAM! is, e.g. `https://bam.example.org`.
+    pub bam_url: String,
+    /// A BAM! API token holding `labels.print`.
+    pub bam_token: String,
+    pub printer_id: String,
+    pub template_id: String,
+    /// Which values to send: any of name, first_name, kiosk, date, time.
+    pub values: Vec<String>,
+    /// How long to wait for BAM! before telling the visitor to ask a member.
+    pub timeout_secs: u64,
+}
+
+impl Default for VisitorLabelConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            bam_url: String::new(),
+            bam_token: String::new(),
+            printer_id: String::new(),
+            template_id: String::new(),
+            values: vec!["name".to_string()],
+            timeout_secs: 5,
+        }
+    }
 }
 
 impl Default for VisitorsConfig {
@@ -1678,6 +1713,7 @@ impl Default for VisitorsConfig {
             keep_visits: String::new(),
             keep_signatures: String::new(),
             keep_photos: String::new(),
+            label: VisitorLabelConfig::default(),
         }
     }
 }
@@ -1715,6 +1751,41 @@ impl VisitorsConfig {
             ("keep_photos", &self.keep_photos),
         ] {
             crate::visits::parse_retention(value).map_err(|e| format!("visitors.{name}: {e}"))?;
+        }
+        if self.label.enabled {
+            let l = &self.label;
+            if !(l.bam_url.starts_with("http://") || l.bam_url.starts_with("https://")) {
+                return Err(
+                    "visitors.label.bam_url must be BAM!'s http:// or https:// address".to_string(),
+                );
+            }
+            for (name, value) in [
+                ("bam_token", &l.bam_token),
+                ("printer_id", &l.printer_id),
+                ("template_id", &l.template_id),
+            ] {
+                if value.trim().is_empty() {
+                    return Err(format!(
+                        "visitors.label.{name} is required when labels are enabled"
+                    ));
+                }
+            }
+            if l.values.is_empty() {
+                return Err("visitors.label.values must name at least one value".to_string());
+            }
+            if let Some(bad) = l
+                .values
+                .iter()
+                .find(|v| !crate::visits::label_value::ALL.contains(&v.as_str()))
+            {
+                return Err(format!(
+                    "visitors.label.values: {bad:?} is not one of {:?}",
+                    crate::visits::label_value::ALL
+                ));
+            }
+            if l.timeout_secs == 0 || l.timeout_secs > 60 {
+                return Err("visitors.label.timeout_secs must be 1-60".to_string());
+            }
         }
         if crate::visits::Minors::parse(&self.minors).is_none() {
             return Err(format!(
@@ -2495,6 +2566,17 @@ mod tests {
             .unwrap_err()
             .contains("visitors.keep_photos"));
         v.keep_photos = "30d".to_string();
+        assert!(v.require_key().is_ok());
+        v.label.enabled = true;
+        assert!(v.require_key().unwrap_err().contains("bam_url"));
+        v.label.bam_url = "https://bam.example".to_string();
+        assert!(v.require_key().unwrap_err().contains("bam_token"));
+        v.label.bam_token = "t".to_string();
+        v.label.printer_id = "p".to_string();
+        v.label.template_id = "t".to_string();
+        v.label.values = vec!["name".to_string(), "shoe_size".to_string()];
+        assert!(v.require_key().unwrap_err().contains("shoe_size"));
+        v.label.values = vec!["first_name".to_string()];
         assert!(v.require_key().is_ok());
     }
 

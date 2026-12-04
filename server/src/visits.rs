@@ -262,6 +262,48 @@ pub fn check_signature(png: &[u8]) -> Result<(), VisitError> {
     Ok(())
 }
 
+/// What a name label can be printed with (part 7): the keys of the values
+/// sent to BAM!, whose template binds them as `{{value.<key>}}`.
+pub mod label_value {
+    /// The visitor's name as they gave it.
+    pub const NAME: &str = "name";
+    /// Its first word.
+    pub const FIRST_NAME: &str = "first_name";
+    /// The kiosk's name.
+    pub const KIOSK: &str = "kiosk";
+    /// The day, YYYY-MM-DD, in the space's own time zone.
+    pub const DATE: &str = "date";
+    /// The time, 12-hour, in the space's own time zone.
+    pub const TIME: &str = "time";
+    pub const ALL: [&str; 5] = [NAME, FIRST_NAME, KIOSK, DATE, TIME];
+}
+
+/// The values a name label is printed with, for the keys asked for. A key
+/// that is not one of [`label_value::ALL`] is left out; the configuration is
+/// checked against that list at boot.
+pub fn label_values(
+    keys: &[String],
+    name: &str,
+    kiosk: &str,
+    at: chrono::NaiveDateTime,
+) -> std::collections::BTreeMap<String, String> {
+    keys.iter()
+        .filter_map(|k| {
+            let v = match k.as_str() {
+                label_value::NAME => name.to_string(),
+                label_value::FIRST_NAME => {
+                    name.split_whitespace().next().unwrap_or(name).to_string()
+                }
+                label_value::KIOSK => kiosk.to_string(),
+                label_value::DATE => at.format("%Y-%m-%d").to_string(),
+                label_value::TIME => at.format("%-I:%M %p").to_string(),
+                _ => return None,
+            };
+            Some((k.clone(), v))
+        })
+        .collect()
+}
+
 /// Why a visit was removed. Held to the CHECK on `visit_tombstones.reason`
 /// by `checks/tests/text_check_vocabularies_match.rs`.
 pub mod tombstone_reason {
@@ -591,6 +633,34 @@ mod tests {
         let now = chrono::Utc::now();
         assert_eq!(cutoff(now, None), None);
         assert_eq!(cutoff(now, Some(D::days(1))), Some(now - D::days(1)));
+    }
+
+    #[test]
+    fn label_values_are_what_was_asked_for() {
+        let at = chrono::NaiveDate::from_ymd_opt(2026, 12, 4)
+            .unwrap()
+            .and_hms_opt(14, 5, 0)
+            .unwrap();
+        let keys: Vec<String> = ["name", "first_name", "kiosk", "date", "time", "shoe_size"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let v = label_values(&keys, "Ada  Lovelace", "Front door", at);
+        assert_eq!(v.get("name").map(String::as_str), Some("Ada  Lovelace"));
+        assert_eq!(v.get("first_name").map(String::as_str), Some("Ada"));
+        assert_eq!(v.get("kiosk").map(String::as_str), Some("Front door"));
+        assert_eq!(v.get("date").map(String::as_str), Some("2026-12-04"));
+        assert_eq!(v.get("time").map(String::as_str), Some("2:05 PM"));
+        assert!(!v.contains_key("shoe_size"), "a key nobody knows was sent");
+        assert_eq!(v.len(), 5);
+        // Only what was asked for.
+        let only: Vec<String> = vec!["first_name".into()];
+        assert_eq!(
+            label_values(&only, "Ada", "x", at)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            vec![("first_name".to_string(), "Ada".to_string())]
+        );
     }
 
     #[test]

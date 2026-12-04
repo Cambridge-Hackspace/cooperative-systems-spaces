@@ -84,6 +84,8 @@ METRICS_PORT="${CSS_E2E_METRICS_PORT:-4392}"
 SMTP_PORT="${CSS_E2E_SMTP_PORT:-2525}"
 GROUPSIO_PORT="${CSS_E2E_GROUPSIO_PORT:-4390}"
 STRIPE_PORT="${CSS_E2E_STRIPE_PORT:-4391}"
+# The fake BAM! the visitors driver runs, that visitor name labels print to (#256).
+BAM_PORT="${CSS_E2E_BAM_PORT:-4393}"
 # Card encryption keys (#108). Fixed rather than generated so a failure
 # reproduces from the logs, and defined here rather than only in stack-config.toml
 # so the one set of values can be both substituted into the server's config and
@@ -849,6 +851,7 @@ write_stack_config() {
     -e "s|@SMTP_PORT@|${SMTP_PORT}|g" \
     -e "s|@GROUPSIO_PORT@|${GROUPSIO_PORT}|g" \
     -e "s|@STRIPE_PORT@|${STRIPE_PORT}|g" \
+    -e "s|@BAM_PORT@|${BAM_PORT}|g" \
     -e "s|^bind_address = \"127\.0\.0\.1:|bind_address = \"${bind}:|" \
     -e "s|http://127\.0\.0\.1:|http://${host}:|g" \
     "${ROOT}/e2e/stack-config.toml" >"${STACK_DIR}/config.toml"
@@ -1140,6 +1143,7 @@ run_node() {
       CSS_DB_ENCODING="${PG_ENCODING}" \
       CSS_GROUPSIO_SINK_URL="http://127.0.0.1:${GROUPSIO_PORT}" \
       CSS_STRIPE_SINK_URL="http://127.0.0.1:${STRIPE_PORT}" \
+      CSS_BAM_SINK_PORT="${BAM_PORT}" \
       node "${ROOT}/e2e/drivers/${script}" "$@"
   else
     # Configuration the drivers read, forwarded explicitly.
@@ -1174,6 +1178,7 @@ run_node() {
       -e CSS_DB_ENCODING="${PG_ENCODING}" \
       -e CSS_GROUPSIO_SINK_URL="http://127.0.0.1:${GROUPSIO_PORT}" \
       -e CSS_STRIPE_SINK_URL="http://127.0.0.1:${STRIPE_PORT}" \
+      -e CSS_BAM_SINK_PORT="${BAM_PORT}" \
       -v "${ROOT}/e2e:/e2e:ro" \
       -v "${STACK_DIR}:/stack" \
       "${IMG_NODE}" node "/e2e/drivers/${script}" "$@"
