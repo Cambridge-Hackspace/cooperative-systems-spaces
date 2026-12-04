@@ -169,6 +169,8 @@
           <h2 class="text-2xl font-bold">
             {{ form.minor ? `${form.guardian}, please sign for ${form.name}` : 'Please sign' }}
           </h2>
+          <!-- The security photo: taken when they sign in, with no preview. -->
+          <video ref="video" class="hidden" muted playsinline data-test="camera"></video>
           <canvas
             ref="pad"
             width="600"
@@ -215,6 +217,8 @@ interface KioskDocument {
 }
 interface KioskView {
   kiosk: { id: string; name: string }
+  /** Take a security photo on sign-in: set on the kiosk, and its notice current. */
+  take_photo: boolean
   documents: KioskDocument[]
   ask_email: 'off' | 'optional' | 'required'
   ask_phone: 'off' | 'optional' | 'required'
@@ -249,6 +253,12 @@ const pad = ref<HTMLCanvasElement | null>(null)
 const drawn = ref(false)
 const doneName = ref('')
 let pen = false
+const video = ref<HTMLVideoElement | null>(null)
+let stream: MediaStream | null = null
+/** How the camera stands: 'ready' to take a picture, or why it cannot. */
+let camera: 'ready' | 'denied' | 'unavailable' = 'unavailable'
+/** The widest the photo is kept: a record of who it was, not a portrait. */
+const PHOTO_WIDTH = 640
 let idleTimer: ReturnType<typeof setTimeout> | undefined
 let doneTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -272,8 +282,49 @@ async function call(method: string, path: string, body?: unknown) {
   return { status: res.status, json }
 }
 
+/** Ask for the camera, if this kiosk takes photos. Never fails the visit. */
+async function startCamera() {
+  camera = 'unavailable'
+  if (!view.value?.take_photo || !navigator.mediaDevices?.getUserMedia) return
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user' },
+      audio: false,
+    })
+    if (video.value) {
+      video.value.srcObject = stream
+      await video.value.play()
+    }
+    camera = 'ready'
+  } catch (e) {
+    camera = (e as { name?: string }).name === 'NotAllowedError' ? 'denied' : 'unavailable'
+    stopCamera()
+  }
+}
+
+function stopCamera() {
+  stream?.getTracks().forEach((t) => t.stop())
+  stream = null
+  if (video.value) video.value.srcObject = null
+}
+
+/** One frame, scaled down, as base64 JPEG; null when there is none to take. */
+function capture(): string | null {
+  const v = video.value
+  if (!v || !v.videoWidth) return null
+  const scale = Math.min(1, PHOTO_WIDTH / v.videoWidth)
+  const c = document.createElement('canvas')
+  c.width = Math.round(v.videoWidth * scale)
+  c.height = Math.round(v.videoHeight * scale)
+  const ctx = c.getContext('2d')
+  if (!ctx) return null
+  ctx.drawImage(v, 0, 0, c.width, c.height)
+  return c.toDataURL('image/jpeg', 0.7).replace(/^data:image\/jpeg;base64,/, '')
+}
+
 /** Back to a blank screen: nothing of the last visitor stays. */
 function reset() {
+  stopCamera()
   Object.assign(form, blank())
   answers.value = []
   docIndex.value = 0
@@ -379,6 +430,8 @@ async function answer(a: string) {
   } else {
     drawn.value = false
     step.value = 'sign'
+    await nextTick()
+    await startCamera()
   }
 }
 
@@ -427,6 +480,13 @@ async function submit() {
   busy.value = true
   error.value = ''
   const png = pad.value.toDataURL('image/png').replace(/^data:image\/png;base64,/, '')
+  let photo: string | null = null
+  let photoStatus: string | undefined
+  if (view.value?.take_photo) {
+    photo = camera === 'ready' ? capture() : null
+    photoStatus = photo ? 'taken' : camera === 'denied' ? 'denied' : 'unavailable'
+  }
+  stopCamera()
   const r = await call('POST', '/api/visitors/kiosk/visits', {
     name: form.name,
     email: form.email || null,
@@ -436,6 +496,7 @@ async function submit() {
     answers: answers.value,
     signature: png,
     client_time: new Date().toISOString(),
+    ...(photoStatus ? { photo_status: photoStatus, photo } : {}),
   })
   busy.value = false
   if (r.status === 201) {

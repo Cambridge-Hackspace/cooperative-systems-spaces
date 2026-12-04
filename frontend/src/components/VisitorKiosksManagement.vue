@@ -38,6 +38,18 @@
     <div v-for="k in kiosks" :key="k.id" class="card bg-base-100 shadow mb-3">
       <div class="card-body" :data-test="`kiosk-${k.id}`">
         <h3 class="card-title">{{ k.name }}</h3>
+        <label class="label cursor-pointer justify-start gap-2">
+          <input
+            type="checkbox"
+            class="checkbox checkbox-sm"
+            :checked="k.take_photo"
+            :data-test="`photo-${k.id}`"
+            @change="setPhoto(k, $event.target as HTMLInputElement)"
+          />
+          <span class="label-text">
+            Take a security photo when a visitor signs in (needs the photo notice document)
+          </span>
+        </label>
         <p v-if="displayOf(k)" class="text-sm" data-test="display">
           Display: {{ deviceName(displayOf(k)!.device_id) }}
           <button class="btn btn-xs ml-2" @click="unbind(displayOf(k)!.id)">Remove</button>
@@ -132,6 +144,20 @@ async function bind(k: VisitorKiosk) {
     error.value = ''
   } else {
     error.value = r.error || 'The screen was not made the display'
+  }
+}
+
+async function setPhoto(k: VisitorKiosk, box: HTMLInputElement) {
+  const r = await visitorKiosksApi.update(k.id, { take_photo: box.checked })
+  if (r.success && r.data) {
+    const updated = r.data
+    kiosks.value = kiosks.value.map((x) => (x.id === updated.id ? updated : x))
+    error.value = ''
+  } else {
+    error.value = r.error || 'The kiosk was not changed'
+    // The box shows what the server holds, not what was clicked: the value
+    // bound to it did not change, so nothing else would put it back.
+    box.checked = k.take_photo
   }
 }
 

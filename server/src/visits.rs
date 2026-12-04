@@ -15,6 +15,10 @@ use rand_core::{OsRng, RngCore};
 
 /// The longest a visitor's or guardian's name may be, in characters.
 pub const MAX_NAME_CHARS: usize = 120;
+/// The largest security photo accepted, in bytes. The kiosk scales its
+/// picture down before sending it; this is the ceiling, not the aim.
+pub const MAX_PHOTO_BYTES: usize = 512 * 1024;
+
 /// The largest drawn signature accepted, in bytes. A signature pad's PNG at
 /// kiosk size is a few tens of kilobytes.
 pub const MAX_SIGNATURE_BYTES: usize = 256 * 1024;
@@ -80,6 +84,61 @@ pub mod media_kind {
     /// The security photo (part 3).
     pub const PHOTO: &str = "photo";
     pub const ALL: [&str; 2] = [SIGNATURE, PHOTO];
+}
+
+/// How the security photo went (part 3). Held to the CHECK on
+/// `visits.photo_status` by `checks/tests/text_check_vocabularies_match.rs`.
+/// NULL on a visit at a kiosk that does not take photos.
+pub mod photo_status {
+    /// Taken, and stored sealed.
+    pub const TAKEN: &str = "taken";
+    /// The visitor's browser, or the person at it, refused the camera.
+    pub const DENIED: &str = "denied";
+    /// No camera, or none that would start.
+    pub const UNAVAILABLE: &str = "unavailable";
+    pub const ALL: [&str; 3] = [TAKEN, DENIED, UNAVAILABLE];
+}
+
+/// Check what came with a visit about the photo against whether its kiosk
+/// takes one. Returns the status to record. A visit is never refused for
+/// want of a camera, but a photo is never kept from a kiosk that does not
+/// announce one, and a status must say what happened.
+pub fn check_photo(
+    takes_photos: bool,
+    status: Option<&str>,
+    photo: Option<&[u8]>,
+) -> Result<Option<&'static str>, VisitError> {
+    if !takes_photos {
+        return match (status, photo) {
+            (None, None) => Ok(None),
+            _ => Err(VisitError::Invalid(
+                "This kiosk does not take photos".to_string(),
+            )),
+        };
+    }
+    let Some(status) = photo_status::ALL.iter().find(|s| Some(**s) == status) else {
+        return Err(VisitError::Invalid(
+            "The kiosk must say how the photo went".to_string(),
+        ));
+    };
+    match (*status, photo) {
+        (photo_status::TAKEN, Some(jpeg)) => {
+            if jpeg.len() < 3 || jpeg[..3] != [0xff, 0xd8, 0xff] {
+                return Err(VisitError::Invalid("The photo is not a JPEG".to_string()));
+            }
+            if jpeg.len() > MAX_PHOTO_BYTES {
+                return Err(VisitError::Invalid("The photo is too large".to_string()));
+            }
+            Ok(Some(photo_status::TAKEN))
+        }
+        (photo_status::TAKEN, None) => Err(VisitError::Invalid(
+            "The photo said to be taken was not sent".to_string(),
+        )),
+        (other, None) => Ok(Some(other)),
+        (_, Some(_)) => Err(VisitError::Invalid(
+            "A photo came with a visit that says none was taken".to_string(),
+        )),
+    }
 }
 
 /// Check the answers against the documents being served: one for each, at
@@ -427,6 +486,36 @@ mod tests {
         assert!(check_signature(&png).is_ok());
         png.push(0);
         assert!(check_signature(&png).is_err());
+    }
+
+    #[test]
+    fn photos() {
+        let jpeg = [0xff, 0xd8, 0xff, 0xe0, 1, 2, 3];
+        // A kiosk that takes none: nothing may come.
+        assert_eq!(check_photo(false, None, None), Ok(None));
+        assert!(check_photo(false, Some("taken"), Some(&jpeg)).is_err());
+        assert!(check_photo(false, Some("unavailable"), None).is_err());
+        assert!(check_photo(false, None, Some(&jpeg)).is_err());
+        // A kiosk that takes them: a status, and a photo exactly when taken.
+        assert_eq!(
+            check_photo(true, Some("taken"), Some(&jpeg)),
+            Ok(Some("taken"))
+        );
+        assert_eq!(check_photo(true, Some("denied"), None), Ok(Some("denied")));
+        assert_eq!(
+            check_photo(true, Some("unavailable"), None),
+            Ok(Some("unavailable"))
+        );
+        assert!(check_photo(true, None, None).is_err());
+        assert!(check_photo(true, Some("smiled"), None).is_err());
+        assert!(check_photo(true, Some("taken"), None).is_err());
+        assert!(check_photo(true, Some("denied"), Some(&jpeg)).is_err());
+        assert!(check_photo(true, Some("taken"), Some(b"\x89PNG\r\n")).is_err());
+        let mut big = jpeg.to_vec();
+        big.resize(MAX_PHOTO_BYTES, 0);
+        assert!(check_photo(true, Some("taken"), Some(&big)).is_ok());
+        big.push(0);
+        assert!(check_photo(true, Some("taken"), Some(&big)).is_err());
     }
 
     #[test]

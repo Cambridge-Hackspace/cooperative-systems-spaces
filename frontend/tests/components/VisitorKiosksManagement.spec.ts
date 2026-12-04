@@ -11,6 +11,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 const api = vi.hoisted(() => ({
   list: vi.fn(),
   create: vi.fn(),
+  update: vi.fn(),
   devices: vi.fn(),
   bindings: vi.fn(),
   invite: vi.fn(),
@@ -21,7 +22,14 @@ vi.mock('@/utils/api', () => ({ visitorKiosksApi: api }))
 
 import VisitorKiosksManagement from '@/components/VisitorKiosksManagement.vue'
 
-const kiosk = { id: 'k1', name: 'Front door', place_id: null, created_at: '', updated_at: '' }
+const kiosk = {
+  id: 'k1',
+  name: 'Front door',
+  place_id: null,
+  take_photo: false,
+  created_at: '',
+  updated_at: '',
+}
 const device = (id: string, roles: string[]) => ({
   id,
   name: `Screen ${id}`,
@@ -99,6 +107,36 @@ describe('VisitorKiosksManagement', () => {
     await flushPromises()
     expect(api.create).toHaveBeenCalledWith('Workshop')
     expect(w.find('[data-test="kiosk-k2"]').exists()).toBe(true)
+  })
+
+  it('turns the security photo on', async () => {
+    api.update.mockResolvedValue({ success: true, data: { ...kiosk, take_photo: true } })
+    const w = await mountIt()
+    await w.get('[data-test="photo-k1"]').setValue(true)
+    await flushPromises()
+    expect(api.update).toHaveBeenCalledWith('k1', { take_photo: true })
+    expect((w.get('[data-test="photo-k1"]').element as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('turns the security photo off', async () => {
+    api.list.mockResolvedValue({ success: true, data: [{ ...kiosk, take_photo: true }] })
+    api.update.mockResolvedValue({ success: true, data: kiosk })
+    const w = await mountIt()
+    await w.get('[data-test="photo-k1"]').setValue(false)
+    await flushPromises()
+    expect(api.update).toHaveBeenCalledWith('k1', { take_photo: false })
+  })
+
+  it('shows the photo still off when the server refuses it', async () => {
+    api.update.mockResolvedValue({
+      success: false,
+      error: 'add the visitor document named photo-notice first',
+    })
+    const w = await mountIt()
+    await w.get('[data-test="photo-k1"]').setValue(true)
+    await flushPromises()
+    expect(w.get('[data-test="kiosk-error"]').text()).toContain('photo-notice')
+    expect((w.get('[data-test="photo-k1"]').element as HTMLInputElement).checked).toBe(false)
   })
 
   it('shows the server refusing', async () => {

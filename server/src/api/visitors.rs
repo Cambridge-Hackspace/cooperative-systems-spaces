@@ -455,6 +455,25 @@ pub struct KioskRequest {
     pub name: Option<String>,
     #[serde(default, deserialize_with = "present")]
     pub place_id: Option<Option<Uuid>>,
+    /// Take a security photo when a visitor signs in (part 3).
+    pub take_photo: Option<bool>,
+}
+
+/// Whether the document telling visitors a photo is taken
+/// (`[visitors] photo_notice`) is current. A kiosk takes no photo while it
+/// is not, whatever it is set to.
+fn photo_notice_current(state: &AppState) -> Result<bool, ApiError> {
+    let notice = state
+        .config_manager
+        .get_config()
+        .visitors
+        .photo_notice
+        .clone();
+    Ok(state
+        .db
+        .list_visitor_documents(false)?
+        .iter()
+        .any(|(d, _)| d.slug == notice))
 }
 
 async fn list_kiosks(
@@ -492,11 +511,24 @@ async fn update_kiosk(
 ) -> Result<impl IntoResponse, ApiError> {
     kiosk_manager(&state, &user).await?;
     let name = req.name.as_deref().map(kiosk_name).transpose()?;
+    if req.take_photo == Some(true) && !photo_notice_current(&state)? {
+        let notice = state
+            .config_manager
+            .get_config()
+            .visitors
+            .photo_notice
+            .clone();
+        return Err(ApiError::BadRequest(format!(
+            "A kiosk takes photos only while visitors are told so: add the visitor document \
+             named {notice} first"
+        )));
+    }
     let kiosk = state.db.update_visitor_kiosk(
         id,
         &UpdateVisitorKiosk {
             name,
             place_id: req.place_id,
+            take_photo: req.take_photo,
             updated_at: Some(Utc::now()),
         },
     )?;
@@ -554,6 +586,7 @@ async fn kiosk_view(
         .collect();
     Ok(Json(ApiResponse::success(serde_json::json!({
         "kiosk": { "id": kiosk.id, "name": kiosk.name },
+        "take_photo": kiosk.take_photo && photo_notice_current(&state)?,
         "documents": documents,
         "ask_email": cfg.ask_email,
         "ask_phone": cfg.ask_phone,
@@ -586,6 +619,12 @@ pub struct VisitRequest {
     pub signature: String,
     #[serde(default)]
     pub client_time: Option<chrono::DateTime<Utc>>,
+    /// How the security photo went, at a kiosk that takes one (part 3).
+    #[serde(default)]
+    pub photo_status: Option<String>,
+    /// The photo, a JPEG, base64-encoded, when it was taken.
+    #[serde(default)]
+    pub photo: Option<String>,
 }
 
 fn visit_error(e: VisitError) -> ApiError {
@@ -671,9 +710,19 @@ async fn record_visit(
     )
     .map_err(visit_error)?;
 
-    let current: Vec<Current> = state
-        .db
-        .list_visitor_documents(false)?
+    let documents = state.db.list_visitor_documents(false)?;
+    let takes_photos =
+        kiosk.take_photo && documents.iter().any(|(d, _)| d.slug == cfg.photo_notice);
+    let photo = req
+        .photo
+        .as_deref()
+        .map(|p| base64::engine::general_purpose::STANDARD.decode(p.trim()))
+        .transpose()
+        .map_err(|_| ApiError::BadRequest("The photo is not a JPEG".to_string()))?;
+    let photo_status =
+        visits::check_photo(takes_photos, req.photo_status.as_deref(), photo.as_deref())
+            .map_err(visit_error)?;
+    let current: Vec<Current> = documents
         .into_iter()
         .map(|(d, v)| Current {
             document_id: d.id,
@@ -700,7 +749,21 @@ async fn record_visit(
     visits::check_signature(&signature).map_err(visit_error)?;
 
     let id = Uuid::new_v4();
-    let sealed = visits::seal(&key, id, media_kind::SIGNATURE, &signature);
+    let mut media = vec![NewVisitMedia {
+        visit_id: id,
+        kind: media_kind::SIGNATURE.to_string(),
+        sealed: visits::seal(&key, id, media_kind::SIGNATURE, &signature),
+    }];
+    if let Some(jpeg) = photo
+        .as_deref()
+        .filter(|_| photo_status == Some(visits::photo_status::TAKEN))
+    {
+        media.push(NewVisitMedia {
+            visit_id: id,
+            kind: media_kind::PHOTO.to_string(),
+            sealed: visits::seal(&key, id, media_kind::PHOTO, jpeg),
+        });
+    }
     let visit = state.db.record_visit(
         &NewVisit {
             id,
@@ -712,6 +775,7 @@ async fn record_visit(
             minor: req.minor,
             guardian_name: guardian,
             client_time: req.client_time,
+            photo_status: photo_status.map(str::to_string),
         },
         &agreed
             .into_iter()
@@ -723,11 +787,7 @@ async fn record_visit(
                 answer: a.answer.to_string(),
             })
             .collect::<Vec<_>>(),
-        &[NewVisitMedia {
-            visit_id: id,
-            kind: media_kind::SIGNATURE.to_string(),
-            sealed,
-        }],
+        &media,
     )?;
     // No name: the audit trail and the webhooks it feeds say that a visitor
     // signed in, and where, not who.

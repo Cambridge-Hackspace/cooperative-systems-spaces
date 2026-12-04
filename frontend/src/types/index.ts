@@ -1125,6 +1125,8 @@ export interface VisitorKiosk {
   id: string
   name: string
   place_id: string | null
+  /** Takes a security photo when a visitor signs in (part 3). */
+  take_photo: boolean
   created_at: string
   updated_at: string
 }

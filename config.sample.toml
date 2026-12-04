@@ -579,3 +579,7 @@ ask_phone = "off"
 minors = "guardian"
 minor_question = "Are you under 18?"
 minor_refusal = "Visitors under 18 need to come with a member. Please ask one."
+# The visitor document, by its name, that tells visitors a security photo is
+# taken when they sign in. A kiosk set to take photos takes none while this
+# document is missing or retired.
+photo_notice = "photo-notice"
