@@ -53,6 +53,9 @@ pub fn admin_routes() -> Router<AppState> {
         )
         .route("/kiosks", get(list_kiosks).post(create_kiosk))
         .route("/kiosks/{id}", patch(update_kiosk))
+        .route("/visits", get(list_visits))
+        .route("/visits/{id}", get(visit_record))
+        .route("/visits/{id}/media/{kind}", get(visit_media))
 }
 
 /// Mounted at `/api/visitors`: a kiosk's display, on its device token.
@@ -808,4 +811,150 @@ async fn record_visit(
             "created_at": visit.created_at,
         }))),
     ))
+}
+
+// ---------------------------------------------------------------------------
+// Reading visits (#256, part 6)
+// ---------------------------------------------------------------------------
+
+async fn needs(
+    state: &AppState,
+    user: &AuthUser,
+    permission: &str,
+    what: &str,
+) -> Result<(), ApiError> {
+    enabled(state)?;
+    if !state.db.user_has_permission(user.0.id, permission)? {
+        return Err(ApiError::Forbidden(format!("{what} needs {permission}")));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct VisitsQuery {
+    pub limit: Option<i64>,
+    /// Visits made before this time: the `created_at` of the last one seen.
+    pub before: Option<chrono::DateTime<Utc>>,
+}
+
+fn visit_summary(row: &crate::database::VisitRow) -> serde_json::Value {
+    let v = &row.visit;
+    serde_json::json!({
+        "id": v.id,
+        "created_at": v.created_at,
+        "kiosk_id": v.kiosk_id,
+        "kiosk": row.kiosk_name,
+        "visitor_name": v.visitor_name,
+        "email": v.email,
+        "phone": v.phone,
+        "minor": v.minor,
+        "guardian_name": v.guardian_name,
+        "photo_status": v.photo_status,
+    })
+}
+
+/// GET /api/admin/visitors/visits -- newest first, a page at a time.
+async fn list_visits(
+    State(state): State<AppState>,
+    user: AuthUser,
+    axum::extract::Query(q): axum::extract::Query<VisitsQuery>,
+) -> Result<impl IntoResponse, ApiError> {
+    needs(&state, &user, "visitors.read", "Seeing the visits").await?;
+    let limit = q.limit.unwrap_or(50).clamp(1, 200);
+    let rows = state.db.list_visits(limit, q.before)?;
+    Ok(Json(ApiResponse::success(
+        rows.iter().map(visit_summary).collect::<Vec<_>>(),
+    )))
+}
+
+/// GET /api/admin/visitors/visits/{id} -- the record of a visit: what it
+/// agreed to, word for word, each agreement's digest checked again against
+/// the version it names, and which media it has (not the media).
+async fn visit_record(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    needs(&state, &user, "visitors.read", "Seeing the visits").await?;
+    let row = state.db.get_visit(id)?;
+    let agreements: Vec<serde_json::Value> = state
+        .db
+        .visit_agreements(id)?
+        .into_iter()
+        .map(|a| {
+            // Both halves: the version still digests to what it was
+            // published with, and the visit recorded that same digest.
+            let verified = docs::digest(&a.version.title, &a.version.body_html) == a.version.sha256
+                && a.sha256 == a.version.sha256;
+            serde_json::json!({
+                "slug": a.slug,
+                "version_id": a.version.id,
+                "version": a.version.version,
+                "title": a.version.title,
+                "kind": a.version.kind,
+                "html": a.version.body_html,
+                "answer": a.answer,
+                "sha256": a.sha256,
+                "verified": verified,
+            })
+        })
+        .collect();
+    let mut out = visit_summary(&row);
+    out["client_time"] = serde_json::json!(row.visit.client_time);
+    out["agreements"] = serde_json::json!(agreements);
+    out["media"] = serde_json::json!(state.db.visit_media_kinds(id)?);
+    Ok(Json(ApiResponse::success(out)))
+}
+
+/// GET /api/admin/visitors/visits/{id}/media/{kind} -- a visit's signature
+/// or photo, opened. Needs visitors.media, and every view is audited.
+async fn visit_media(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path((id, kind)): Path<(Uuid, String)>,
+) -> Result<axum::response::Response, ApiError> {
+    needs(
+        &state,
+        &user,
+        "visitors.media",
+        "Seeing a visitor's signature or photo",
+    )
+    .await?;
+    let kind = crate::visits::media_kind::ALL
+        .into_iter()
+        .find(|k| *k == kind)
+        .ok_or_else(|| ApiError::NotFound("No such media".to_string()))?;
+    let sealed = state.db.visit_media(id, kind)?;
+    let key = state
+        .config_manager
+        .get_config()
+        .visitors
+        .require_key()
+        .map_err(ApiError::InternalServerError)?
+        .ok_or_else(disabled)?;
+    let Some(bytes) = visits::open(&key, id, kind, &sealed) else {
+        return Err(ApiError::InternalServerError(
+            "This was sealed with another media_key, and cannot be opened with the current one"
+                .to_string(),
+        ));
+    };
+    audit(
+        &state,
+        AuditEventType::VisitMediaViewed,
+        user.0.id,
+        serde_json::json!({ "visit_id": id, "kind": kind }),
+    );
+    let content_type = if kind == media_kind::PHOTO {
+        "image/jpeg"
+    } else {
+        "image/png"
+    };
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, content_type),
+            (axum::http::header::CACHE_CONTROL, "no-store"),
+        ],
+        bytes,
+    )
+        .into_response())
 }

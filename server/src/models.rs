@@ -388,6 +388,8 @@ pub enum AuditEventType {
     VisitorKioskCreated,
     VisitorKioskUpdated,
     VisitRecorded,
+    // #256 part 6: somebody looked at a visit's signature or photo.
+    VisitMediaViewed,
     ToolInterlockCreated,
     ToolInterlockDeleted,
     // Bypass detection (#84). Transition events, not level events: a module
@@ -652,6 +654,7 @@ impl AuditEventType {
             Self::VisitorKioskCreated => "visitor_kiosk_created",
             Self::VisitorKioskUpdated => "visitor_kiosk_updated",
             Self::VisitRecorded => "visit_recorded",
+            Self::VisitMediaViewed => "visit_media_viewed",
             Self::ToolInterlockCreated => "tool_interlock_created",
             Self::ToolInterlockDeleted => "tool_interlock_deleted",
             Self::ToolModuleSilent => "tool_module_silent",
@@ -822,6 +825,7 @@ impl AuditEventType {
             VisitorKioskCreated,
             VisitorKioskUpdated,
             VisitRecorded,
+            VisitMediaViewed,
             ToolInterlockCreated,
             ToolInterlockDeleted,
             ToolModuleSilent,
@@ -1032,7 +1036,8 @@ impl AuditEventType {
             | VisitorDocumentPublished
             | VisitorKioskCreated
             | VisitorKioskUpdated
-            | VisitRecorded => Category::Visitors,
+            | VisitRecorded
+            | VisitMediaViewed => Category::Visitors,
         }
     }
 
@@ -1211,6 +1216,9 @@ impl AuditEventType {
             // A visitor signing in is the ordinary record; a class webhook at
             // `info` in `visitors` announces each one.
             | VisitRecorded => Severity::Info,
+            // Someone looked at a visitor's signature or photo: an admin should
+            // be able to see who, and how often.
+            VisitMediaViewed => Severity::Notice,
             // New wording of what visitors agree to: worth an admin seeing.
             VisitorDocumentPublished => Severity::Notice,
         }

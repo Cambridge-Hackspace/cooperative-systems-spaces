@@ -37,6 +37,15 @@
 //     sane size, and a visit whose camera was refused or missing still
 //     records, saying so; a kiosk that takes no photos keeps none.
 //
+// And for part 6, reading the visits:
+//
+//   * the visits are listed, newest first, to whoever holds visitors.read;
+//   * a visit's record shows each document it agreed to, word for word, with
+//     its digest checked again against the version it names;
+//   * its signature and photo open, byte for byte as the kiosk sent them, to
+//     whoever holds visitors.media -- not to visitors.read alone -- and each
+//     view is audited, naming who looked.
+//
 // run.sh's stage then reads, read-only, that the recorded agreements carry
 // the digests of the versions they name, and that the signature is stored
 // sealed: the marker inside the drawn PNG is not in the stored bytes.
@@ -48,7 +57,7 @@
 // checks/tests/visitor_document_versions_are_immutable.rs.
 
 import { createHash } from 'node:crypto'
-import { main, ok, assertEq, GET, POST, PATCH, PUT, DELETE, account, adminAccount, boundDevice, RUN_TAG } from './lib.mjs'
+import { main, ok, assertEq, GET, POST, PATCH, PUT, DELETE, BASE, account, adminAccount, boundDevice, RUN_TAG } from './lib.mjs'
 
 const tag = String(RUN_TAG).toLowerCase().replace(/[^a-z0-9]/g, '')
 const WAIVER = `waiver-${tag}`
@@ -351,6 +360,65 @@ main(async () => {
     photo: jpeg.toString('base64'),
   })
   assertEq('visitors/no-photo-kept-without-its-notice', 400, afterRetired.status, afterRetired.text.slice(0, 200))
+
+  // --- part 6: reading the visits ------------------------------------------
+  const notReader = await GET('/api/admin/visitors/visits', as(member))
+  assertEq('visitors/member-cannot-list-visits', 403, notReader.status, notReader.text.slice(0, 200))
+  const listed6 = await GET('/api/admin/visitors/visits?limit=200', as(admin))
+  assertEq('visitors/visits-listed', 200, listed6.status, listed6.text.slice(0, 200))
+  const rows6 = listed6.json?.data ?? []
+  const shot = rows6.find((r) => r.visitor_name === `E2E Photographed ${tag}`)
+  ok('visitors/visits-list-the-photographed-one', !!shot, JSON.stringify(rows6.slice(0, 3)))
+  ok(
+    'visitors/visits-newest-first',
+    rows6.every((r, i) => i === 0 || rows6[i - 1].created_at >= r.created_at),
+    JSON.stringify(rows6.map((r) => r.created_at)),
+  )
+  const page2 = await GET(`/api/admin/visitors/visits?limit=1&before=${encodeURIComponent(rows6[0]?.created_at)}`, as(admin))
+  assertEq('visitors/visits-page-after', rows6[1]?.id, page2.json?.data?.[0]?.id)
+
+  const record = await GET(`/api/admin/visitors/visits/${shot?.id}`, as(admin))
+  assertEq('visitors/visit-record', 200, record.status, record.text.slice(0, 200))
+  const rec = record.json?.data
+  ok('visitors/record-shows-what-was-agreed', (rec?.agreements ?? []).length === docsNow.length, JSON.stringify(rec?.agreements?.map?.((a) => a.slug)))
+  ok('visitors/record-verifies-every-digest', (rec?.agreements ?? []).every((a) => a.verified === true), JSON.stringify(rec?.agreements?.map?.((a) => a.verified)))
+  ok(
+    'visitors/record-shows-the-words',
+    (rec?.agreements ?? []).every((a) => docsNow.some((d) => d.version_id === a.version_id && d.html === a.html && d.sha256 === a.sha256)),
+    'an agreement does not match the version the kiosk showed',
+  )
+  assertEq('visitors/record-lists-the-media', 'signature,photo', (rec?.media ?? []).join(','))
+
+  // visitors.read without visitors.media sees the record, not the pictures.
+  const readerRole = await POST('/api/admin/rbac/roles', {
+    ...as(admin),
+    body: { name: `e2e_visit_reader_${RUN_TAG}`, description: 'visits, not their media', level: 2 },
+  })
+  const readerRoleId = readerRole.json?.data?.id
+  await PUT(`/api/admin/rbac/roles/${readerRoleId}/permissions`, { ...as(admin), body: { permissions: ['visitors.read'] } })
+  await POST(`/api/admin/users/${member.user.id}/roles`, { ...as(admin), body: { role_id: readerRoleId } })
+  const asReader = await GET(`/api/admin/visitors/visits/${shot?.id}`, as(member))
+  assertEq('visitors/a-reader-sees-the-record', 200, asReader.status, asReader.text.slice(0, 200))
+  const readerMedia = await GET(`/api/admin/visitors/visits/${shot?.id}/media/signature`, as(member))
+  assertEq('visitors/a-reader-cannot-see-the-signature', 403, readerMedia.status, readerMedia.text.slice(0, 200))
+
+  const sig = await fetch(`${BASE}/api/admin/visitors/visits/${shot?.id}/media/signature`, { headers: { Authorization: `Bearer ${admin.token}` } })
+  const sigBytes = Buffer.from(await sig.arrayBuffer())
+  assertEq('visitors/signature-served', 200, sig.status)
+  assertEq('visitors/signature-is-a-png', 'image/png', sig.headers.get('content-type'))
+  ok('visitors/signature-opens-to-what-was-sent', sigBytes.equals(png), `${sigBytes.length} bytes, sent ${png.length}`)
+  const ph = await fetch(`${BASE}/api/admin/visitors/visits/${shot?.id}/media/photo`, { headers: { Authorization: `Bearer ${admin.token}` } })
+  const phBytes = Buffer.from(await ph.arrayBuffer())
+  ok('visitors/photo-opens-to-what-was-sent', ph.status === 200 && phBytes.equals(jpeg), `${ph.status}, ${phBytes.length} bytes`)
+  const noSuch = await GET(`/api/admin/visitors/visits/${shot?.id}/media/fingerprint`, as(admin))
+  assertEq('visitors/no-such-media', 404, noSuch.status)
+  const viewed = await GET('/api/admin/audit-logs?event_type=visit_media_viewed&per_page=100', as(admin))
+  const views = (viewed.json?.data ?? []).filter((r) => r.event_data?.visit_id === shot?.id)
+  ok(
+    'visitors/every-view-audited-with-who-looked',
+    views.length === 2 && views.every((r) => r.actor_id === admin.user.id),
+    JSON.stringify(views),
+  )
 
   // --- audited --------------------------------------------------------------
   const audit = await GET('/api/admin/audit-logs?event_type=visitor_document_published&per_page=100', as(admin))

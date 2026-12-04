@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 /**
- * Four components render server-produced HTML with `v-html`, and the lint
+ * Five components render server-produced HTML with `v-html`, and the lint
  * rule that would object is disabled inline in each. That is defensible
  * exactly once: while the server never emits attacker-controlled markup.
  *
@@ -20,6 +20,8 @@ import { describe, expect, it } from 'vitest'
  *   guest, not only an admin.
  * - `VisitorKioskView.vue` is that kiosk (#256, part 2): the same HTML, from
  *   the same renderer, on the screen visitors sign in at.
+ * - `VisitRecordView.vue` shows an admin the same HTML again, as the version
+ *   a visit agreed to (#256, part 6).
  *
  * Either way the load-bearing setting is comrak's raw-HTML passthrough, which
  * defaults to off. Turning it on -- a one-word change, and the obvious thing
@@ -137,6 +139,7 @@ describe('the server never asks comrak to pass raw HTML through', () => {
     expect(read('src/components/CalendarEvents.vue')).toContain('v-html="event.description_html"')
     expect(read('src/components/VisitorDocumentsManagement.vue')).toContain('v-html="previewHtml"')
     expect(read('src/views/VisitorKioskView.vue')).toContain('v-html="doc.html"')
+    expect(read('src/views/VisitRecordView.vue')).toContain('v-html="a.html"')
   })
 
   it('names a spelling that the pinned comrak actually has', () => {

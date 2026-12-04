@@ -627,6 +627,19 @@ export const visitorDocumentsApi = withErrorGuard({
   },
 })
 
+/** #256 part 6: the visits made at the kiosks. */
+export const visitsApi = withErrorGuard({
+  list(before?: string) {
+    return apiClient.get<import('@/types').VisitSummary[]>('/admin/visitors/visits', {
+      limit: 50,
+      ...(before ? { before } : {}),
+    })
+  },
+  get(id: string) {
+    return apiClient.get<import('@/types').VisitRecord>(`/admin/visitors/visits/${id}`)
+  },
+})
+
 /** #256 part 2: the visitor kiosks, and pairing their displays. */
 export const visitorKiosksApi = withErrorGuard({
   list() {

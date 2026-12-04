@@ -154,12 +154,15 @@ const BUDGET: &[(&str, usize)] = &[
     // converted from a `DatabaseError`, so a legitimate 500 still spends from
     // it; that coarseness is deliberate, since the alternative is a check that
     // can be sidestepped by laundering the error through another type first.
-    // #256: one, and not a database error: `[visitors] media_key` failing to
-    // parse when a visit is recorded. It is checked at boot, so this is a key
-    // broken by a reload since -- ours, and 500 is the honest answer. Every
-    // database error goes through `ApiError::from`, so a document or kiosk
-    // that is not there is a 404 and a name already taken a 409.
-    ("visitors.rs", 1),
+    // #256: three, and none a database error. `[visitors] media_key` failing
+    // to parse, when a visit is recorded and when its media is read: it is
+    // checked at boot, so this is a key broken by a reload since. And sealed
+    // media that will not open with the current key: a key changed with
+    // signatures still stored under the old one. Each is ours, and 500 is the
+    // honest answer. Every database error goes through `ApiError::from`, so a
+    // document, kiosk or visit that is not there is a 404 and a name already
+    // taken a 409.
+    ("visitors.rs", 3),
     ("users.rs", 3),
     ("webhooks.rs", 0),
     // The RBAC admin API (#65 Phase 3) maps every database failure through

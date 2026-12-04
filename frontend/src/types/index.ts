@@ -1131,6 +1131,41 @@ export interface VisitorKiosk {
   updated_at: string
 }
 
+/** A visit, as the list of visits shows it (#256 part 6). */
+export interface VisitSummary {
+  id: string
+  created_at: string
+  kiosk_id: string
+  kiosk: string
+  visitor_name: string
+  email: string | null
+  phone: string | null
+  minor: boolean
+  guardian_name: string | null
+  photo_status: 'taken' | 'denied' | 'unavailable' | null
+}
+
+/** One document a visit agreed to, word for word, as it agreed to it. */
+export interface VisitAgreement {
+  slug: string
+  version_id: string
+  version: number
+  title: string
+  kind: VisitorDocumentKind
+  html: string
+  answer: 'agreed' | 'yes' | 'no' | 'shown'
+  sha256: string
+  /** The version still digests to what it was published with, and the visit recorded that digest. */
+  verified: boolean
+}
+
+export interface VisitRecord extends VisitSummary {
+  client_time: string | null
+  agreements: VisitAgreement[]
+  /** What it has: "signature", and "photo" when one was taken. */
+  media: string[]
+}
+
 /** A space device as the admin device list shows it. */
 export interface SpaceDeviceSummary {
   id: string

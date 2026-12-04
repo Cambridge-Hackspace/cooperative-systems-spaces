@@ -286,6 +286,9 @@ pub const ROUTES: &[R] = &[
     R("GET", "/api/admin/visitors/kiosks", Guard::Auth), // visitors::list_kiosks: AuthUser + visitor_kiosks.manage in the handler
     R("POST", "/api/admin/visitors/kiosks", Guard::Auth), // visitors::create_kiosk
     R("PATCH", "/api/admin/visitors/kiosks/00000000-0000-4000-8000-000000000001", Guard::Auth), // visitors::update_kiosk
+    R("GET", "/api/admin/visitors/visits", Guard::Auth), // visitors::list_visits: AuthUser + visitors.read in the handler
+    R("GET", "/api/admin/visitors/visits/00000000-0000-4000-8000-000000000001", Guard::Auth), // visitors::visit_record
+    R("GET", "/api/admin/visitors/visits/00000000-0000-4000-8000-000000000001/media/00000000-0000-4000-8000-000000000001", Guard::Auth), // visitors::visit_media: + visitors.media, audited
     R("GET", "/api/visitors/kiosk", Guard::Device), // visitors::kiosk_view: a kiosk's display, on its device token
     R("POST", "/api/visitors/kiosk/visits", Guard::Device), // visitors::record_visit
     R("GET", "/api/oauth/jwks", Guard::Public), // oidc::jwks (#225)
