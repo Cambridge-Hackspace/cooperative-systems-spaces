@@ -110,11 +110,23 @@ fn the_shell_formatter_is_pinned_to_one_version_everywhere() {
         .map(str::to_owned)
         .expect("e2e/build.sh must pin SHFMT_VERSION as \"vX.Y.Z\"");
 
+    // `shfmt-version`, the input mfinelli/setup-shfmt reads. Matching a bare
+    // `version: '...'` -- what this check did first -- agreed with a key the
+    // action ignores, so CI ran whatever shfmt was latest while this passed.
     assert!(
-        ci.contains(&format!("version: '{pinned}'")),
-        "e2e/build.sh pins shfmt {pinned} and no workflow pins the same version. \
-         An unpinned `setup-shfmt` installs whatever is latest, so the two drift \
-         and the tree becomes unformattable to one of them."
+        ci.contains(&format!("shfmt-version: '{pinned}'")),
+        "e2e/build.sh pins shfmt {pinned} and no workflow pins the same version \
+         through setup-shfmt's `shfmt-version` input. Unpinned, the action \
+         installs whatever is latest, so the two drift and the tree becomes \
+         unformattable to one of them."
+    );
+    // And proves it: an input the action stops reading fails the job, rather
+    // than this check agreeing with a setting nothing reads.
+    assert!(
+        ci.contains(&format!("test \"$(shfmt --version)\" = \"v{pinned}\"")),
+        "CI no longer checks the shfmt it installed is {pinned}. setup-shfmt has \
+         ignored a misnamed input before; only the installed binary's version \
+         says what ran."
     );
 
     assert!(
