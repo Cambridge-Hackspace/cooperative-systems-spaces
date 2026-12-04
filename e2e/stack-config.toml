@@ -473,3 +473,13 @@ photo_notice = "photo-notice"
 keep_visits = "20s"
 keep_signatures = "0s"
 keep_photos = "0s"
+
+# Printed to a fake BAM! the visitors driver runs (part 7).
+[visitors.label]
+enabled = true
+bam_url = "http://127.0.0.1:@BAM_PORT@"
+bam_token = "e2e-bam-token"
+printer_id = "e2e-printer"
+template_id = "e2e-badge"
+values = ["name", "first_name", "kiosk"]
+timeout_secs = 3

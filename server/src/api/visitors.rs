@@ -795,6 +795,7 @@ async fn record_visit(
             .collect::<Vec<_>>(),
         &media,
     )?;
+    let label = print_label(&state, &cfg, &visit, &kiosk).await;
     // No name: the audit trail and the webhooks it feeds say that a visitor
     // signed in, and where, not who.
     if let Err(e) = state.db.create_audit_log(&NewAuditLog {
@@ -812,6 +813,7 @@ async fn record_visit(
         Json(ApiResponse::success(serde_json::json!({
             "visit_id": visit.id,
             "created_at": visit.created_at,
+            "label": label,
         }))),
     ))
 }
@@ -1061,4 +1063,60 @@ async fn run_sweep(
         crate::visit_sweep::VisitSweep::new(state.db.clone(), state.config_manager.clone())
             .sweep_once(Some(user.0.id))?;
     Ok(Json(ApiResponse::success(counts)))
+}
+
+// ---------------------------------------------------------------------------
+// Name labels through BAM! (#256, part 7)
+// ---------------------------------------------------------------------------
+
+/// Print the visitor's name label, if labels are on: "printed", "failed" or
+/// "off". A label that does not print never undoes the visit; it is audited,
+/// without the visitor's name, so a failing printer is noticed.
+async fn print_label(
+    state: &AppState,
+    cfg: &crate::config::VisitorsConfig,
+    visit: &crate::models::Visit,
+    kiosk: &VisitorKiosk,
+) -> &'static str {
+    let l = &cfg.label;
+    if !l.enabled {
+        return "off";
+    }
+    let tz = crate::schedules::resolve_tz(&state.config_manager.get_config().site.timezone);
+    let at = visit.created_at.with_timezone(&tz).naive_local();
+    let values = visits::label_values(&l.values, &visit.visitor_name, &kiosk.name, at);
+    let url = format!(
+        "{}/api/v1/printers/{}/print",
+        l.bam_url.trim_end_matches('/'),
+        l.printer_id
+    );
+    let sent = async {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(l.timeout_secs))
+            .build()?
+            .post(&url)
+            .bearer_auth(&l.bam_token)
+            .json(&serde_json::json!({ "template_id": l.template_id, "values": values }))
+            .send()
+            .await
+    }
+    .await;
+    let problem = match sent {
+        Ok(r) if r.status().is_success() => return "printed",
+        Ok(r) => format!("BAM! answered {}", r.status()),
+        Err(e) if e.is_timeout() => "BAM! did not answer in time".to_string(),
+        Err(_) => "BAM! could not be reached".to_string(),
+    };
+    tracing::warn!("A visitor's name label did not print: {problem}");
+    if let Err(e) = state.db.create_audit_log(&NewAuditLog {
+        event_type: AuditEventType::VisitLabelFailed.as_str().to_string(),
+        user_id: None,
+        actor_id: None,
+        event_data: serde_json::json!({ "visit_id": visit.id, "kiosk": kiosk.name, "problem": problem }),
+        ip_address: None,
+        user_agent: None,
+    }) {
+        tracing::error!("Failed to write visit_label_failed audit log: {e}");
+    }
+    "failed"
 }

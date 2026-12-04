@@ -394,6 +394,8 @@ pub enum AuditEventType {
     VisitHeld,
     VisitReleased,
     VisitsSwept,
+    // #256 part 7: a visitor's name label did not print.
+    VisitLabelFailed,
     ToolInterlockCreated,
     ToolInterlockDeleted,
     // Bypass detection (#84). Transition events, not level events: a module
@@ -662,6 +664,7 @@ impl AuditEventType {
             Self::VisitHeld => "visit_held",
             Self::VisitReleased => "visit_released",
             Self::VisitsSwept => "visits_swept",
+            Self::VisitLabelFailed => "visit_label_failed",
             Self::ToolInterlockCreated => "tool_interlock_created",
             Self::ToolInterlockDeleted => "tool_interlock_deleted",
             Self::ToolModuleSilent => "tool_module_silent",
@@ -836,6 +839,7 @@ impl AuditEventType {
             VisitHeld,
             VisitReleased,
             VisitsSwept,
+            VisitLabelFailed,
             ToolInterlockCreated,
             ToolInterlockDeleted,
             ToolModuleSilent,
@@ -1050,7 +1054,8 @@ impl AuditEventType {
             | VisitMediaViewed
             | VisitHeld
             | VisitReleased
-            | VisitsSwept => Category::Visitors,
+            | VisitsSwept
+            | VisitLabelFailed => Category::Visitors,
         }
     }
 
@@ -1234,6 +1239,8 @@ impl AuditEventType {
             VisitMediaViewed => Severity::Notice,
             // A hold changes what the sweep will keep; a sweep removes records.
             VisitHeld | VisitReleased | VisitsSwept => Severity::Notice,
+            // Wrong until someone looks at the printer.
+            VisitLabelFailed => Severity::Warning,
             // New wording of what visitors agree to: worth an admin seeing.
             VisitorDocumentPublished => Severity::Notice,
         }

@@ -41,6 +41,7 @@ const SUBSTITUTIONS: &[(&str, &str)] = &[
     ("@SMTP_PORT@", "2525"),
     ("@GROUPSIO_PORT@", "4390"),
     ("@STRIPE_PORT@", "4391"),
+    ("@BAM_PORT@", "4393"),
     // Card encryption keys (#108). The real values live in stack.sh so one set
     // feeds both the server config and the lease driver; what matters here is
     // that they are 32 bytes of hex, because CardsConfig::cipher() refuses

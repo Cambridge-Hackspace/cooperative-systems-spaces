@@ -46,6 +46,12 @@
 //     whoever holds visitors.media -- not to visitors.read alone -- and each
 //     view is audited, naming who looked.
 //
+// And for part 7, the name label: a visit prints one through BAM!'s
+// print-from-values API -- here a fake BAM! this driver runs, which records
+// what it was sent -- with the template, token and values configured; and a
+// label BAM! refuses leaves the visit recorded, tells the kiosk to ask a
+// member, and is audited without the visitor's name.
+//
 // run.sh's stage then reads, read-only, that the recorded agreements carry
 // the digests of the versions they name, and that the signature is stored
 // sealed: the marker inside the drawn PNG is not in the stored bytes.
@@ -57,6 +63,7 @@
 // checks/tests/visitor_document_versions_are_immutable.rs.
 
 import { createHash } from 'node:crypto'
+import http from 'node:http'
 import { main, ok, assertEq, GET, POST, PATCH, PUT, DELETE, BASE, account, adminAccount, boundDevice, RUN_TAG } from './lib.mjs'
 
 const tag = String(RUN_TAG).toLowerCase().replace(/[^a-z0-9]/g, '')
@@ -83,7 +90,39 @@ const publicDocs = async () => {
   return res.json?.data ?? []
 }
 
+/** A fake BAM!: records each print request, and refuses one for a name
+ *  that asks to be refused. */
+function fakeBam() {
+  const got = []
+  const server = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => (body += c))
+    req.on('end', () => {
+      let json = null
+      try {
+        json = JSON.parse(body)
+      } catch {}
+      got.push({ method: req.method, url: req.url, auth: req.headers.authorization, body: json })
+      const refuse = String(json?.values?.name ?? '').startsWith('E2E Label Fails')
+      res.writeHead(refuse ? 502 : 200, { 'Content-Type': 'application/json' })
+      res.end(refuse ? '{"error":"the printer is out of labels"}' : '{"labels":1}')
+    })
+  })
+  return new Promise((resolve) =>
+    server.listen(Number(process.env.CSS_BAM_SINK_PORT ?? 4393), '127.0.0.1', () => resolve({ got, close: () => server.close() })),
+  )
+}
+
 main(async () => {
+  const bam = await fakeBam()
+  try {
+    await visitorsDriver(bam)
+  } finally {
+    bam.close()
+  }
+})
+
+async function visitorsDriver(bam) {
   const admin = await adminAccount('visitors')
   const member = await account('visitors-member')
   const as = (who) => ({ token: who.token })
@@ -299,6 +338,25 @@ main(async () => {
 
   const recorded = await visit({})
   assertEq('visitors/visit-recorded', 201, recorded.status, recorded.text.slice(0, 300))
+
+  // --- part 7: the name label ---------------------------------------------
+  assertEq('visitors/label-printed', 'printed', recorded.json?.data?.label)
+  const printed = bam.got.filter((r) => r.body?.values?.name === visitor)
+  assertEq('visitors/label-sent-once', 1, printed.length)
+  assertEq('visitors/label-to-the-printer', 'POST /api/v1/printers/e2e-printer/print', `${printed[0]?.method} ${printed[0]?.url}`)
+  assertEq('visitors/label-with-the-token', 'Bearer e2e-bam-token', printed[0]?.auth)
+  assertEq(
+    'visitors/label-with-the-template-and-values',
+    JSON.stringify({ template_id: 'e2e-badge', values: { first_name: 'E2E', kiosk: `Front door ${tag}`, name: visitor } }),
+    JSON.stringify({ template_id: printed[0]?.body?.template_id, values: Object.fromEntries(Object.entries(printed[0]?.body?.values ?? {}).sort()) }),
+  )
+  const refusedLabel = await visit({ name: `E2E Label Fails ${tag}` })
+  assertEq('visitors/a-label-refused-still-records-the-visit', 201, refusedLabel.status, refusedLabel.text.slice(0, 200))
+  assertEq('visitors/a-label-refused-says-so', 'failed', refusedLabel.json?.data?.label)
+  const labelAudit = await GET('/api/admin/audit-logs?event_type=visit_label_failed&per_page=50', as(admin))
+  const labelRow = (labelAudit.json?.data ?? []).find((r) => r.event_data?.visit_id === refusedLabel.json?.data?.visit_id)
+  ok('visitors/a-label-refused-is-audited', !!labelRow && String(labelRow.event_data?.problem).includes('502'), JSON.stringify(labelAudit.json?.data?.slice?.(0, 2)))
+  ok('visitors/a-label-refused-audit-names-nobody', labelRow && !JSON.stringify(labelRow).includes('E2E Label Fails'), JSON.stringify(labelRow))
   const minorVisit = await visit({ name: `E2E Minor ${tag}`, minor: true, guardian_name: 'E2E Guardian' })
   assertEq('visitors/minor-visit-with-a-guardian', 201, minorVisit.status, minorVisit.text.slice(0, 300))
 
@@ -427,4 +485,4 @@ main(async () => {
     (audit.json?.data ?? []).some((r) => r.event_data?.document_id === doc?.id && r.event_data?.version === 2),
     JSON.stringify(audit.json?.data?.slice?.(0, 3)),
   )
-})
+}

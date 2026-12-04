@@ -591,3 +591,16 @@ photo_notice = "photo-notice"
 keep_visits = ""
 keep_signatures = ""
 keep_photos = ""
+
+# A name label for each visitor, printed through BAM! (v0.21.0 or later). The
+# template is designed in BAM! and binds {{value.<key>}} for exactly the keys
+# in `values`: any of name, first_name, kiosk, date and time.
+[visitors.label]
+enabled = false
+bam_url = ""
+# A BAM! API token holding labels.print.
+bam_token = ""
+printer_id = ""
+template_id = ""
+values = ["name"]
+timeout_secs = 5
