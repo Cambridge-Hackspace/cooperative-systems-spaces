@@ -1714,6 +1714,14 @@ stage_visitors() {
   # stored byte.
   leaked="$(sql_ro "SELECT count(*) FROM visit_media WHERE position(convert_to('e2e-signature-marker-', 'UTF8') IN sealed) > 0" | tr -d ' ')"
   assert_eq "visitors/signatures-stored-sealed" "0" "${leaked}"
+  # Part 3: the photo taken is stored, sealed the same way, and the visit
+  # whose camera was refused says so and keeps no photo.
+  assert_eq "visitors/photo-stored" "1" \
+    "$(sql_ro "SELECT count(*) FROM visit_media m JOIN visits v ON v.id = m.visit_id WHERE m.kind = 'photo' AND v.photo_status = 'taken' AND v.visitor_name LIKE 'E2E Photographed %'" | tr -d ' ')"
+  assert_eq "visitors/photos-stored-sealed" "0" \
+    "$(sql_ro "SELECT count(*) FROM visit_media WHERE position(convert_to('e2e-photo-marker-', 'UTF8') IN sealed) > 0" | tr -d ' ')"
+  assert_eq "visitors/camera-refused-recorded-without-a-photo" "denied|0" \
+    "$(sql_ro "SELECT v.photo_status || '|' || count(m.visit_id) FROM visits v LEFT JOIN visit_media m ON m.visit_id = v.id AND m.kind = 'photo' WHERE v.visitor_name LIKE 'E2E Camera Refused %' GROUP BY v.photo_status" | tr -d ' ')"
   assert_eq "visitors/minor-signed-for-by-a-guardian" "1" \
     "$(sql_ro "SELECT count(*) FROM visits WHERE minor AND guardian_name = 'E2E Guardian' AND visitor_name LIKE 'E2E Minor %'" | tr -d ' ')"
 

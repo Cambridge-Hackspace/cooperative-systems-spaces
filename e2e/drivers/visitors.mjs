@@ -29,6 +29,14 @@
 //   * the name, contact details, the under-18 rule and the signature are
 //     checked; the audit record of a visit names nobody.
 //
+// And for part 3, the security photo:
+//
+//   * a kiosk takes one only once the document named by [visitors]
+//     photo_notice is current -- switching it on before is refused;
+//   * a photo comes exactly when the kiosk says it was taken, is a JPEG of a
+//     sane size, and a visit whose camera was refused or missing still
+//     records, saying so; a kiosk that takes no photos keeps none.
+//
 // run.sh's stage then reads, read-only, that the recorded agreements carry
 // the digests of the versions they name, and that the signature is stored
 // sealed: the marker inside the drawn PNG is not in the stored bytes.
@@ -297,6 +305,52 @@ main(async () => {
   const visitRow = (visitAudit.json?.data ?? []).find((r) => r.event_data?.visit_id === recorded.json?.data?.visit_id)
   ok('visitors/visit-audited', !!visitRow, JSON.stringify(visitAudit.json?.data?.slice?.(0, 2)))
   ok('visitors/visit-audit-names-nobody', visitRow && !JSON.stringify(visitRow).includes(visitor), JSON.stringify(visitRow))
+
+  // --- part 3: the security photo -----------------------------------------
+  const early = await PATCH(`/api/admin/visitors/kiosks/${kioskId}`, { ...as(admin), body: { take_photo: true } })
+  assertEq('visitors/photo-needs-its-notice', 400, early.status, early.text.slice(0, 200))
+  const noPhotoYet = await visit({ photo_status: 'unavailable' })
+  assertEq('visitors/no-photo-at-a-kiosk-that-takes-none', 400, noPhotoYet.status, noPhotoYet.text.slice(0, 200))
+
+  const notice = await POST('/api/admin/visitors/documents', {
+    ...as(admin),
+    body: { slug: 'photo-notice', title: 'Security camera', kind: 'notice', body: 'A photo is taken of everyone who signs in.' },
+  })
+  assertEq('visitors/photo-notice-written', 201, notice.status, notice.text.slice(0, 200))
+  const on = await PATCH(`/api/admin/visitors/kiosks/${kioskId}`, { ...as(admin), body: { take_photo: true } })
+  assertEq('visitors/photo-switched-on', 200, on.status, on.text.slice(0, 200))
+  const pv = await GET('/api/visitors/kiosk', { token: display.token })
+  assertEq('visitors/kiosk-says-it-takes-photos', true, pv.json?.data?.take_photo)
+  const docsNow = pv.json?.data?.documents ?? []
+  const photoMarker = `e2e-photo-marker-${tag}`
+  const jpeg = Buffer.concat([Buffer.from('ffd8ffe0', 'hex'), Buffer.from(`....${photoMarker}....`)])
+  ok('visitors/the-marker-is-in-the-photo', jpeg.includes(Buffer.from(photoMarker)), 'fixture')
+  const withPhoto = (body) => visit({ answers: answersFor(docsNow), ...body })
+  const refusePhoto = async (name, body) => {
+    const res = await withPhoto(body)
+    assertEq(`visitors/photo-refuses-${name}`, 400, res.status, res.text.slice(0, 200))
+  }
+  await refusePhoto('no-status', {})
+  await refusePhoto('taken-but-not-sent', { photo_status: 'taken' })
+  await refusePhoto('sent-but-not-taken', { photo_status: 'denied', photo: jpeg.toString('base64') })
+  await refusePhoto('not-a-jpeg', { photo_status: 'taken', photo: png.toString('base64') })
+  await refusePhoto('too-large', { photo_status: 'taken', photo: Buffer.concat([jpeg, Buffer.alloc(600 * 1024)]).toString('base64') })
+  const photographed = await withPhoto({ name: `E2E Photographed ${tag}`, photo_status: 'taken', photo: jpeg.toString('base64') })
+  assertEq('visitors/visit-with-a-photo', 201, photographed.status, photographed.text.slice(0, 300))
+  const refusedCamera = await withPhoto({ name: `E2E Camera Refused ${tag}`, photo_status: 'denied' })
+  assertEq('visitors/visit-with-the-camera-refused', 201, refusedCamera.status, refusedCamera.text.slice(0, 300))
+
+  // Retiring the notice stops the photo, whatever the kiosk is set to.
+  const retireNotice = await PATCH(`/api/admin/visitors/documents/${notice.json?.data?.id}`, { ...as(admin), body: { retired: true } })
+  assertEq('visitors/photo-notice-retired', 200, retireNotice.status)
+  const pv2 = await GET('/api/visitors/kiosk', { token: display.token })
+  assertEq('visitors/no-photo-without-its-notice', false, pv2.json?.data?.take_photo)
+  const afterRetired = await visit({
+    answers: answersFor(pv2.json?.data?.documents ?? []),
+    photo_status: 'taken',
+    photo: jpeg.toString('base64'),
+  })
+  assertEq('visitors/no-photo-kept-without-its-notice', 400, afterRetired.status, afterRetired.text.slice(0, 200))
 
   // --- audited --------------------------------------------------------------
   const audit = await GET('/api/admin/audit-logs?event_type=visitor_document_published&per_page=100', as(admin))

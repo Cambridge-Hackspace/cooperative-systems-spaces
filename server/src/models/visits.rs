@@ -17,6 +17,8 @@ pub struct VisitorKiosk {
     pub place_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// Takes a security photo when a visitor signs in (part 3).
+    pub take_photo: bool,
 }
 
 #[derive(Debug, Clone, Insertable)]
@@ -32,6 +34,7 @@ pub struct NewVisitorKiosk {
 pub struct UpdateVisitorKiosk {
     pub name: Option<String>,
     pub place_id: Option<Option<Uuid>>,
+    pub take_photo: Option<bool>,
     pub updated_at: Option<DateTime<Utc>>,
 }
 
@@ -51,6 +54,8 @@ pub struct Visit {
     pub guardian_name: Option<String>,
     pub client_time: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
+    /// How the security photo went; `None` at a kiosk that takes none.
+    pub photo_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Insertable)]
@@ -65,6 +70,7 @@ pub struct NewVisit {
     pub minor: bool,
     pub guardian_name: Option<String>,
     pub client_time: Option<DateTime<Utc>>,
+    pub photo_status: Option<String>,
 }
 
 #[derive(Debug, Clone, Insertable)]

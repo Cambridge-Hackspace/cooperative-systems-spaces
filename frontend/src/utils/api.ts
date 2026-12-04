@@ -635,6 +635,9 @@ export const visitorKiosksApi = withErrorGuard({
   create(name: string) {
     return apiClient.post<import('@/types').VisitorKiosk>('/admin/visitors/kiosks', { name })
   },
+  update(id: string, body: { name?: string; take_photo?: boolean }) {
+    return apiClient.patch<import('@/types').VisitorKiosk>(`/admin/visitors/kiosks/${id}`, body)
+  },
   devices() {
     return apiClient.get<import('@/types').SpaceDeviceSummary[]>('/admin/devices')
   },

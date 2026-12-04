@@ -1224,6 +1224,7 @@ diesel::table! {
         place_id -> Nullable<Uuid>,
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
+        take_photo -> Bool,
     }
 }
 
@@ -1239,6 +1240,7 @@ diesel::table! {
         guardian_name -> Nullable<Text>,
         client_time -> Nullable<Timestamptz>,
         created_at -> Timestamptz,
+        photo_status -> Nullable<Text>,
     }
 }
 

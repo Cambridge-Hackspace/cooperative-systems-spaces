@@ -1652,6 +1652,9 @@ pub struct VisitorsConfig {
     /// The question the kiosk asks, and what it says when minors are refused.
     pub minor_question: String,
     pub minor_refusal: String,
+    /// The visitor document (by its name) that tells visitors a security
+    /// photo is taken. A kiosk takes photos only while it is current.
+    pub photo_notice: String,
 }
 
 impl Default for VisitorsConfig {
@@ -1665,6 +1668,7 @@ impl Default for VisitorsConfig {
             minor_question: "Are you under 18?".to_string(),
             minor_refusal: "Visitors under 18 need to come with a member. Please ask one."
                 .to_string(),
+            photo_notice: "photo-notice".to_string(),
         }
     }
 }

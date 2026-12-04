@@ -83,13 +83,14 @@ beforeEach(() => {
   // jsdom has no canvas: a pen that draws nothing, and a PNG of four bytes.
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
     beginPath() {},
+    drawImage() {},
     moveTo() {},
     lineTo() {},
     stroke() {},
     clearRect() {},
   } as unknown as CanvasRenderingContext2D)
-  vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(
-    'data:image/png;base64,iVBORw0K'
+  vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation((type?: string) =>
+    type === 'image/jpeg' ? 'data:image/jpeg;base64,/9j/PHOTO' : 'data:image/png;base64,iVBORw0K'
   )
 })
 
@@ -331,7 +332,86 @@ describe('VisitorKioskView: a visit', () => {
       expect(agree.attributes('disabled')).toBeUndefined()
     } finally {
       if (realH) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', realH)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight')
       if (realC) Object.defineProperty(HTMLElement.prototype, 'clientHeight', realC)
+      else Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight')
     }
+  })
+})
+
+describe('VisitorKioskView: the security photo', () => {
+  let stopped: number
+  let realWidth: PropertyDescriptor | undefined
+  beforeEach(() => {
+    localStorage.setItem('css-visitor-kiosk-token', 'TOKEN')
+    stopped = 0
+    vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+    realWidth = Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype, 'videoWidth')
+    Object.defineProperty(HTMLVideoElement.prototype, 'videoWidth', {
+      configurable: true,
+      get: () => 1280,
+    })
+    Object.defineProperty(HTMLVideoElement.prototype, 'videoHeight', {
+      configurable: true,
+      get: () => 720,
+    })
+  })
+  afterEach(() => {
+    if (realWidth) Object.defineProperty(HTMLVideoElement.prototype, 'videoWidth', realWidth)
+    else Reflect.deleteProperty(HTMLVideoElement.prototype, 'videoWidth')
+    Reflect.deleteProperty(HTMLVideoElement.prototype, 'videoHeight')
+    Reflect.deleteProperty(navigator, 'mediaDevices')
+  })
+  const camera = (getUserMedia: () => Promise<unknown>) => {
+    const spy = vi.fn(getUserMedia)
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: spy },
+    })
+    return spy
+  }
+  const aStream = () =>
+    Promise.resolve({ getTracks: () => [{ stop: () => (stopped += 1) }] } as unknown as MediaStream)
+
+  async function visitWith(takePhoto: boolean) {
+    reply('GET /api/visitors/kiosk', 200, { data: view({ take_photo: takePhoto }) })
+    reply('POST /api/visitors/kiosk/visits', 201, { data: { visit_id: 'v1' } })
+    const w = await mountIt()
+    await signIn(w)
+    await readAll(w)
+    await flushPromises()
+    await draw(w)
+    await w.get('[data-test="submit"]').trigger('click')
+    await flushPromises()
+    return { w, body: sent.at(-1)?.body as Record<string, unknown> }
+  }
+
+  it('takes one, with no preview, and lets the camera go', async () => {
+    camera(aStream)
+    const { w, body } = await visitWith(true)
+    expect(body.photo_status).toBe('taken')
+    expect(body.photo).toBe('/9j/PHOTO')
+    expect(stopped).toBe(1)
+    expect(w.html()).not.toContain('<video class="w-full')
+  })
+
+  it('records a camera refused, and the visit goes on', async () => {
+    camera(() => Promise.reject(Object.assign(new Error('no'), { name: 'NotAllowedError' })))
+    const { body } = await visitWith(true)
+    expect(body).toMatchObject({ photo_status: 'denied', photo: null })
+    expect(sent.at(-1)?.url).toBe('/api/visitors/kiosk/visits')
+  })
+
+  it('records no camera at all', async () => {
+    const { body } = await visitWith(true)
+    expect(body).toMatchObject({ photo_status: 'unavailable', photo: null })
+  })
+
+  it('takes none, and asks for no camera, at a kiosk that does not take photos', async () => {
+    const asked = camera(aStream)
+    const { body } = await visitWith(false)
+    expect(asked).not.toHaveBeenCalled()
+    expect(body).not.toHaveProperty('photo_status')
+    expect(body).not.toHaveProperty('photo')
   })
 })
