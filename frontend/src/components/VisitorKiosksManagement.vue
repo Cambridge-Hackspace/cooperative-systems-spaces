@@ -181,8 +181,9 @@ async function setHostTap(k: VisitorKiosk, box: HTMLSelectElement) {
     kiosks.value = kiosks.value.map((x) => (x.id === updated.id ? updated : x))
     error.value = ''
   } else {
+    // Nothing to put back by hand: the re-render this error causes sets a
+    // select's value from what it is bound to, the server's answer.
     error.value = r.error || 'The kiosk was not changed'
-    box.value = k.host_tap
   }
 }
 
