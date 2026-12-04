@@ -1693,6 +1693,30 @@ stage_visitors() {
   run_node visitors.mjs >"${OUT}/logs/visitors.log" 2>&1 || true
   absorb_driver_cases || true
 
+  # --- what part 2 stored, read back read-only -----------------------------
+  # Each anti-vacuity count first: a comparison over no rows passes.
+  local agreements mismatched sealed leaked
+  agreements="$(sql_ro "SELECT count(*) FROM visit_agreements" | tr -d ' ')"
+  if [[ ${agreements:-0} -lt 2 ]]; then
+    record_case "visitors/agreements-recorded" fail "only ${agreements:-0} agreements stored; the driver's visits did not land"
+  else
+    record_case "visitors/agreements-recorded" ok
+  fi
+  mismatched="$(sql_ro "SELECT count(*) FROM visit_agreements a JOIN visitor_document_versions v ON v.id = a.version_id WHERE a.sha256 <> v.sha256 OR a.document_id <> v.document_id" | tr -d ' ')"
+  assert_eq "visitors/agreements-carry-their-versions-digests" "0" "${mismatched}"
+  sealed="$(sql_ro "SELECT count(*) FROM visit_media WHERE kind = 'signature' AND length(sealed) > 28" | tr -d ' ')"
+  if [[ ${sealed:-0} -lt 2 ]]; then
+    record_case "visitors/signatures-stored" fail "only ${sealed:-0} sealed signatures stored"
+  else
+    record_case "visitors/signatures-stored" ok
+  fi
+  # The driver asserts the marker is in the PNG it sent; here, it is in no
+  # stored byte.
+  leaked="$(sql_ro "SELECT count(*) FROM visit_media WHERE position(convert_to('e2e-signature-marker-', 'UTF8') IN sealed) > 0" | tr -d ' ')"
+  assert_eq "visitors/signatures-stored-sealed" "0" "${leaked}"
+  assert_eq "visitors/minor-signed-for-by-a-guardian" "1" \
+    "$(sql_ro "SELECT count(*) FROM visits WHERE minor AND guardian_name = 'E2E Guardian' AND visitor_name LIKE 'E2E Minor %'" | tr -d ' ')"
+
   collect_server_log
   emit_junit visitors "driver=visitors.mjs"
 }

@@ -8,6 +8,12 @@
 //!     that is not retired, as the kiosk shows them. Public on purpose: they
 //!     are what a guest agrees to on arrival, and may as well be read first.
 //!
+//!   * `/api/admin/visitors/kiosks` -- the kiosks (part 2). Each handler checks
+//!     `visitor_kiosks.manage`. A kiosk's display is bound to it through the
+//!     ordinary device bindings, in the `kiosk` role.
+//!   * `/api/visitors/kiosk` -- what a kiosk's display reads and sends, on its
+//!     own device token: the kiosk and its documents, and a visit.
+//!
 //! Everything answers 404 while `[visitors] enabled` is off.
 
 use axum::{
@@ -21,13 +27,15 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::auth::AuthUser;
+use crate::auth::{AuthUser, DeviceAuth};
 use crate::database::VisitorDocumentText;
 use crate::models::{
-    AuditEventType, NewAuditLog, NewVisitorDocument, UpdateVisitorDocument, VisitorDocument,
-    VisitorDocumentVersion,
+    AuditEventType, NewAuditLog, NewVisit, NewVisitAgreement, NewVisitMedia, NewVisitorDocument,
+    UpdateVisitorDocument, UpdateVisitorKiosk, VisitorDocument, VisitorDocumentVersion,
+    VisitorKiosk,
 };
 use crate::visitor_documents::{self as docs, Kind};
+use crate::visits::{self, media_kind, Current, Minors, Submitted, VisitError};
 use crate::AppState;
 
 use super::errors::ApiError;
@@ -43,6 +51,15 @@ pub fn admin_routes() -> Router<AppState> {
             "/documents/{id}/versions",
             get(list_versions).post(publish_version),
         )
+        .route("/kiosks", get(list_kiosks).post(create_kiosk))
+        .route("/kiosks/{id}", patch(update_kiosk))
+}
+
+/// Mounted at `/api/visitors`: a kiosk's display, on its device token.
+pub fn display_routes() -> Router<AppState> {
+    Router::new()
+        .route("/kiosk", get(kiosk_view))
+        .route("/kiosk/visits", post(record_visit))
 }
 
 /// Mounted at `/api/public`.
@@ -405,4 +422,330 @@ async fn current_documents(State(state): State<AppState>) -> Result<impl IntoRes
         })
         .collect();
     Ok(Json(ApiResponse::success(resp)))
+}
+
+// ---------------------------------------------------------------------------
+// Kiosks (#256, part 2)
+// ---------------------------------------------------------------------------
+
+const MANAGE_KIOSKS: &str = "visitor_kiosks.manage";
+
+async fn kiosk_manager(state: &AppState, user: &AuthUser) -> Result<(), ApiError> {
+    enabled(state)?;
+    if !state.db.user_has_permission(user.0.id, MANAGE_KIOSKS)? {
+        return Err(ApiError::Forbidden(format!(
+            "Setting up the visitor kiosks needs {MANAGE_KIOSKS}"
+        )));
+    }
+    Ok(())
+}
+
+fn kiosk_name(name: &str) -> Result<String, ApiError> {
+    let n = name.trim();
+    if n.is_empty() || n.chars().count() > 120 {
+        return Err(ApiError::BadRequest(
+            "A kiosk needs a name of at most 120 characters".to_string(),
+        ));
+    }
+    Ok(n.to_string())
+}
+
+#[derive(Debug, Deserialize)]
+pub struct KioskRequest {
+    pub name: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    pub place_id: Option<Option<Uuid>>,
+}
+
+async fn list_kiosks(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<impl IntoResponse, ApiError> {
+    kiosk_manager(&state, &user).await?;
+    Ok(Json(ApiResponse::success(state.db.list_visitor_kiosks()?)))
+}
+
+async fn create_kiosk(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Json(req): Json<KioskRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    kiosk_manager(&state, &user).await?;
+    let name = kiosk_name(req.name.as_deref().unwrap_or(""))?;
+    let kiosk = state
+        .db
+        .create_visitor_kiosk(name, req.place_id.flatten())?;
+    audit(
+        &state,
+        AuditEventType::VisitorKioskCreated,
+        user.0.id,
+        serde_json::json!({ "kiosk_id": kiosk.id, "name": kiosk.name }),
+    );
+    Ok((StatusCode::CREATED, Json(ApiResponse::success(kiosk))))
+}
+
+async fn update_kiosk(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<KioskRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    kiosk_manager(&state, &user).await?;
+    let name = req.name.as_deref().map(kiosk_name).transpose()?;
+    let kiosk = state.db.update_visitor_kiosk(
+        id,
+        &UpdateVisitorKiosk {
+            name,
+            place_id: req.place_id,
+            updated_at: Some(Utc::now()),
+        },
+    )?;
+    audit(
+        &state,
+        AuditEventType::VisitorKioskUpdated,
+        user.0.id,
+        serde_json::json!({ "kiosk_id": kiosk.id, "name": kiosk.name }),
+    );
+    Ok(Json(ApiResponse::success(kiosk)))
+}
+
+// ---------------------------------------------------------------------------
+// The display (#256, part 2)
+// ---------------------------------------------------------------------------
+
+/// The kiosk this device is the display of.
+fn displayed(state: &AppState, device: &DeviceAuth) -> Result<VisitorKiosk, ApiError> {
+    enabled(state)?;
+    let mut kiosks = state.db.kiosks_displayed_by(device.device_id)?;
+    match kiosks.len() {
+        1 => Ok(kiosks.remove(0)),
+        0 => Err(ApiError::Forbidden(
+            "This device is not the display of a visitor kiosk. Bind it to one in the kiosk role."
+                .to_string(),
+        )),
+        _ => Err(ApiError::Conflict(
+            "This device is the display of more than one kiosk; bind it to one".to_string(),
+        )),
+    }
+}
+
+/// What the display shows: the kiosk, its documents as visitors see them,
+/// and what it asks.
+async fn kiosk_view(
+    State(state): State<AppState>,
+    device: DeviceAuth,
+) -> Result<impl IntoResponse, ApiError> {
+    let kiosk = displayed(&state, &device)?;
+    let cfg = state.config_manager.get_config().visitors.clone();
+    let documents: Vec<serde_json::Value> = state
+        .db
+        .list_visitor_documents(false)?
+        .into_iter()
+        .map(|(d, v)| {
+            serde_json::json!({
+                "slug": d.slug,
+                "version_id": v.id,
+                "title": v.title,
+                "kind": v.kind,
+                "html": v.body_html,
+                "sha256": v.sha256,
+            })
+        })
+        .collect();
+    Ok(Json(ApiResponse::success(serde_json::json!({
+        "kiosk": { "id": kiosk.id, "name": kiosk.name },
+        "documents": documents,
+        "ask_email": cfg.ask_email,
+        "ask_phone": cfg.ask_phone,
+        "minors": cfg.minors,
+        "minor_question": cfg.minor_question,
+        "minor_refusal": cfg.minor_refusal,
+    }))))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AnswerRequest {
+    pub version_id: Uuid,
+    pub sha256: String,
+    pub answer: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct VisitRequest {
+    pub name: String,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub phone: Option<String>,
+    #[serde(default)]
+    pub minor: bool,
+    #[serde(default)]
+    pub guardian_name: Option<String>,
+    pub answers: Vec<AnswerRequest>,
+    /// The drawn signature: a PNG, base64-encoded.
+    pub signature: String,
+    #[serde(default)]
+    pub client_time: Option<chrono::DateTime<Utc>>,
+}
+
+fn visit_error(e: VisitError) -> ApiError {
+    match e {
+        VisitError::Stale => ApiError::Conflict(
+            "The documents changed since this kiosk loaded them; it will show the new ones"
+                .to_string(),
+        ),
+        VisitError::Invalid(m) => ApiError::BadRequest(m),
+    }
+}
+
+/// A contact field, as the kiosk is set to ask for it: dropped when off,
+/// refused when required and missing.
+fn contact(
+    how: &str,
+    given: Option<&str>,
+    what: &str,
+    ok: impl Fn(&str) -> bool,
+) -> Result<Option<String>, ApiError> {
+    let given = given.map(str::trim).filter(|s| !s.is_empty());
+    match (how, given) {
+        (crate::config::ask::OFF, _) => Ok(None),
+        (crate::config::ask::REQUIRED, None) => {
+            Err(ApiError::BadRequest(format!("Please give your {what}")))
+        }
+        (_, None) => Ok(None),
+        (_, Some(v)) if ok(v) => Ok(Some(v.to_string())),
+        (_, Some(_)) => Err(ApiError::BadRequest(format!(
+            "That does not look like a {what}"
+        ))),
+    }
+}
+
+fn looks_like_email(v: &str) -> bool {
+    v.len() <= 254
+        && !v.chars().any(char::is_whitespace)
+        && v.split_once('@')
+            .is_some_and(|(a, b)| !a.is_empty() && b.contains('.'))
+}
+
+fn looks_like_phone(v: &str) -> bool {
+    v.len() <= 40
+        && v.chars().filter(char::is_ascii_digit).count() >= 6
+        && v.chars()
+            .all(|c| c.is_ascii_digit() || " +-().".contains(c))
+}
+
+async fn record_visit(
+    State(state): State<AppState>,
+    device: DeviceAuth,
+    Json(req): Json<VisitRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    use base64::Engine as _;
+
+    let kiosk = displayed(&state, &device)?;
+    let cfg = state.config_manager.get_config().visitors.clone();
+    // Checked at boot; a key changed since by a reload that broke it is ours.
+    let key = cfg
+        .require_key()
+        .map_err(ApiError::InternalServerError)?
+        .ok_or_else(disabled)?;
+
+    let name = visits::check_name(&req.name, "your").map_err(visit_error)?;
+    let email = contact(
+        &cfg.ask_email,
+        req.email.as_deref(),
+        "email address",
+        looks_like_email,
+    )?;
+    let phone = contact(
+        &cfg.ask_phone,
+        req.phone.as_deref(),
+        "phone number",
+        looks_like_phone,
+    )?;
+    let policy = Minors::parse(&cfg.minors).unwrap_or(Minors::Refuse);
+    let guardian = visits::check_minor(
+        policy,
+        req.minor,
+        req.guardian_name.as_deref(),
+        &cfg.minor_refusal,
+    )
+    .map_err(visit_error)?;
+
+    let current: Vec<Current> = state
+        .db
+        .list_visitor_documents(false)?
+        .into_iter()
+        .map(|(d, v)| Current {
+            document_id: d.id,
+            version_id: v.id,
+            sha256: v.sha256,
+            kind: v.kind,
+            title: v.title,
+        })
+        .collect();
+    let submitted: Vec<Submitted> = req
+        .answers
+        .into_iter()
+        .map(|a| Submitted {
+            version_id: a.version_id,
+            sha256: a.sha256,
+            answer: a.answer,
+        })
+        .collect();
+    let agreed = visits::check_answers(&current, &submitted).map_err(visit_error)?;
+
+    let signature = base64::engine::general_purpose::STANDARD
+        .decode(req.signature.trim())
+        .map_err(|_| ApiError::BadRequest("Please sign in the box".to_string()))?;
+    visits::check_signature(&signature).map_err(visit_error)?;
+
+    let id = Uuid::new_v4();
+    let sealed = visits::seal(&key, id, media_kind::SIGNATURE, &signature);
+    let visit = state.db.record_visit(
+        &NewVisit {
+            id,
+            kiosk_id: kiosk.id,
+            place_id: kiosk.place_id,
+            visitor_name: name,
+            email,
+            phone,
+            minor: req.minor,
+            guardian_name: guardian,
+            client_time: req.client_time,
+        },
+        &agreed
+            .into_iter()
+            .map(|a| NewVisitAgreement {
+                visit_id: id,
+                document_id: a.document_id,
+                version_id: a.version_id,
+                sha256: a.sha256,
+                answer: a.answer.to_string(),
+            })
+            .collect::<Vec<_>>(),
+        &[NewVisitMedia {
+            visit_id: id,
+            kind: media_kind::SIGNATURE.to_string(),
+            sealed,
+        }],
+    )?;
+    // No name: the audit trail and the webhooks it feeds say that a visitor
+    // signed in, and where, not who.
+    if let Err(e) = state.db.create_audit_log(&NewAuditLog {
+        event_type: AuditEventType::VisitRecorded.as_str().to_string(),
+        user_id: None,
+        actor_id: None,
+        event_data: serde_json::json!({ "visit_id": visit.id, "kiosk_id": kiosk.id, "kiosk": kiosk.name, "minor": visit.minor }),
+        ip_address: None,
+        user_agent: None,
+    }) {
+        tracing::error!("Failed to write visit_recorded audit log: {}", e);
+    }
+    Ok((
+        StatusCode::CREATED,
+        Json(ApiResponse::success(serde_json::json!({
+            "visit_id": visit.id,
+            "created_at": visit.created_at,
+        }))),
+    ))
 }

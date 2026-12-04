@@ -245,6 +245,14 @@ const router = createRouter({
       },
     },
     {
+      // #256: the visitor kiosk's own screen. Signed in as a paired device,
+      // never as a member, and shown without the site's navigation.
+      path: '/visitor-kiosk',
+      name: 'visitor-kiosk',
+      component: () => import('@/views/VisitorKioskView.vue'),
+      meta: { bare: true },
+    },
+    {
       // #256: the documents visitors read and agree to at the visitor kiosk.
       path: '/admin/visitors',
       name: 'admin-visitors',

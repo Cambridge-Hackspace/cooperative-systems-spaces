@@ -33,7 +33,9 @@ pub mod binding_role {
     pub const SENSOR: &str = "sensor";
     pub const EDGE: &str = "edge";
     pub const STRIKE: &str = "strike";
-    pub const ALL: [&str; 5] = [READER, POWER, SENSOR, EDGE, STRIKE];
+    /// #256: the display of a visitor kiosk.
+    pub const KIOSK: &str = "kiosk";
+    pub const ALL: [&str; 6] = [READER, POWER, SENSOR, EDGE, STRIKE, KIOSK];
 }
 
 /// Fail-safe behaviour when a module loses its link (#83 sec 6).

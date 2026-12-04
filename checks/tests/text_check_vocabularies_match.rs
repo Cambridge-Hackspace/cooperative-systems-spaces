@@ -27,6 +27,7 @@ use std::collections::BTreeSet;
 const MODULES: &str = "server/src/models/tool_modules.rs";
 const TOOLS: &str = "server/src/models/tools.rs";
 const RESOURCES: &str = "server/src/models/resources.rs";
+const VISITS: &str = "server/src/visits.rs";
 
 /// The contents of the last `up.sql`, in diesel's order, containing `needle`.
 ///
@@ -46,8 +47,8 @@ fn migration_defining(needle: &str) -> String {
     let mut found: Option<String> = None;
     for dir in dirs {
         if let Ok(sql) = std::fs::read_to_string(dir.join("up.sql")) {
-            if sql.contains(needle) {
-                found = Some(sql);
+            if let Some(from) = from_needle(&sql, needle) {
+                found = Some(from.to_string());
             }
         }
     }
@@ -58,6 +59,15 @@ fn migration_defining(needle: &str) -> String {
              case this needle needs updating -- or the definition is gone."
         )
     })
+}
+
+/// `sql` from the needle on, so the CHECK read is the one the needle's
+/// statement defines. Searching the whole file read the first `<col> IN (`
+/// in it, wherever it was: #256's kiosk migration widens `resources.kind`
+/// above the table whose `kind` was being looked for, and this check compared
+/// the media kinds with the resource kinds.
+fn from_needle<'a>(sql: &'a str, needle: &str) -> Option<&'a str> {
+    sql.find(needle).map(|at| &sql[at..])
 }
 
 /// The single-quoted values inside the first `<col> IN ( ... )` in `sql`.
@@ -115,7 +125,7 @@ fn quoted(s: &str, q: char) -> BTreeSet<String> {
 /// not all belong to one model: `usage_basis` is a property of a tool, not of a
 /// binding, and putting it in `tool_modules.rs` to satisfy this table would be
 /// the test deciding where production code lives.
-const VOCABULARIES: [(&str, &str, &str, &str); 9] = [
+const VOCABULARIES: [(&str, &str, &str, &str); 11] = [
     // Widened with `edge` by the door-coordinator fold, via a named constraint.
     (
         MODULES,
@@ -178,6 +188,11 @@ const VOCABULARIES: [(&str, &str, &str, &str); 9] = [
         "closed_by",
         "resource_sessions_closed_by_check",
     ),
+    // #256: what a visitor answered a document -- agreed, yes or no, or that
+    // a notice was put in front of them.
+    (VISITS, "answer", "answer", "CREATE TABLE visit_agreements"),
+    // #256: what a sealed blob of a visit is.
+    (VISITS, "media_kind", "kind", "CREATE TABLE visit_media"),
 ];
 
 #[test]
@@ -258,4 +273,16 @@ fn the_role_locator_finds_the_widened_definition_not_the_original() {
          definition from the migration that created the column rather than the \
          one that widened it: {roles:?}"
     );
+}
+
+// The check, fed a migration with two CHECKs on columns of the same name: it
+// must read the one in the statement its needle names, not the first.
+#[test]
+fn the_check_reads_the_statement_its_needle_names() {
+    let sql = "ALTER TABLE a ADD CONSTRAINT a_kind_check CHECK (kind IN ('door', 'tool'));\n\
+               CREATE TABLE b (kind TEXT CHECK (kind IN ('signature', 'photo')));\n";
+    let from = from_needle(sql, "CREATE TABLE b").expect("the needle is in the text");
+    let got: Vec<String> = sql_check_values(from, "kind").into_iter().collect();
+    assert_eq!(got, vec!["photo".to_string(), "signature".to_string()]);
+    assert!(from_needle(sql, "CREATE TABLE c").is_none());
 }

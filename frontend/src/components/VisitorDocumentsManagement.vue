@@ -167,12 +167,15 @@
         </div>
       </div>
     </div>
+
+    <VisitorKiosksManagement />
   </div>
 </template>
 
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
 import { visitorDocumentsApi } from '@/utils/api'
+import VisitorKiosksManagement from '@/components/VisitorKiosksManagement.vue'
 import type { VisitorDocument, VisitorDocumentKind, VisitorDocumentVersion } from '@/types'
 
 const KINDS: { kind: VisitorDocumentKind; label: string }[] = [

@@ -20,7 +20,11 @@ vi.mock('@/utils/api', () => ({ visitorDocumentsApi: api }))
 
 import VisitorDocumentsManagement from '@/components/VisitorDocumentsManagement.vue'
 
-const stubs = { 'router-link': { props: ['to'], template: '<a :href="to"><slot /></a>' } }
+const stubs = {
+  'router-link': { props: ['to'], template: '<a :href="to"><slot /></a>' },
+  // Its own spec: VisitorKiosksManagement.spec.ts.
+  VisitorKiosksManagement: true,
+}
 const version = (over: Record<string, unknown> = {}) => ({
   id: 'v1',
   version: 1,

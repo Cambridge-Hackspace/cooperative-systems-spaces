@@ -16,13 +16,15 @@ use crate::schema::resources;
 // common columns (name/description/location) are lifted here in slice 1b.
 // ---------------------------------------------------------------------------
 
-/// The two subtypes a resource can be. Stored as `resources.kind` text, matching
-/// the SQL `CHECK (kind IN ('door','tool'))`.
+/// The subtypes a resource can be. Stored as `resources.kind` text, matching
+/// the SQL `resources_kind_check`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourceKind {
     Door,
     Tool,
+    /// #256: a visitor kiosk. Its display is bound to it in the `kiosk` role.
+    Kiosk,
 }
 
 impl ResourceKind {
@@ -30,6 +32,7 @@ impl ResourceKind {
         match self {
             ResourceKind::Door => "door",
             ResourceKind::Tool => "tool",
+            ResourceKind::Kiosk => "kiosk",
         }
     }
 
@@ -42,6 +45,8 @@ impl ResourceKind {
         match self {
             ResourceKind::Door => session_profile::MOMENTARY,
             ResourceKind::Tool => session_profile::UNTIL_STOPPED,
+            // Nothing is opened at a kiosk; a tap only says who is there.
+            ResourceKind::Kiosk => session_profile::MOMENTARY,
         }
     }
 }

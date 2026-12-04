@@ -1,0 +1,337 @@
+// Tier 2: the visitor kiosk's own screen (#256, part 2).
+//
+// What a reader could get wrong by assuming:
+// - that the kiosk signs in as a member (it pairs as a device, and sends only
+//   its own device token);
+// - that a visitor can agree without reading (each document must be scrolled
+//   to its end first);
+// - that a visit records answers loosely (each names the exact version and
+//   digest it was shown);
+// - that the last visitor's details linger (the screen resets after a visit,
+//   and when left alone).
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import VisitorKioskView from '@/views/VisitorKioskView.vue'
+
+type Reply = { status: number; body: unknown }
+let replies: Record<string, Reply[]>
+let sent: { method: string; url: string; headers: Record<string, string>; body: unknown }[]
+
+function reply(key: string, status: number, body: unknown) {
+  ;(replies[key] ??= []).push({ status, body })
+}
+
+const docs = [
+  {
+    slug: 'rules',
+    version_id: 'v-rules',
+    title: 'Guest expectations',
+    kind: 'required',
+    html: '<p>Be kind.</p>',
+    sha256: 'a'.repeat(64),
+  },
+  {
+    slug: 'photos',
+    version_id: 'v-photos',
+    title: 'Image consent',
+    kind: 'choice',
+    html: '<p>Photos?</p>',
+    sha256: 'b'.repeat(64),
+  },
+  {
+    slug: 'camera',
+    version_id: 'v-camera',
+    title: 'Security camera',
+    kind: 'notice',
+    html: '<p>Recorded.</p>',
+    sha256: 'c'.repeat(64),
+  },
+]
+const view = (over: Record<string, unknown> = {}) => ({
+  kiosk: { id: 'k1', name: 'Front door' },
+  documents: docs,
+  ask_email: 'optional',
+  ask_phone: 'off',
+  minors: 'guardian',
+  minor_question: 'Are you under 18?',
+  minor_refusal: 'Come with a member.',
+  ...over,
+})
+
+beforeEach(() => {
+  localStorage.clear()
+  replies = {}
+  sent = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn((url: string, init: RequestInit) => {
+      const method = init.method ?? 'GET'
+      sent.push({
+        method,
+        url,
+        headers: (init.headers ?? {}) as Record<string, string>,
+        body: init.body ? JSON.parse(init.body as string) : undefined,
+      })
+      const r = replies[`${method} ${url}`]?.shift() ?? {
+        status: 500,
+        body: { error: 'unexpected' },
+      }
+      return Promise.resolve({ status: r.status, json: () => Promise.resolve(r.body) } as Response)
+    })
+  )
+  // jsdom has no canvas: a pen that draws nothing, and a PNG of four bytes.
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    beginPath() {},
+    moveTo() {},
+    lineTo() {},
+    stroke() {},
+    clearRect() {},
+  } as unknown as CanvasRenderingContext2D)
+  vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(
+    'data:image/png;base64,iVBORw0K'
+  )
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+const mountIt = async () => {
+  const w = mount(VisitorKioskView, { attachTo: document.body })
+  await flushPromises()
+  return w
+}
+
+async function signIn(w: Awaited<ReturnType<typeof mountIt>>, name = 'Ada Lovelace') {
+  await w.get('[data-test="start"]').trigger('click')
+  await w.get('#visitor-name').setValue(name)
+}
+
+async function readAll(w: Awaited<ReturnType<typeof mountIt>>) {
+  await w.get('[data-test="details"]').trigger('submit')
+  await flushPromises()
+  await w.get('[data-test="agree"]').trigger('click')
+  await flushPromises()
+  await w.get('[data-test="yes"]').trigger('click')
+  await flushPromises()
+  await w.get('[data-test="continue"]').trigger('click')
+  await flushPromises()
+}
+
+async function draw(w: Awaited<ReturnType<typeof mountIt>>) {
+  const pad = w.get('[data-test="pad"]')
+  await pad.trigger('pointerdown')
+  await pad.trigger('pointermove')
+  await pad.trigger('pointerup')
+}
+
+describe('VisitorKioskView: pairing', () => {
+  it('pairs as a kiosk device with a made-up address, and keeps only its token', async () => {
+    reply('POST /api/devices/register', 201, { data: { device_id: 'd1', auth_token: 'TOKEN' } })
+    reply('GET /api/visitors/kiosk', 200, { data: view() })
+    const w = await mountIt()
+    expect(w.find('[data-test="pair"]').exists()).toBe(true)
+    expect(sent).toHaveLength(0)
+    await w.get('#pair-code').setValue(' CODE123 ')
+    await w.get('#pair-name').setValue('Front tablet')
+    await w.get('[data-test="pair"]').trigger('submit')
+    await flushPromises()
+    const reg = sent[0]
+    expect(reg.url).toBe('/api/devices/register')
+    expect(reg.body).toMatchObject({
+      device_code: 'CODE123',
+      name: 'Front tablet',
+      capabilities: { roles: ['kiosk'] },
+      platform: 'other',
+    })
+    const mac = (reg.body as { mac_address: string }).mac_address
+    expect(mac).toMatch(/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/)
+    expect(parseInt(mac.slice(0, 2), 16) & 0b11).toBe(0b10)
+    expect(localStorage.getItem('css-visitor-kiosk-token')).toBe('TOKEN')
+    expect(sent[1].headers.Authorization).toBe('Bearer TOKEN')
+    expect(w.find('[data-test="welcome"]').text()).toContain('Front door')
+  })
+
+  it('waits to be chosen as a display', async () => {
+    localStorage.setItem('css-visitor-kiosk-token', 'TOKEN')
+    reply('GET /api/visitors/kiosk', 403, { error: 'not a display' })
+    const w = await mountIt()
+    expect(w.find('[data-test="unbound"]').exists()).toBe(true)
+  })
+
+  it('pairs again when its token stops working', async () => {
+    localStorage.setItem('css-visitor-kiosk-token', 'OLD')
+    reply('GET /api/visitors/kiosk', 401, { error: 'no' })
+    const w = await mountIt()
+    expect(w.find('[data-test="pair"]').exists()).toBe(true)
+    expect(localStorage.getItem('css-visitor-kiosk-token')).toBeNull()
+    expect(w.get('[data-test="error"]').text()).toContain('no longer paired')
+  })
+})
+
+describe('VisitorKioskView: a visit', () => {
+  beforeEach(() => localStorage.setItem('css-visitor-kiosk-token', 'TOKEN'))
+
+  it('records each answer with the version and digest it was shown, and the signature', async () => {
+    reply('GET /api/visitors/kiosk', 200, { data: view() })
+    reply('POST /api/visitors/kiosk/visits', 201, { data: { visit_id: 'v1' } })
+    const w = await mountIt()
+    await signIn(w)
+    expect(w.find('#visitor-phone').exists()).toBe(false)
+    await w.get('#visitor-email').setValue('ada@example.org')
+    await readAll(w)
+    expect(w.get('[data-test="submit"]').attributes('disabled')).toBeDefined()
+    await draw(w)
+    await w.get('[data-test="submit"]').trigger('click')
+    await flushPromises()
+    const visit = sent.find((s) => s.url === '/api/visitors/kiosk/visits')
+    expect(visit.headers.Authorization).toBe('Bearer TOKEN')
+    expect(visit.body).toMatchObject({
+      name: 'Ada Lovelace',
+      email: 'ada@example.org',
+      phone: null,
+      minor: false,
+      guardian_name: null,
+      signature: 'iVBORw0K',
+      answers: [
+        { version_id: 'v-rules', sha256: 'a'.repeat(64), answer: 'agreed' },
+        { version_id: 'v-photos', sha256: 'b'.repeat(64), answer: 'yes' },
+        { version_id: 'v-camera', sha256: 'c'.repeat(64), answer: 'shown' },
+      ],
+    })
+    expect(w.get('[data-test="done"]').text()).toContain('Thanks, Ada.')
+  })
+
+  it('clears itself for the next visitor after a visit', async () => {
+    reply('GET /api/visitors/kiosk', 200, { data: view() })
+    reply('POST /api/visitors/kiosk/visits', 201, { data: { visit_id: 'v1' } })
+    const w = await mountIt()
+    vi.useFakeTimers()
+    await signIn(w)
+    await readAll(w)
+    await draw(w)
+    await w.get('[data-test="submit"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-test="done"]').exists()).toBe(true)
+    vi.advanceTimersByTime(8000)
+    await flushPromises()
+    expect(w.find('[data-test="welcome"]').exists()).toBe(true)
+    await w.get('[data-test="start"]').trigger('click')
+    expect((w.get('#visitor-name').element as HTMLInputElement).value).toBe('')
+  })
+
+  it('wipes an unfinished sign-in left alone', async () => {
+    reply('GET /api/visitors/kiosk', 200, { data: view() })
+    const w = await mountIt()
+    vi.useFakeTimers()
+    await signIn(w, 'Someone')
+    window.dispatchEvent(new Event('keydown'))
+    vi.advanceTimersByTime(2 * 60 * 1000)
+    await flushPromises()
+    expect(w.find('[data-test="welcome"]').exists()).toBe(true)
+    await w.get('[data-test="start"]').trigger('click')
+    expect((w.get('#visitor-name').element as HTMLInputElement).value).toBe('')
+  })
+
+  it('has a guardian sign for a minor', async () => {
+    reply('GET /api/visitors/kiosk', 200, { data: view() })
+    reply('POST /api/visitors/kiosk/visits', 201, { data: { visit_id: 'v1' } })
+    const w = await mountIt()
+    await signIn(w, 'Ada')
+    await w.get('[data-test="minor-yes"]').setValue(true)
+    await w.get('#guardian-name').setValue('Grace')
+    await readAll(w)
+    expect(w.get('[data-test="sign"] h2').text()).toBe('Grace, please sign for Ada')
+    await draw(w)
+    await w.get('[data-test="submit"]').trigger('click')
+    await flushPromises()
+    expect(sent.at(-1).body).toMatchObject({ minor: true, guardian_name: 'Grace' })
+  })
+
+  it('turns a minor away where the space does', async () => {
+    reply('GET /api/visitors/kiosk', 200, { data: view({ minors: 'refuse' }) })
+    const w = await mountIt()
+    await signIn(w, 'Ada')
+    await w.get('[data-test="minor-yes"]').setValue(true)
+    expect(w.get('[data-test="refused"]').text()).toBe('Come with a member.')
+    expect(w.find('#guardian-name').exists()).toBe(false)
+    await w.get('[data-test="details"]').trigger('submit')
+    await flushPromises()
+    expect(w.find('[data-test="document"]').exists()).toBe(false)
+  })
+
+  it('shows the new documents when they changed during the visit', async () => {
+    const changed = [{ ...docs[0], version_id: 'v-rules-2', sha256: 'd'.repeat(64) }]
+    reply('GET /api/visitors/kiosk', 200, { data: view() })
+    reply('POST /api/visitors/kiosk/visits', 409, { error: 'changed' })
+    reply('GET /api/visitors/kiosk', 200, { data: view({ documents: changed }) })
+    const w = await mountIt()
+    await signIn(w)
+    await readAll(w)
+    await draw(w)
+    await w.get('[data-test="submit"]').trigger('click')
+    await flushPromises()
+    expect(w.get('[data-test="error"]').text()).toContain('documents changed')
+    expect(w.get('[data-test="document"] h2').text()).toBe('Guest expectations')
+    await w.get('[data-test="agree"]').trigger('click')
+    await flushPromises()
+    expect(w.find('[data-test="sign"]').exists()).toBe(true)
+    // What they typed carried through: the second try is still theirs.
+    reply('POST /api/visitors/kiosk/visits', 201, { data: { visit_id: 'v1' } })
+    await draw(w)
+    await w.get('[data-test="submit"]').trigger('click')
+    await flushPromises()
+    expect(sent.at(-1)?.body).toMatchObject({
+      name: 'Ada Lovelace',
+      answers: [{ version_id: 'v-rules-2', sha256: 'd'.repeat(64), answer: 'agreed' }],
+    })
+  })
+
+  it('sends no guardian for a visitor who changed their answer to not a minor', async () => {
+    reply('GET /api/visitors/kiosk', 200, { data: view() })
+    reply('POST /api/visitors/kiosk/visits', 201, { data: { visit_id: 'v1' } })
+    const w = await mountIt()
+    await signIn(w, 'Ada')
+    await w.get('[data-test="minor-yes"]').setValue(true)
+    await w.get('#guardian-name').setValue('Grace')
+    await w.findAll('input[type="radio"]')[0]?.setValue(true)
+    await readAll(w)
+    await draw(w)
+    await w.get('[data-test="submit"]').trigger('click')
+    await flushPromises()
+    expect(sent.at(-1)?.body).toMatchObject({ minor: false, guardian_name: null })
+  })
+
+  it('will not take an agreement before the document is read to its end', async () => {
+    reply('GET /api/visitors/kiosk', 200, { data: view() })
+    const tall = { scrollHeight: 1000, clientHeight: 100 }
+    const realH = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+    const realC = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+      configurable: true,
+      get: () => tall.scrollHeight,
+    })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+      configurable: true,
+      get: () => tall.clientHeight,
+    })
+    try {
+      const w = await mountIt()
+      await signIn(w)
+      await w.get('[data-test="details"]').trigger('submit')
+      await flushPromises()
+      const agree = w.get('[data-test="agree"]')
+      expect(agree.attributes('disabled')).toBeDefined()
+      const body = w.get('[data-test="document-body"]')
+      ;(body.element as HTMLElement).scrollTop = 900
+      await body.trigger('scroll')
+      expect(agree.attributes('disabled')).toBeUndefined()
+    } finally {
+      if (realH) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', realH)
+      if (realC) Object.defineProperty(HTMLElement.prototype, 'clientHeight', realC)
+    }
+  })
+})

@@ -363,7 +363,9 @@ async fn the_offline_device_surface_is_exactly_this_narrow() {
     // carrying training:members.
     // 20 with #249's module-keys poll: an edge's device token, like
     // module-state beside it.
-    assert_eq!(device_routes, 20, "device-authenticated routes");
+    // 22 with #256's visitor kiosk display: the kiosk it shows and the visit
+    // it records, on the display's own device token (DeviceAuth).
+    assert_eq!(device_routes, 22, "device-authenticated routes");
     // The six cmi5 LRS routes: statements (PUT/POST/GET) and the State API
     // (GET/PUT/DELETE), all authenticated by the session credential. Like the
     // device surface, only their shape checks are reachable offline; their
@@ -417,9 +419,11 @@ async fn the_offline_device_surface_is_exactly_this_narrow() {
     // visitor_documents.manage checked in the handler): list, create, preview,
     // change, and a document's versions read and published. The public read of
     // the current versions is Public, and not counted here.
-    assert_eq!(jwt_routes, 240, "JWT-authenticated routes");
+    // 243 = 240 + #256 part 2's three kiosk routes (Auth, with
+    // visitor_kiosks.manage checked in the handler): list, create, change.
+    assert_eq!(jwt_routes, 243, "JWT-authenticated routes");
     assert_eq!(CREDS.iter().filter(|c| c.shape_only).count(), 3);
-    assert_eq!(asserted_pairs(), 240 * 7 + (20 + 6) * 3);
+    assert_eq!(asserted_pairs(), 243 * 7 + (22 + 6) * 3);
 
     // And the rows that are *not* asserted here have somewhere to be. They are
     // the live-database tier's: a device or session token can only be rejected
@@ -429,9 +433,10 @@ async fn the_offline_device_surface_is_exactly_this_narrow() {
     // moved this from 68 with the three resource routes, #191 to 84 with the
     // policy poll, #192 to 72 with the three aliases gone, #225 to 84 with its
     // three OAuth bearer routes, #226 to 96 with its three relay routes, and
-    // members/{sub}/tools to 100, #249's module-keys to 104).
+    // members/{sub}/tools to 100, #249's module-keys to 104, #256's kiosk
+    // display -- its view and its visits -- to 112).
     assert_eq!(
-        deferred, 104,
+        deferred, 112,
         "{deferred} route/credential pairs are deferred to the live-database \
          tier and are not covered by any assertion in this file"
     );

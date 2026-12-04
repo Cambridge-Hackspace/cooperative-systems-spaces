@@ -21,6 +21,7 @@ mod user_emails;
 mod user_merges;
 mod user_stripe_customers;
 mod visitor_documents;
+mod visits;
 // `pub`, not `pub(crate)`: these types appear in the public signatures of
 // handlers and models reachable through AppState, and a public item exposing a
 // crate-private type trips `private_interfaces`, which is a hard error under
@@ -53,6 +54,7 @@ pub use user_emails::*;
 pub use user_merges::*;
 pub use user_stripe_customers::*;
 pub use visitor_documents::*;
+pub use visits::*;
 pub use waivers::*;
 pub use webhooks::*;
 
@@ -382,6 +384,10 @@ pub enum AuditEventType {
     VisitorDocumentCreated,
     VisitorDocumentUpdated,
     VisitorDocumentPublished,
+    // #256 part 2: the kiosks, and a visit made at one.
+    VisitorKioskCreated,
+    VisitorKioskUpdated,
+    VisitRecorded,
     ToolInterlockCreated,
     ToolInterlockDeleted,
     // Bypass detection (#84). Transition events, not level events: a module
@@ -643,6 +649,9 @@ impl AuditEventType {
             Self::VisitorDocumentCreated => "visitor_document_created",
             Self::VisitorDocumentUpdated => "visitor_document_updated",
             Self::VisitorDocumentPublished => "visitor_document_published",
+            Self::VisitorKioskCreated => "visitor_kiosk_created",
+            Self::VisitorKioskUpdated => "visitor_kiosk_updated",
+            Self::VisitRecorded => "visit_recorded",
             Self::ToolInterlockCreated => "tool_interlock_created",
             Self::ToolInterlockDeleted => "tool_interlock_deleted",
             Self::ToolModuleSilent => "tool_module_silent",
@@ -810,6 +819,9 @@ impl AuditEventType {
             VisitorDocumentCreated,
             VisitorDocumentUpdated,
             VisitorDocumentPublished,
+            VisitorKioskCreated,
+            VisitorKioskUpdated,
+            VisitRecorded,
             ToolInterlockCreated,
             ToolInterlockDeleted,
             ToolModuleSilent,
@@ -1015,9 +1027,12 @@ impl AuditEventType {
             | OauthClientDeleted
             | OauthSigningKeyRotated => Category::Rbac,
             AlertAcknowledged | AlertHeartbeat => Category::Alerts,
-            VisitorDocumentCreated | VisitorDocumentUpdated | VisitorDocumentPublished => {
-                Category::Visitors
-            }
+            VisitorDocumentCreated
+            | VisitorDocumentUpdated
+            | VisitorDocumentPublished
+            | VisitorKioskCreated
+            | VisitorKioskUpdated
+            | VisitRecorded => Category::Visitors,
         }
     }
 
@@ -1190,7 +1205,12 @@ impl AuditEventType {
             | MemberNotified
             | NotificationKindsDeclared
             | VisitorDocumentCreated
-            | VisitorDocumentUpdated => Severity::Info,
+            | VisitorDocumentUpdated
+            | VisitorKioskCreated
+            | VisitorKioskUpdated
+            // A visitor signing in is the ordinary record; a class webhook at
+            // `info` in `visitors` announces each one.
+            | VisitRecorded => Severity::Info,
             // New wording of what visitors agree to: worth an admin seeing.
             VisitorDocumentPublished => Severity::Notice,
         }
