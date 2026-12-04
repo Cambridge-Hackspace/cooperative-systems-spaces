@@ -32,6 +32,9 @@
           <option value="visitor_document_published">Visitor Document: New Wording</option>
           <option value="visit_recorded">Visitor Signed In</option>
           <option value="visit_media_viewed">Visitor Signature or Photo Viewed</option>
+          <option value="visit_held">Visit Held</option>
+          <option value="visit_released">Visit Released</option>
+          <option value="visits_swept">Visits Removed by Retention</option>
           <option value="visitor_kiosk_created">Visitor Kiosk Added</option>
           <option value="visitor_kiosk_updated">Visitor Kiosk Changed</option>
           <option value="failed_login_attempt">Failed Login</option>

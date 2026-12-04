@@ -1655,6 +1655,12 @@ pub struct VisitorsConfig {
     /// The visitor document (by its name) that tells visitors a security
     /// photo is taken. A kiosk takes photos only while it is current.
     pub photo_notice: String,
+    /// How long visits, their signatures and their photos are kept (part 5):
+    /// `365d`, `12h`, `30m` or `45s`; empty keeps them forever. A daily sweep
+    /// removes what is older, except visits an admin has held.
+    pub keep_visits: String,
+    pub keep_signatures: String,
+    pub keep_photos: String,
 }
 
 impl Default for VisitorsConfig {
@@ -1669,6 +1675,9 @@ impl Default for VisitorsConfig {
             minor_refusal: "Visitors under 18 need to come with a member. Please ask one."
                 .to_string(),
             photo_notice: "photo-notice".to_string(),
+            keep_visits: String::new(),
+            keep_signatures: String::new(),
+            keep_photos: String::new(),
         }
     }
 }
@@ -1699,6 +1708,13 @@ impl VisitorsConfig {
                     "visitors.{name} must be \"off\", \"optional\" or \"required\", not {value:?}"
                 ));
             }
+        }
+        for (name, value) in [
+            ("keep_visits", &self.keep_visits),
+            ("keep_signatures", &self.keep_signatures),
+            ("keep_photos", &self.keep_photos),
+        ] {
+            crate::visits::parse_retention(value).map_err(|e| format!("visitors.{name}: {e}"))?;
         }
         if crate::visits::Minors::parse(&self.minors).is_none() {
             return Err(format!(
@@ -2472,6 +2488,14 @@ mod tests {
         v.minors = "refuse".to_string();
         v.ask_phone = "please".to_string();
         assert!(v.require_key().unwrap_err().contains("visitors.ask_phone"));
+        v.ask_phone = "off".to_string();
+        v.keep_photos = "a year".to_string();
+        assert!(v
+            .require_key()
+            .unwrap_err()
+            .contains("visitors.keep_photos"));
+        v.keep_photos = "30d".to_string();
+        assert!(v.require_key().is_ok());
     }
 
     #[test]

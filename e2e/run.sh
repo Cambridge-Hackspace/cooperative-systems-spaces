@@ -1722,8 +1722,16 @@ stage_visitors() {
     "$(sql_ro "SELECT count(*) FROM visit_media WHERE position(convert_to('e2e-photo-marker-', 'UTF8') IN sealed) > 0" | tr -d ' ')"
   assert_eq "visitors/camera-refused-recorded-without-a-photo" "denied|0" \
     "$(sql_ro "SELECT v.photo_status || '|' || count(m.visit_id) FROM visits v LEFT JOIN visit_media m ON m.visit_id = v.id AND m.kind = 'photo' WHERE v.visitor_name LIKE 'E2E Camera Refused %' GROUP BY v.photo_status" | tr -d ' ')"
+
   assert_eq "visitors/minor-signed-for-by-a-guardian" "1" \
     "$(sql_ro "SELECT count(*) FROM visits WHERE minor AND guardian_name = 'E2E Guardian' AND visitor_name LIKE 'E2E Minor %'" | tr -d ' ')"
+
+  # Part 5: the retention sweep removes most of what the checks above read,
+  # so it runs after every one of them, last, as a second driver.
+  run_node visitors-sweep.mjs >"${OUT}/logs/visitors-sweep.log" 2>&1 || true
+  absorb_driver_cases || true
+  assert_eq "visitors/tombstones-carry-no-name" "visit_id,kiosk_id,visited_at,removed_at,reason" \
+    "$(sql_ro "SELECT string_agg(column_name, ',' ORDER BY ordinal_position) FROM information_schema.columns WHERE table_name = 'visit_tombstones'" | tr -d ' ')"
 
   collect_server_log
   emit_junit visitors "driver=visitors.mjs"

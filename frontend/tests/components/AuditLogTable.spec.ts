@@ -259,7 +259,7 @@ describe('the event-type filter', () => {
   // transactional-email options came with six, so the ratchet there still reads
   // 57. An option added without a server variant would be caught by the other
   // file's first test instead.
-  it('offers forty-three of the event types the server can write', async () => {
+  it('offers forty-six of the event types the server can write', async () => {
     const w = await table()
     const offered = w
       .findAll('select option')
@@ -304,8 +304,11 @@ describe('the event-type filter', () => {
         '"who signed in at the front door last Tuesday" is the question the kiosk ' +
         'exists to answer. ' +
         "To forty-three with visit_media_viewed (#256): a view of a visitor's " +
-        'signature or photo is recorded so that "who looked" can be asked.'
-    ).toHaveLength(43)
+        'signature or photo is recorded so that "who looked" can be asked. ' +
+        'To forty-six with visit_held, visit_released and visits_swept (#256): ' +
+        'what retention removed, and what was kept from it and why, is the ' +
+        'question a retention policy has to answer.'
+    ).toHaveLength(46)
   })
 
   it('titles every option it does offer', async () => {

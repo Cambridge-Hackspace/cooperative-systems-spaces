@@ -390,6 +390,10 @@ pub enum AuditEventType {
     VisitRecorded,
     // #256 part 6: somebody looked at a visit's signature or photo.
     VisitMediaViewed,
+    // #256 part 5: retention.
+    VisitHeld,
+    VisitReleased,
+    VisitsSwept,
     ToolInterlockCreated,
     ToolInterlockDeleted,
     // Bypass detection (#84). Transition events, not level events: a module
@@ -655,6 +659,9 @@ impl AuditEventType {
             Self::VisitorKioskUpdated => "visitor_kiosk_updated",
             Self::VisitRecorded => "visit_recorded",
             Self::VisitMediaViewed => "visit_media_viewed",
+            Self::VisitHeld => "visit_held",
+            Self::VisitReleased => "visit_released",
+            Self::VisitsSwept => "visits_swept",
             Self::ToolInterlockCreated => "tool_interlock_created",
             Self::ToolInterlockDeleted => "tool_interlock_deleted",
             Self::ToolModuleSilent => "tool_module_silent",
@@ -826,6 +833,9 @@ impl AuditEventType {
             VisitorKioskUpdated,
             VisitRecorded,
             VisitMediaViewed,
+            VisitHeld,
+            VisitReleased,
+            VisitsSwept,
             ToolInterlockCreated,
             ToolInterlockDeleted,
             ToolModuleSilent,
@@ -1037,7 +1047,10 @@ impl AuditEventType {
             | VisitorKioskCreated
             | VisitorKioskUpdated
             | VisitRecorded
-            | VisitMediaViewed => Category::Visitors,
+            | VisitMediaViewed
+            | VisitHeld
+            | VisitReleased
+            | VisitsSwept => Category::Visitors,
         }
     }
 
@@ -1219,6 +1232,8 @@ impl AuditEventType {
             // Someone looked at a visitor's signature or photo: an admin should
             // be able to see who, and how often.
             VisitMediaViewed => Severity::Notice,
+            // A hold changes what the sweep will keep; a sweep removes records.
+            VisitHeld | VisitReleased | VisitsSwept => Severity::Notice,
             // New wording of what visitors agree to: worth an admin seeing.
             VisitorDocumentPublished => Severity::Notice,
         }

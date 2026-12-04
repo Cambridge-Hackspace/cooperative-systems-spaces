@@ -262,6 +262,53 @@ pub fn check_signature(png: &[u8]) -> Result<(), VisitError> {
     Ok(())
 }
 
+/// Why a visit was removed. Held to the CHECK on `visit_tombstones.reason`
+/// by `checks/tests/text_check_vocabularies_match.rs`.
+pub mod tombstone_reason {
+    /// Kept for as long as `[visitors] keep_visits` says, and no longer.
+    pub const RETENTION: &str = "retention";
+    pub const ALL: [&str; 1] = [RETENTION];
+}
+
+/// How long something is kept (part 5): a whole number and a unit -- `365d`,
+/// `12h`, `30m`, `45s` -- or empty, for forever. Days are what a space will
+/// write; the smaller units are there so a test can watch the sweep work
+/// without waiting a day.
+pub fn parse_retention(s: &str) -> Result<Option<chrono::Duration>, String> {
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let bad = || {
+        format!("{s:?} is not a retention: write it as 365d, 12h, 30m or 45s, or leave it empty to keep forever")
+    };
+    let (number, unit) = s.split_at(s.len() - 1);
+    let n: i64 = number.parse().map_err(|_| bad())?;
+    if n < 0 || n > 36_500 * 86_400 {
+        return Err(bad());
+    }
+    let seconds = match unit {
+        "s" => n,
+        "m" => n * 60,
+        "h" => n * 3_600,
+        "d" => n * 86_400,
+        _ => return Err(bad()),
+    };
+    if seconds > 36_500 * 86_400 {
+        return Err(bad());
+    }
+    Ok(Some(chrono::Duration::seconds(seconds)))
+}
+
+/// What a sweep at `now` removes: anything made before the cutoff. `None`
+/// for something kept forever.
+pub fn cutoff(
+    now: chrono::DateTime<chrono::Utc>,
+    keep: Option<chrono::Duration>,
+) -> Option<chrono::DateTime<chrono::Utc>> {
+    keep.map(|k| now - k)
+}
+
 /// The sealing key: 32 bytes, as 64 hex digits.
 pub fn parse_key(hex_key: &str) -> Result<[u8; 32], String> {
     let bytes =
@@ -516,6 +563,34 @@ mod tests {
         assert!(check_photo(true, Some("taken"), Some(&big)).is_ok());
         big.push(0);
         assert!(check_photo(true, Some("taken"), Some(&big)).is_err());
+    }
+
+    #[test]
+    fn retention() {
+        use chrono::Duration as D;
+        assert_eq!(parse_retention(""), Ok(None));
+        assert_eq!(parse_retention("  "), Ok(None));
+        assert_eq!(parse_retention("365d"), Ok(Some(D::days(365))));
+        assert_eq!(parse_retention("12h"), Ok(Some(D::hours(12))));
+        assert_eq!(parse_retention("30m"), Ok(Some(D::minutes(30))));
+        assert_eq!(parse_retention(" 45s "), Ok(Some(D::seconds(45))));
+        assert_eq!(parse_retention("0s"), Ok(Some(D::zero())));
+        for bad in [
+            "365",
+            "d",
+            "-1d",
+            "1.5d",
+            "1y",
+            "1 d",
+            "36501d",
+            "99999999999999d",
+        ] {
+            assert!(parse_retention(bad).is_err(), "{bad:?} was taken");
+        }
+        assert!(parse_retention("36500d").is_ok());
+        let now = chrono::Utc::now();
+        assert_eq!(cutoff(now, None), None);
+        assert_eq!(cutoff(now, Some(D::days(1))), Some(now - D::days(1)));
     }
 
     #[test]

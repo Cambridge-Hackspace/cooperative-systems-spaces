@@ -56,6 +56,12 @@ pub struct Visit {
     pub created_at: DateTime<Utc>,
     /// How the security photo went; `None` at a kiosk that takes none.
     pub photo_status: Option<String>,
+    /// Held against retention (part 5): when, by whom, and why.
+    pub held_at: Option<DateTime<Utc>>,
+    pub held_by: Option<Uuid>,
+    pub hold_reason: Option<String>,
+    /// When the sweep last removed this visit's signature or photo.
+    pub media_removed_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Insertable)]

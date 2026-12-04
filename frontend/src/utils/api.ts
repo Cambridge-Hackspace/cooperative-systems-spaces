@@ -638,6 +638,23 @@ export const visitsApi = withErrorGuard({
   get(id: string) {
     return apiClient.get<import('@/types').VisitRecord>(`/admin/visitors/visits/${id}`)
   },
+  hold(id: string, reason: string) {
+    return apiClient.post<{ id: string; held_at: string; hold_reason: string }>(
+      `/admin/visitors/visits/${id}/hold`,
+      { reason }
+    )
+  },
+  release(id: string) {
+    return apiClient.delete<{ id: string; held_at: null }>(`/admin/visitors/visits/${id}/hold`)
+  },
+  removed() {
+    return apiClient.get<import('@/types').VisitTombstone[]>('/admin/visitors/removed')
+  },
+  sweep() {
+    return apiClient.post<{ visits: number; signatures: number; photos: number }>(
+      '/admin/visitors/sweep'
+    )
+  },
 })
 
 /** #256 part 2: the visitor kiosks, and pairing their displays. */

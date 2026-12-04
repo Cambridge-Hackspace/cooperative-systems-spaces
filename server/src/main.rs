@@ -559,6 +559,36 @@ async fn main() -> Result<(), anyhow::Error> {
         });
     }
 
+    // The visitor kiosk's retention sweep (#256 part 5): once a day, removing
+    // what [visitors] keep_* says is kept no longer. The first tick is
+    // skipped, as below, so a restart does not sweep before anything else.
+    {
+        let sweep = css_server::visit_sweep::VisitSweep::new(
+            app_state.db.clone(),
+            app_state.config_manager.clone(),
+        );
+        let daemon_shutdown = shutdown.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(std::time::Duration::from_secs(24 * 60 * 60));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            ticker.tick().await;
+            loop {
+                tokio::select! {
+                    _ = daemon_shutdown.cancelled() => break,
+                    _ = ticker.tick() => {}
+                }
+                match sweep.sweep_once(None) {
+                    Ok(c) if c.visits + c.signatures + c.photos > 0 => info!(
+                        "Visitor retention removed {} visit(s), {} signature(s), {} photo(s)",
+                        c.visits, c.signatures, c.photos
+                    ),
+                    Ok(_) => {}
+                    Err(e) => warn!("Visitor retention sweep failed: {e}"),
+                }
+            }
+        });
+    }
+
     // The session sweep (#173): returns a tool nobody released to `idle` once
     // its session has run past its own cap plus a grace, settling any open
     // billing session on the way (#171). Not gated on billing -- the default
