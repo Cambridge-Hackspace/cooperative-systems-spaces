@@ -37,6 +37,10 @@
           <option value="visits_swept">Visits Removed by Retention</option>
           <option value="visit_label_failed">Visitor Label Did Not Print</option>
           <option value="visitor_kiosk_tap">Card Tapped at a Visitor Kiosk</option>
+          <option value="visit_claimed">Visit Claimed by a New Account</option>
+          <option value="pass_issued">Visitor Pass Made</option>
+          <option value="pass_revoked">Visitor Pass Stopped</option>
+          <option value="visitor_card_registered">Card Registered at a Visitor Kiosk</option>
           <option value="visitor_kiosk_created">Visitor Kiosk Added</option>
           <option value="visitor_kiosk_updated">Visitor Kiosk Changed</option>
           <option value="failed_login_attempt">Failed Login</option>

@@ -398,6 +398,11 @@ pub enum AuditEventType {
     VisitLabelFailed,
     // #256 part 4a: a card tapped at a visitor kiosk's reader.
     VisitorKioskTap,
+    // #256 part 4b: signing up from a visit, passes, a card registered at a kiosk.
+    VisitClaimed,
+    PassIssued,
+    PassRevoked,
+    VisitorCardRegistered,
     ToolInterlockCreated,
     ToolInterlockDeleted,
     // Bypass detection (#84). Transition events, not level events: a module
@@ -668,6 +673,10 @@ impl AuditEventType {
             Self::VisitsSwept => "visits_swept",
             Self::VisitLabelFailed => "visit_label_failed",
             Self::VisitorKioskTap => "visitor_kiosk_tap",
+            Self::VisitClaimed => "visit_claimed",
+            Self::PassIssued => "pass_issued",
+            Self::PassRevoked => "pass_revoked",
+            Self::VisitorCardRegistered => "visitor_card_registered",
             Self::ToolInterlockCreated => "tool_interlock_created",
             Self::ToolInterlockDeleted => "tool_interlock_deleted",
             Self::ToolModuleSilent => "tool_module_silent",
@@ -844,6 +853,10 @@ impl AuditEventType {
             VisitsSwept,
             VisitLabelFailed,
             VisitorKioskTap,
+            VisitClaimed,
+            PassIssued,
+            PassRevoked,
+            VisitorCardRegistered,
             ToolInterlockCreated,
             ToolInterlockDeleted,
             ToolModuleSilent,
@@ -1060,7 +1073,11 @@ impl AuditEventType {
             | VisitReleased
             | VisitsSwept
             | VisitLabelFailed
-            | VisitorKioskTap => Category::Visitors,
+            | VisitorKioskTap
+            | VisitClaimed
+            | PassIssued
+            | PassRevoked
+            | VisitorCardRegistered => Category::Visitors,
         }
     }
 
@@ -1247,7 +1264,10 @@ impl AuditEventType {
             // Wrong until someone looks at the printer.
             VisitLabelFailed => Severity::Warning,
             // A card used, as at a door: the ordinary record.
-            VisitorKioskTap => Severity::Info,
+            VisitorKioskTap | VisitClaimed => Severity::Info,
+            // A credential made or withdrawn: who may now be recognized, as a
+            // card issued at the desk is.
+            PassIssued | PassRevoked | VisitorCardRegistered => Severity::Notice,
             // New wording of what visitors agree to: worth an admin seeing.
             VisitorDocumentPublished => Severity::Notice,
         }

@@ -56,6 +56,16 @@
 //     records what is carried with the visit it came from;
 //   * a kiosk that requires it records the member visited, from their tap.
 //
+// And for part 4b, signing up, passes and cards:
+//
+//   * an anonymous visit offers a sign-up link carrying a single-use claim:
+//     it pre-fills the sign-up and makes the visit the new account's, once;
+//   * a pass is made only for an account whose email is verified, works at
+//     the kiosk's camera as a card does at its reader, and stops working when
+//     replaced -- printed at the kiosk -- or revoked;
+//   * a verified member recognized at the kiosk registers a card by tapping
+//     it; a card already held is refused without saying whose.
+//
 // And for part 7, the name label: a visit prints one through BAM!'s
 // print-from-values API -- here a fake BAM! this driver runs, which records
 // what it was sent -- with the template, token and values configured; and a
@@ -73,8 +83,44 @@
 // checks/tests/visitor_document_versions_are_immutable.rs.
 
 import { createHash } from 'node:crypto'
+import { readdirSync, readFileSync } from 'node:fs'
 import http from 'node:http'
-import { main, ok, assertEq, GET, POST, PATCH, PUT, DELETE, BASE, account, adminAccount, boundDevice, RUN_TAG } from './lib.mjs'
+import { join } from 'node:path'
+import { main, ok, assertEq, GET, POST, PATCH, PUT, DELETE, BASE, PASSWORD, account, adminAccount, boundDevice, login, tokenOf, RUN_TAG } from './lib.mjs'
+
+// The mail sink, as emails.mjs reads it (a copy, kept to what this needs).
+const MAILDIR = join(process.env.CSS_STACK_DIR ?? '/stack', 'mail')
+function messages() {
+  try {
+    return readdirSync(MAILDIR)
+      .filter((n) => n.endsWith('.eml'))
+      .sort()
+      .map((n) => ({ name: n, text: readFileSync(join(MAILDIR, n), 'utf8') }))
+  } catch {
+    return []
+  }
+}
+// Only mail that arrived after `before` (each file's text as it was then): the
+// maildir outlives the database across runs on one stack, the sink numbers its
+// files from 1 each run (so a name is reused, rewritten), and the run tag is a
+// pid -- an older run's message to the same address, its token long spent, can
+// sit under the very name this run's message is about to take.
+async function verificationTokenFor(addr, before, timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const m = messages()
+      .filter((x) => before.get(x.name) !== x.text)
+      .map((x) => x.text)
+      .filter((t) => t.includes(`X-Sink-Rcpt-To: <${addr}>`) && t.includes('Subject: Confirm your email address'))
+      .pop()
+    if (m) {
+      const text = m.replace(/=\r?\n/g, '').replace(/=([0-9A-Fa-f]{2})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+      return text.match(/[?&]token=([0-9a-f]+)/)?.[1] ?? null
+    }
+    if (Date.now() > deadline) return null
+    await new Promise((r) => setTimeout(r, 100))
+  }
+}
 
 const tag = String(RUN_TAG).toLowerCase().replace(/[^a-z0-9]/g, '')
 const WAIVER = `waiver-${tag}`
@@ -498,6 +544,102 @@ async function visitorsDriver(bam) {
   await PATCH(`/api/admin/visitors/kiosks/${kioskId}`, { ...as(admin), body: { host_tap: 'off' } })
   const tapAudit = await GET('/api/admin/audit-logs?event_type=visitor_kiosk_tap&per_page=50', as(admin))
   ok('visitors/taps-audited', (tapAudit.json?.data ?? []).filter((r) => r.event_data?.kiosk_id === kioskId).length >= 4, JSON.stringify(tapAudit.json?.data?.length))
+
+  // --- part 4b: signing up, passes and cards ----------------------------------
+  const signUp = recorded.json?.data?.sign_up_url ?? ''
+  ok('visitors/an-anonymous-visit-offers-sign-up', /\/register\?claim=[A-Za-z0-9_-]{43}$/.test(signUp), signUp)
+  assertEq('visitors/a-recognized-visit-offers-none', null, firstVisit.json?.data?.sign_up_url)
+  const claim = signUp.split('claim=')[1]
+  const prefill = await GET(`/api/public/visitor-claims/${claim}`)
+  assertEq('visitors/a-claim-prefills-the-name', visitor, prefill.json?.data?.name)
+  assertEq('visitors/a-claim-prefills-the-email', 'visitor@e2e.invalid', prefill.json?.data?.email)
+  const guestName = `e2e_guest_${RUN_TAG}`
+  const guestEmail = `${guestName}@e2e.invalid`
+  const mailBefore = new Map(messages().map((m) => [m.name, m.text]))
+  const signed = await POST('/api/auth/register', {
+    body: { username: guestName, email: guestEmail, password: PASSWORD, full_name: 'E2E Guest Person', visit_claim: claim },
+  })
+  ok('visitors/signed-up-with-the-claim', signed.status < 300, `${signed.status}: ${signed.text.slice(0, 200)}`)
+  const guestLogin = await login(guestName)
+  const guest = { token: tokenOf(guestLogin), user: guestLogin.json?.data?.user }
+  const claimedRec = (await GET(`/api/admin/visitors/visits/${recorded.json?.data?.visit_id}`, as(admin))).json?.data
+  assertEq('visitors/the-claimed-visit-is-the-new-accounts', guest.user?.id, claimedRec?.user_id)
+  assertEq('visitors/a-claim-works-once', 404, (await GET(`/api/public/visitor-claims/${claim}`)).status)
+  const second = await POST('/api/auth/register', {
+    body: { username: `${guestName}_2`, email: `${guestName}_2@e2e.invalid`, password: PASSWORD, full_name: 'E2E Second', visit_claim: claim },
+  })
+  ok('visitors/a-used-claim-does-not-block-signing-up', second.status < 300, `${second.status}`)
+  // The visit moving is guarded twice (the claim is spent, and the visit is
+  // moved only while it has no one), so "moves nothing" alone cannot see the
+  // first guard go. The audit can: only the account that spent the claim has
+  // claimed a visit.
+  const secondUser = (await login(`${guestName}_2`)).json?.data?.user
+  const claimedAudit = (await GET('/api/admin/audit-logs?event_type=visit_claimed&per_page=100', as(admin))).json?.data ?? []
+  assertEq('visitors/the-claimer-claimed-once', 1, claimedAudit.filter((r) => r.user_id === guest.user?.id).length)
+  assertEq('visitors/a-used-claim-claims-nothing', 0, claimedAudit.filter((r) => r.user_id === secondUser?.id).length, `second: ${secondUser?.id}`)
+  assertEq(
+    'visitors/a-used-claim-moves-nothing',
+    guest.user?.id,
+    (await GET(`/api/admin/visitors/visits/${recorded.json?.data?.visit_id}`, as(admin))).json?.data?.user_id,
+  )
+
+  const unverified = await POST('/api/visitors/passes/mine', { token: guest.token, body: {} })
+  assertEq('visitors/no-pass-before-the-email-is-verified', 403, unverified.status, unverified.text.slice(0, 200))
+  const verifyToken = await verificationTokenFor(guestEmail, mailBefore)
+  ok('visitors/the-guest-was-sent-a-confirmation', !!verifyToken, `nothing for ${guestEmail}`)
+  assertEq('visitors/the-guest-confirms', 200, (await POST('/api/auth/email/verify', { body: { token: verifyToken } })).status)
+  const madePass = await POST('/api/visitors/passes/mine', { token: guest.token, body: {} })
+  assertEq('visitors/a-pass-made', 200, madePass.status, madePass.text.slice(0, 200))
+  const pass1 = madePass.json?.data?.pass ?? ''
+  ok('visitors/a-pass-says-what-it-is', /^csspass:[A-Za-z0-9_-]{43}$/.test(pass1), pass1)
+  assertEq('visitors/the-member-has-a-pass', true, (await GET('/api/visitors/passes/mine', { token: guest.token })).json?.data?.active)
+
+  const readPass = (code) => POST('/api/visitors/kiosk/pass', { token: display.token, body: { code } })
+  assertEq('visitors/not-a-pass-is-refused', 400, (await readPass('https://example.org')).status)
+  assertEq('visitors/a-made-up-pass-is-refused', 400, (await readPass(`csspass:${'A'.repeat(43)}`)).status)
+  const byPass = await readPass(pass1)
+  assertEq('visitors/a-pass-is-read', 200, byPass.status, byPass.text.slice(0, 200))
+  const pt = byPass.json?.data
+  ok('visitors/a-pass-recognizes-its-member', pt?.known === true && pt?.verified === true && pt?.can_print_pass === true, JSON.stringify(pt))
+
+  const passPrinted = await POST('/api/visitors/kiosk/print-pass', { token: display.token, body: { tap_id: pt?.id } })
+  assertEq('visitors/a-pass-printed', 'printed', passPrinted.json?.data?.label, passPrinted.text.slice(0, 200))
+  const passLabel = bam.got.filter((r) => r.body?.template_id === 'e2e-pass-badge').pop()
+  const pass2 = passLabel?.body?.values?.pass ?? ''
+  ok('visitors/the-pass-label-carries-a-pass', /^csspass:[A-Za-z0-9_-]{43}$/.test(pass2) && pass2 !== pass1, pass2)
+  assertEq('visitors/a-printed-pass-replaces-the-old', 400, (await readPass(pass1)).status)
+  assertEq('visitors/the-printed-pass-works', true, (await readPass(pass2)).json?.data?.known)
+
+  const tapG = (await readPass(pass2)).json?.data
+  const asked = await POST('/api/visitors/kiosk/register-card', { token: display.token, body: { tap_id: tapG?.id } })
+  assertEq('visitors/a-card-registration-waits', 200, asked.status, asked.text.slice(0, 200))
+  assertEq('visitors/waiting-for-the-card', 'waiting', (await GET('/api/visitors/kiosk/register-card', { token: display.token })).json?.data?.outcome)
+  const guestCard = `KG${tag}`.slice(0, 16)
+  const registeredScan = await scan(reader.token, guestCard)
+  ok('visitors/the-card-tapped-is-registered', registeredScan.json?.authorized === true && registeredScan.json?.message === 'Card registered', registeredScan.text)
+  assertEq('visitors/the-display-hears-registered', 'registered', (await GET('/api/visitors/kiosk/register-card', { token: display.token })).json?.data?.outcome)
+  await scan(reader.token, guestCard)
+  const viaCard = (await takeTap()).json?.data
+  ok('visitors/the-registered-card-recognizes-its-member', viaCard?.known === true && viaCard?.first_name === 'E2E', JSON.stringify(viaCard))
+
+  await POST('/api/visitors/kiosk/register-card', { token: display.token, body: { tap_id: tapG?.id } })
+  const takenScan = await scan(reader.token, memberCard)
+  ok('visitors/a-card-already-held-is-refused', takenScan.json?.authorized === false, takenScan.text)
+  ok('visitors/without-saying-whose', !takenScan.text.includes('E2E') && !takenScan.text.includes(member.username), takenScan.text)
+  assertEq('visitors/the-display-hears-taken', 'taken', (await GET('/api/visitors/kiosk/register-card', { token: display.token })).json?.data?.outcome)
+
+  await scan(reader.token, memberCard)
+  const unverifiedTap = (await takeTap()).json?.data
+  const notYet = await POST('/api/visitors/kiosk/register-card', { token: display.token, body: { tap_id: unverifiedTap?.id } })
+  assertEq('visitors/an-unverified-member-registers-no-card', 403, notYet.status, notYet.text.slice(0, 200))
+
+  const revoked = await DELETE('/api/visitors/passes/mine', { token: guest.token })
+  assertEq('visitors/a-pass-revoked', 1, revoked.json?.data?.revoked)
+  assertEq('visitors/a-revoked-pass-is-refused', 400, (await readPass(pass2)).status)
+  const passAudit = await GET('/api/admin/audit-logs?event_type=pass_issued&per_page=50', as(admin))
+  ok('visitors/passes-audited', (passAudit.json?.data ?? []).filter((r) => r.user_id === guest.user?.id).length === 2, JSON.stringify(passAudit.json?.data?.length))
+  const cardAudit = await GET('/api/admin/audit-logs?event_type=visitor_card_registered&per_page=50', as(admin))
+  ok('visitors/the-card-registration-audited', (cardAudit.json?.data ?? []).some((r) => r.user_id === guest.user?.id), JSON.stringify(cardAudit.json?.data?.slice?.(0, 2)))
 
   // --- part 6: reading the visits ------------------------------------------
   const notReader = await GET('/api/admin/visitors/visits', as(member))

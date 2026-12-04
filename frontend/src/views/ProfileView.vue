@@ -53,6 +53,7 @@
     </div>
 
     <!-- Email addresses (#118): own profile, or a manager viewing someone else's -->
+    <VisitorPassCard v-if="visitorsEnabled && isOwnProfile" />
     <EmailAddressesCard
       v-if="userId && (isOwnProfile || canManageUsers)"
       :user-id="userId"
@@ -110,6 +111,7 @@ import MembershipCard from '@/components/MembershipCard.vue'
 import ToolBillingCard from '@/components/ToolBillingCard.vue'
 import InstanceQrCard from '@/components/InstanceQrCard.vue'
 import EmailAddressesCard from '@/components/EmailAddressesCard.vue'
+import VisitorPassCard from '@/components/VisitorPassCard.vue'
 import StripeCustomersCard from '@/components/StripeCustomersCard.vue'
 import { apiClient, mfaApi } from '@/utils/api'
 import type { User } from '@/types'
@@ -131,6 +133,7 @@ const groupsioEnabled = computed(() => configStore.groupsioEnabled())
 const membershipEnabled = computed(() => configStore.membershipEnabled())
 const toolBillingEnabled = computed(() => configStore.toolBillingEnabled())
 const stripeEnabled = computed(() => configStore.stripeEnabled())
+const visitorsEnabled = computed(() => configStore.visitorsEnabled())
 
 // Computed properties
 const userId = computed(() => {

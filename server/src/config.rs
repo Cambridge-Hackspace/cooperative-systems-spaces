@@ -1678,6 +1678,10 @@ pub struct VisitorLabelConfig {
     pub bam_token: String,
     pub printer_id: String,
     pub template_id: String,
+    /// The template for a label that carries the member's pass as a QR code
+    /// (part 4b), binding `{{value.pass}}` too; empty, and the kiosk offers
+    /// no pass to print.
+    pub pass_template_id: String,
     /// Which values to send: any of name, first_name, kiosk, date, time.
     pub values: Vec<String>,
     /// How long to wait for BAM! before telling the visitor to ask a member.
@@ -1692,6 +1696,7 @@ impl Default for VisitorLabelConfig {
             bam_token: String::new(),
             printer_id: String::new(),
             template_id: String::new(),
+            pass_template_id: String::new(),
             values: vec!["name".to_string()],
             timeout_secs: 5,
         }

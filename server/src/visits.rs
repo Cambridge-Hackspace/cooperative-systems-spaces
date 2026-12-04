@@ -302,6 +302,48 @@ pub fn check_signature(png: &[u8]) -> Result<(), VisitError> {
     Ok(())
 }
 
+/// What became of a card registration at a kiosk (part 4b). Held to the
+/// CHECK on `kiosk_card_registrations.outcome` by
+/// `checks/tests/text_check_vocabularies_match.rs`.
+pub mod card_registration_outcome {
+    /// The card is the member's now.
+    pub const REGISTERED: &str = "registered";
+    /// The card already belongs to an account -- which is not said.
+    pub const TAKEN: &str = "taken";
+    pub const ALL: [&str; 2] = [REGISTERED, TAKEN];
+}
+
+/// What a pass's QR code says: this prefix and the pass's secret.
+pub const PASS_PREFIX: &str = "csspass:";
+
+/// A new secret for a claim or a pass: 32 random bytes, URL-safe base64. It
+/// is shown or printed once and stored only as [`token_hash`].
+pub fn new_token() -> String {
+    use base64::Engine as _;
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// How a claim or pass secret is stored: SHA-256, hex. Lookup is by this,
+/// so a database read hands nobody a working link or pass. A KDF would buy
+/// nothing for 256 random bits (see `tokens.rs`).
+pub fn token_hash(token: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(token.as_bytes()))
+}
+
+/// The secret in what a pass's QR code says, or `None` for anything that is
+/// not a pass.
+pub fn parse_pass(code: &str) -> Option<&str> {
+    let secret = code.trim().strip_prefix(PASS_PREFIX)?;
+    (secret.len() == 43
+        && secret
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+    .then_some(secret)
+}
+
 /// Whether a kiosk asks the member being visited to tap their card (part
 /// 4a). Held to the CHECK on `visitor_kiosks.host_tap` by
 /// `checks/tests/text_check_vocabularies_match.rs`.
@@ -776,6 +818,28 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![("first_name".to_string(), "Ada".to_string())]
         );
+    }
+
+    #[test]
+    fn tokens_and_passes() {
+        let a = new_token();
+        assert_eq!(a.len(), 43, "{a}");
+        assert_ne!(a, new_token(), "two tokens alike");
+        assert_eq!(
+            token_hash("x"),
+            "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+        );
+        assert_eq!(token_hash(&a).len(), 64);
+        let code = format!("{PASS_PREFIX}{a}");
+        assert_eq!(parse_pass(&code), Some(a.as_str()));
+        assert_eq!(parse_pass(&format!(" {code}\n")), Some(a.as_str()));
+        assert_eq!(parse_pass(&a), None, "a bare secret is not a pass");
+        assert_eq!(parse_pass("csspass:short"), None);
+        assert_eq!(
+            parse_pass(&format!("{PASS_PREFIX}{}", "!".repeat(43))),
+            None
+        );
+        assert_eq!(parse_pass("https://example.org/anything"), None);
     }
 
     #[test]

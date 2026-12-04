@@ -365,8 +365,9 @@ async fn the_offline_device_surface_is_exactly_this_narrow() {
     // module-state beside it.
     // 22 with #256's visitor kiosk display: the kiosk it shows and the visit
     // it records, on the display's own device token (DeviceAuth). 23 with
-    // part 4a's tap, the card its reader read.
-    assert_eq!(device_routes, 23, "device-authenticated routes");
+    // part 4a's tap, the card its reader read. 27 with part 4b's four: a pass
+    // read, a card registration asked for and its outcome, a pass printed.
+    assert_eq!(device_routes, 27, "device-authenticated routes");
     // The six cmi5 LRS routes: statements (PUT/POST/GET) and the State API
     // (GET/PUT/DELETE), all authenticated by the session credential. Like the
     // device surface, only their shape checks are reachable offline; their
@@ -426,9 +427,11 @@ async fn the_offline_device_surface_is_exactly_this_narrow() {
     // media (visitors.read and visitors.media checked in the handler).
     // 250 = 246 + #256 part 5's four: a hold and its release, the removed
     // visits, and running the retention sweep now.
-    assert_eq!(jwt_routes, 250, "JWT-authenticated routes");
+    // 253 = 250 + #256 part 4b's three: a member's own pass, read, issued
+    // and revoked (Auth).
+    assert_eq!(jwt_routes, 253, "JWT-authenticated routes");
     assert_eq!(CREDS.iter().filter(|c| c.shape_only).count(), 3);
-    assert_eq!(asserted_pairs(), 250 * 7 + (23 + 6) * 3);
+    assert_eq!(asserted_pairs(), 253 * 7 + (27 + 6) * 3);
 
     // And the rows that are *not* asserted here have somewhere to be. They are
     // the live-database tier's: a device or session token can only be rejected
@@ -439,9 +442,10 @@ async fn the_offline_device_surface_is_exactly_this_narrow() {
     // policy poll, #192 to 72 with the three aliases gone, #225 to 84 with its
     // three OAuth bearer routes, #226 to 96 with its three relay routes, and
     // members/{sub}/tools to 100, #249's module-keys to 104, #256's kiosk
-    // display -- its view and its visits -- to 112, and its tap to 116).
+    // display -- its view and its visits -- to 112, its tap to 116, and part
+    // 4b's pass, card registration and pass printing to 132).
     assert_eq!(
-        deferred, 116,
+        deferred, 132,
         "{deferred} route/credential pairs are deferred to the live-database \
          tier and are not covered by any assertion in this file"
     );

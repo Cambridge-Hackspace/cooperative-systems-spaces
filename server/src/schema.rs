@@ -1018,6 +1018,7 @@ diesel::joinable!(visits -> visitor_kiosks (kiosk_id));
 diesel::joinable!(visit_agreements -> visits (visit_id));
 diesel::joinable!(visit_agreements -> visitor_document_versions (version_id));
 diesel::joinable!(visit_media -> visits (visit_id));
+diesel::joinable!(visit_claims -> visits (visit_id));
 diesel::joinable!(access_rules -> resources (resource_id));
 diesel::joinable!(door_access_events -> doors (door_id));
 diesel::joinable!(door_access_events -> users (user_id));
@@ -1230,6 +1231,35 @@ diesel::table! {
 }
 
 diesel::table! {
+    visit_claims (token_hash) {
+        token_hash -> Text,
+        visit_id -> Uuid,
+        expires_at -> Timestamptz,
+        used_at -> Nullable<Timestamptz>,
+        user_id -> Nullable<Uuid>,
+    }
+}
+
+diesel::table! {
+    passes (id) {
+        id -> Uuid,
+        user_id -> Uuid,
+        token_hash -> Text,
+        issued_at -> Timestamptz,
+        revoked_at -> Nullable<Timestamptz>,
+    }
+}
+
+diesel::table! {
+    kiosk_card_registrations (kiosk_id) {
+        kiosk_id -> Uuid,
+        user_id -> Uuid,
+        expires_at -> Timestamptz,
+        outcome -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
     kiosk_taps (id) {
         id -> Uuid,
         kiosk_id -> Uuid,
@@ -1379,4 +1409,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     visit_media,
     visit_tombstones,
     kiosk_taps,
+    visit_claims,
+    passes,
+    kiosk_card_registrations,
 );

@@ -42,6 +42,15 @@
           <p class="text-lg">Visiting? Please sign in here. It takes a minute or two.</p>
           <button class="btn btn-primary btn-lg" data-test="start" @click="start">Sign in</button>
           <p class="text-base-content/70">Been before, with a card? Tap it on the reader.</p>
+          <button class="btn" data-test="show-pass" @click="startPassScan">
+            I have a pass to show
+          </button>
+        </div>
+
+        <div v-else-if="step === 'scan'" class="text-center space-y-4" data-test="scan">
+          <h2 class="text-2xl font-bold">Hold your pass up to the camera</h2>
+          <video ref="scanVideo" class="w-full max-w-md mx-auto rounded" muted playsinline></video>
+          <button class="btn" data-test="cancel-scan" @click="stopPassScan(true)">Cancel</button>
         </div>
 
         <div v-else-if="step === 'host'" class="text-center space-y-4" data-test="host">
@@ -216,6 +225,26 @@
             Your name label did not print. Please ask a member for one.
           </p>
           <p>Enjoy your visit.</p>
+          <div v-if="signUpQr" class="flex flex-col items-center gap-2" data-test="sign-up">
+            <img :src="signUpQr" alt="Sign up" class="w-40" />
+            <p class="text-sm">
+              Want to be recognized next time? Scan this to sign up on your phone.
+            </p>
+          </div>
+          <div v-if="doneMember?.verified" class="flex flex-wrap justify-center gap-2">
+            <button class="btn btn-sm" data-test="register-card" @click="registerCard">
+              Register a card
+            </button>
+            <button
+              v-if="doneMember.canPrintPass"
+              class="btn btn-sm"
+              data-test="print-pass"
+              @click="printPass"
+            >
+              Print my pass
+            </button>
+          </div>
+          <p v-if="extra" class="font-semibold" data-test="extra">{{ extra }}</p>
         </div>
       </div>
     </div>
@@ -224,6 +253,8 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import jsQR from 'jsqr'
+import QRCode from 'qrcode'
 
 interface KioskDocument {
   slug: string
@@ -247,7 +278,16 @@ interface KioskView {
   minor_refusal: string
 }
 type Step =
-  'pair' | 'unbound' | 'loading' | 'welcome' | 'details' | 'host' | 'document' | 'sign' | 'done'
+  | 'pair'
+  | 'unbound'
+  | 'loading'
+  | 'welcome'
+  | 'details'
+  | 'host'
+  | 'scan'
+  | 'document'
+  | 'sign'
+  | 'done'
 
 /** Where this screen keeps its device token: the one thing it remembers. */
 const TOKEN_KEY = 'css-visitor-kiosk-token'
@@ -286,7 +326,24 @@ let idleTimer: ReturnType<typeof setTimeout> | undefined
 let doneTimer: ReturnType<typeof setTimeout> | undefined
 
 /** A member recognized by their card (part 4a): what they need not answer again. */
-const member = ref<{ tapId: string; firstName: string; carried: string[] } | null>(null)
+type Member = {
+  tapId: string
+  firstName: string
+  carried: string[]
+  verified: boolean
+  canPrintPass: boolean
+}
+const member = ref<Member | null>(null)
+/** The member just signed in, for what the done screen offers them (part 4b). */
+const doneMember = ref<Member | null>(null)
+/** A QR code to sign up from, after an anonymous visit. */
+const signUpQr = ref('')
+/** What became of a card registration or a pass printed, said on the done screen. */
+const extra = ref('')
+const scanVideo = ref<HTMLVideoElement | null>(null)
+let scanStream: MediaStream | null = null
+let scanTimer: ReturnType<typeof setInterval> | undefined
+let outcomePoll: ReturnType<typeof setInterval> | undefined
 /** The member being visited, when the kiosk asks. */
 const host = ref<{ tapId: string; firstName: string } | null>(null)
 /** The documents this visitor is asked: all, less what a member carries. */
@@ -359,7 +416,12 @@ function capture(): string | null {
 /** Back to a blank screen: nothing of the last visitor stays. */
 function reset() {
   stopCamera()
+  stopPassScan(false)
+  clearInterval(outcomePoll)
   member.value = null
+  doneMember.value = null
+  signUpQr.value = ''
+  extra.value = ''
   host.value = null
   Object.assign(form, blank())
   answers.value = []
@@ -437,6 +499,126 @@ function start() {
   step.value = 'details'
 }
 
+interface KioskTap {
+  id: string
+  known: boolean
+  first_name?: string
+  carried?: string[]
+  verified?: boolean
+  can_print_pass?: boolean
+}
+
+/** A member recognized, by a card or a pass. */
+function recognize(tap: KioskTap) {
+  member.value = {
+    tapId: tap.id,
+    firstName: tap.first_name ?? '',
+    carried: tap.carried ?? [],
+    verified: !!tap.verified,
+    canPrintPass: !!tap.can_print_pass,
+  }
+  afterIdentity()
+}
+
+/** Read a pass from the camera: shown to the visitor, as they asked for it. */
+async function startPassScan() {
+  error.value = ''
+  if (!navigator.mediaDevices?.getUserMedia) {
+    error.value = 'This screen has no camera. Please sign in instead.'
+    return
+  }
+  try {
+    scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' } })
+  } catch {
+    error.value = 'The camera did not start. Please sign in instead.'
+    return
+  }
+  step.value = 'scan'
+  await nextTick()
+  if (scanVideo.value) {
+    scanVideo.value.srcObject = scanStream
+    await scanVideo.value.play()
+  }
+  scanTimer = setInterval(() => void scanFrame(), 300)
+}
+
+function stopPassScan(back: boolean) {
+  clearInterval(scanTimer)
+  scanStream?.getTracks().forEach((t) => t.stop())
+  scanStream = null
+  if (back) step.value = 'welcome'
+}
+
+async function scanFrame() {
+  const v = scanVideo.value
+  if (!v || !v.videoWidth) return
+  const c = document.createElement('canvas')
+  c.width = v.videoWidth
+  c.height = v.videoHeight
+  const ctx = c.getContext('2d')
+  if (!ctx) return
+  ctx.drawImage(v, 0, 0, c.width, c.height)
+  const found = jsQR(ctx.getImageData(0, 0, c.width, c.height).data, c.width, c.height)
+  if (!found?.data.startsWith('csspass:')) return
+  stopPassScan(false)
+  const r = await call('POST', '/api/visitors/kiosk/pass', { code: found.data })
+  const tap = r.json?.data as KioskTap | undefined
+  if (r.status === 200 && tap?.known) {
+    recognize(tap)
+  } else {
+    step.value = 'welcome'
+    error.value = r.json?.error || 'That pass did not work. Please sign in instead.'
+  }
+}
+
+/** After a visit, a verified member's card: the next one tapped is theirs. */
+async function registerCard() {
+  if (!doneMember.value) return
+  keepDone()
+  const r = await call('POST', '/api/visitors/kiosk/register-card', {
+    tap_id: doneMember.value.tapId,
+  })
+  if (r.status !== 200) {
+    extra.value = r.json?.error || 'A card cannot be registered now.'
+    return
+  }
+  extra.value = 'Tap the card on the reader now.'
+  clearInterval(outcomePoll)
+  outcomePoll = setInterval(() => void checkCard(), TAP_POLL_MS)
+}
+
+async function checkCard() {
+  const o = await call('GET', '/api/visitors/kiosk/register-card')
+  const outcome = o.json?.data?.outcome as string | undefined
+  if (outcome === 'waiting' || !outcome) return
+  clearInterval(outcomePoll)
+  extra.value =
+    outcome === 'registered'
+      ? 'Your card is registered.'
+      : outcome === 'taken'
+        ? 'That card is already registered. Please use another.'
+        : 'No card was tapped. Try again when you are ready.'
+}
+
+/** After a visit, a new pass on a name label; the old one stops working. */
+async function printPass() {
+  if (!doneMember.value) return
+  keepDone()
+  const r = await call('POST', '/api/visitors/kiosk/print-pass', {
+    tap_id: doneMember.value.tapId,
+  })
+  extra.value =
+    r.status === 200 && r.json?.data?.label === 'printed'
+      ? 'Your pass is printing. Your old pass no longer works.'
+      : r.json?.error || 'Your pass did not print. Please ask a member.'
+}
+
+/** Hold the done screen while a member does something there. */
+function keepDone() {
+  clearTimeout(doneTimer)
+  doneTimer = setTimeout(reset, 60 * 1000)
+}
+
 /** After who they are: who they are visiting, where the kiosk asks. */
 function afterIdentity() {
   if (view.value && view.value.host_tap !== 'off') step.value = 'host'
@@ -447,8 +629,7 @@ function afterIdentity() {
 async function pollTap() {
   if (step.value !== 'welcome' && step.value !== 'host') return
   const r = await call('GET', '/api/visitors/kiosk/tap')
-  const tap = r.json?.data as
-    { id: string; known: boolean; first_name?: string; carried?: string[] } | null | undefined
+  const tap = r.json?.data as KioskTap | null | undefined
   if (r.status !== 200 || !tap) return
   if (!tap.known) {
     error.value =
@@ -459,8 +640,7 @@ async function pollTap() {
   }
   error.value = ''
   if (step.value === 'welcome') {
-    member.value = { tapId: tap.id, firstName: tap.first_name ?? '', carried: tap.carried ?? [] }
-    afterIdentity()
+    recognize(tap)
   } else {
     host.value = { tapId: tap.id, firstName: tap.first_name ?? '' }
     toDocuments()
@@ -574,6 +754,9 @@ async function submit() {
   busy.value = false
   if (r.status === 201) {
     doneName.value = member.value?.firstName || (form.name.trim().split(/\s+/)[0] ?? '')
+    doneMember.value = member.value
+    const signUp = r.json?.data?.sign_up_url as string | undefined
+    signUpQr.value = signUp ? await QRCode.toDataURL(signUp, { margin: 1, width: 200 }) : ''
     label.value = (r.json?.data?.label as 'printed' | 'failed' | 'off' | undefined) ?? 'off'
     Object.assign(form, blank())
     answers.value = []
@@ -604,5 +787,7 @@ onBeforeUnmount(() => {
   clearTimeout(idleTimer)
   clearTimeout(doneTimer)
   clearInterval(tapPoll)
+  clearInterval(outcomePoll)
+  stopPassScan(false)
 })
 </script>

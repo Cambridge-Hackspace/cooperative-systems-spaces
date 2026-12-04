@@ -104,6 +104,10 @@ pub struct RegisterRequest {
     pub challenge_phrase: Option<String>,
     pub terms_of_service_accepted: Option<bool>,
     pub recaptcha_token: Option<String>,
+    /// The claim from the visitor kiosk's sign-up link (#256 part 4b): the
+    /// visit it was shown after becomes the new account's.
+    #[serde(default)]
+    pub visit_claim: Option<String>,
 }
 
 // User response model (public user data - no password hash)
