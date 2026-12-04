@@ -66,6 +66,7 @@ pub fn display_routes() -> Router<AppState> {
     Router::new()
         .route("/kiosk", get(kiosk_view))
         .route("/kiosk/visits", post(record_visit))
+        .route("/kiosk/tap", get(take_tap))
 }
 
 /// Mounted at `/api/public`.
@@ -463,6 +464,8 @@ pub struct KioskRequest {
     pub place_id: Option<Option<Uuid>>,
     /// Take a security photo when a visitor signs in (part 3).
     pub take_photo: Option<bool>,
+    /// Ask the member being visited to tap their card (part 4a).
+    pub host_tap: Option<String>,
 }
 
 /// Whether the document telling visitors a photo is taken
@@ -517,6 +520,13 @@ async fn update_kiosk(
 ) -> Result<impl IntoResponse, ApiError> {
     kiosk_manager(&state, &user).await?;
     let name = req.name.as_deref().map(kiosk_name).transpose()?;
+    if let Some(h) = req.host_tap.as_deref() {
+        if !visits::host_tap::ALL.contains(&h) {
+            return Err(ApiError::BadRequest(
+                r#"host_tap must be "off", "optional" or "required""#.to_string(),
+            ));
+        }
+    }
     if req.take_photo == Some(true) && !photo_notice_current(&state)? {
         let notice = state
             .config_manager
@@ -535,6 +545,7 @@ async fn update_kiosk(
             name,
             place_id: req.place_id,
             take_photo: req.take_photo,
+            host_tap: req.host_tap.clone(),
             updated_at: Some(Utc::now()),
         },
     )?;
@@ -593,6 +604,7 @@ async fn kiosk_view(
     Ok(Json(ApiResponse::success(serde_json::json!({
         "kiosk": { "id": kiosk.id, "name": kiosk.name },
         "take_photo": kiosk.take_photo && photo_notice_current(&state)?,
+        "host_tap": kiosk.host_tap,
         "documents": documents,
         "ask_email": cfg.ask_email,
         "ask_phone": cfg.ask_phone,
@@ -631,6 +643,12 @@ pub struct VisitRequest {
     /// The photo, a JPEG, base64-encoded, when it was taken.
     #[serde(default)]
     pub photo: Option<String>,
+    /// The tap that recognized the visitor as a member (part 4a).
+    #[serde(default)]
+    pub tap_id: Option<Uuid>,
+    /// The tap of the member being visited, at a kiosk that asks for one.
+    #[serde(default)]
+    pub host_tap_id: Option<Uuid>,
 }
 
 fn visit_error(e: VisitError) -> ApiError {
@@ -694,23 +712,55 @@ async fn record_visit(
         .map_err(ApiError::InternalServerError)?
         .ok_or_else(disabled)?;
 
-    let name = visits::check_name(&req.name, "your").map_err(visit_error)?;
+    let member = req
+        .tap_id
+        .map(|t| tapped_member(&state, &kiosk, t, "your card"))
+        .transpose()?;
+    let host = match (kiosk.host_tap.as_str(), req.host_tap_id) {
+        (visits::host_tap::OFF, Some(_)) => {
+            return Err(ApiError::BadRequest(
+                "This kiosk does not ask who is being visited".to_string(),
+            ))
+        }
+        (visits::host_tap::REQUIRED, None) => {
+            return Err(ApiError::BadRequest(
+                "The member you are visiting needs to tap their card".to_string(),
+            ))
+        }
+        (_, Some(t)) => Some(tapped_member(&state, &kiosk, t, "the host's card")?),
+        (_, None) => None,
+    };
+    // A recognized member is who their account says; nothing is typed.
+    let typed = member.is_none();
+    let name = match &member {
+        Some(m) => member_name(m),
+        None => visits::check_name(&req.name, "your").map_err(visit_error)?,
+    };
     let email = contact(
-        &cfg.ask_email,
+        if typed {
+            cfg.ask_email.as_str()
+        } else {
+            crate::config::ask::OFF
+        },
         req.email.as_deref(),
         "email address",
         looks_like_email,
     )?;
     let phone = contact(
-        &cfg.ask_phone,
+        if typed {
+            cfg.ask_phone.as_str()
+        } else {
+            crate::config::ask::OFF
+        },
         req.phone.as_deref(),
         "phone number",
         looks_like_phone,
     )?;
     let policy = Minors::parse(&cfg.minors).unwrap_or(Minors::Refuse);
+    let minor = typed && req.minor;
     let guardian = visits::check_minor(
         policy,
-        req.minor,
+        minor,
         req.guardian_name.as_deref(),
         &cfg.minor_refusal,
     )
@@ -728,6 +778,10 @@ async fn record_visit(
     let photo_status =
         visits::check_photo(takes_photos, req.photo_status.as_deref(), photo.as_deref())
             .map_err(visit_error)?;
+    let priors = match &member {
+        Some(m) => priors_for(&state, m.id, &documents)?,
+        None => Vec::new(),
+    };
     let current: Vec<Current> = documents
         .into_iter()
         .map(|(d, v)| Current {
@@ -747,7 +801,8 @@ async fn record_visit(
             answer: a.answer,
         })
         .collect();
-    let agreed = visits::check_answers(&current, &submitted).map_err(visit_error)?;
+    let agreed =
+        visits::check_answers_carrying(&current, &submitted, &priors).map_err(visit_error)?;
 
     let signature = base64::engine::general_purpose::STANDARD
         .decode(req.signature.trim())
@@ -778,10 +833,12 @@ async fn record_visit(
             visitor_name: name,
             email,
             phone,
-            minor: req.minor,
+            minor,
             guardian_name: guardian,
             client_time: req.client_time,
             photo_status: photo_status.map(str::to_string),
+            user_id: member.as_ref().map(|m| m.id),
+            host_user_id: host.as_ref().map(|h| h.id),
         },
         &agreed
             .into_iter()
@@ -791,6 +848,7 @@ async fn record_visit(
                 version_id: a.version_id,
                 sha256: a.sha256,
                 answer: a.answer.to_string(),
+                carried_from: a.carried_from,
             })
             .collect::<Vec<_>>(),
         &media,
@@ -858,6 +916,8 @@ fn visit_summary(row: &crate::database::VisitRow) -> serde_json::Value {
         "held_at": v.held_at,
         "hold_reason": v.hold_reason,
         "media_removed_at": v.media_removed_at,
+        "user_id": v.user_id,
+        "host_user_id": v.host_user_id,
     })
 }
 
@@ -903,6 +963,7 @@ async fn visit_record(
                 "html": a.version.body_html,
                 "answer": a.answer,
                 "sha256": a.sha256,
+                "carried_from": a.carried_from,
                 "verified": verified,
             })
         })
@@ -1119,4 +1180,157 @@ async fn print_label(
         tracing::error!("Failed to write visit_label_failed audit log: {e}");
     }
     "failed"
+}
+
+// ---------------------------------------------------------------------------
+// A card at the kiosk (#256, part 4a)
+// ---------------------------------------------------------------------------
+
+/// A tap at a kiosk's reader: who it was, for the display to pick up. Only a
+/// device bound to the kiosk as its `reader` reports one; the display, bound
+/// as `kiosk`, cannot tap for itself. The card is deliberately absent from
+/// every line written here, as at a door.
+pub(crate) async fn kiosk_scan(
+    state: &AppState,
+    device: Uuid,
+    kiosk: &VisitorKiosk,
+    card: &str,
+) -> Result<crate::api::toolguard::ToolGuardResponse, ApiError> {
+    use crate::api::toolguard::{self, ToolGuardResponse};
+    enabled(state)?;
+    if !state
+        .db
+        .device_bound_as(device, kiosk.id, crate::models::binding_role::READER)?
+    {
+        return Err(ApiError::Unauthorized(
+            "This device is not bound to that resource".to_string(),
+        ));
+    }
+    let user = match toolguard::resolve_card(state, card).await? {
+        crate::models::CardResolution::Active { user, card } => {
+            if let Some(c) = card {
+                let _ = state.db.touch_card_last_used(c.id);
+            }
+            Some(user)
+        }
+        _ => None,
+    };
+    let tap = state
+        .db
+        .record_kiosk_tap(kiosk.id, user.as_ref().map(|u| u.id))?;
+    if let Err(e) = state.db.create_audit_log(&NewAuditLog {
+        event_type: AuditEventType::VisitorKioskTap.as_str().to_string(),
+        user_id: user.as_ref().map(|u| u.id),
+        actor_id: user.as_ref().map(|u| u.id),
+        event_data: serde_json::json!({ "kiosk_id": kiosk.id, "tap_id": tap.id, "known": user.is_some() }),
+        ip_address: None,
+        user_agent: None,
+    }) {
+        tracing::error!("Failed to write visitor_kiosk_tap audit log: {e}");
+    }
+    Ok(match user {
+        Some(_) => ToolGuardResponse {
+            authorized: Some(true),
+            ..ToolGuardResponse::ok_with_message("Read at the kiosk")
+        },
+        None => ToolGuardResponse {
+            authorized: Some(false),
+            ..ToolGuardResponse::ok_with_message("Card not known here")
+        },
+    })
+}
+
+/// A member's name as the visit records it.
+fn member_name(user: &crate::models::User) -> String {
+    let n = user.full_name.trim();
+    if n.is_empty() {
+        user.username.clone()
+    } else {
+        n.chars().take(visits::MAX_NAME_CHARS).collect()
+    }
+}
+
+/// The member a tap this kiosk took names; a refusal saying whose card, for
+/// a tap that is not usable or names nobody.
+fn tapped_member(
+    state: &AppState,
+    kiosk: &VisitorKiosk,
+    tap: Uuid,
+    whose: &str,
+) -> Result<crate::models::User, ApiError> {
+    let unknown = || ApiError::BadRequest(format!("CS:S does not know {whose}; please try again"));
+    let tap = match state.db.usable_kiosk_tap(kiosk.id, tap) {
+        Ok(t) => t,
+        Err(crate::database::DatabaseError::Diesel(diesel::result::Error::NotFound)) => {
+            return Err(unknown())
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let user = tap.user_id.ok_or_else(unknown)?;
+    state.db.find_user_by_id(user)?.ok_or_else(unknown)
+}
+
+/// What a member agreed to before that still holds: to the version current
+/// now, within its document's agreement period.
+fn priors_for(
+    state: &AppState,
+    user: Uuid,
+    documents: &[(VisitorDocument, VisitorDocumentVersion)],
+) -> Result<Vec<visits::Prior>, ApiError> {
+    let versions: Vec<Uuid> = documents.iter().map(|(_, v)| v.id).collect();
+    let rows = state.db.prior_agreements(user, &versions)?;
+    let now = Utc::now();
+    Ok(documents
+        .iter()
+        .filter_map(|(d, v)| {
+            rows.iter()
+                .find(|(version, _, _, at)| {
+                    *version == v.id
+                        && d.agreement_days
+                            .map(|days| *at >= now - chrono::Duration::days(days.into()))
+                            .unwrap_or(true)
+                })
+                .map(|(version, answer, visit, _)| visits::Prior {
+                    version_id: *version,
+                    answer: answer.clone(),
+                    visit_id: *visit,
+                })
+        })
+        .collect())
+}
+
+/// GET /api/visitors/kiosk/tap -- the newest card tapped at this kiosk's
+/// reader in the last minute, taken: a member's first name and which of the
+/// current documents they need not answer again; or that the card is not
+/// known. `null` when there is none.
+async fn take_tap(
+    State(state): State<AppState>,
+    device: DeviceAuth,
+) -> Result<impl IntoResponse, ApiError> {
+    let kiosk = displayed(&state, &device)?;
+    let Some(tap) = state.db.take_kiosk_tap(kiosk.id)? else {
+        return Ok(Json(ApiResponse::success(serde_json::Value::Null)));
+    };
+    let member = match tap.user_id {
+        Some(u) => state.db.find_user_by_id(u)?,
+        None => None,
+    };
+    let Some(member) = member else {
+        return Ok(Json(ApiResponse::success(
+            serde_json::json!({ "id": tap.id, "known": false }),
+        )));
+    };
+    let documents = state.db.list_visitor_documents(false)?;
+    let carried: Vec<Uuid> = priors_for(&state, member.id, &documents)?
+        .into_iter()
+        .map(|p| p.version_id)
+        .collect();
+    let name = member_name(&member);
+    let first = name.split_whitespace().next().unwrap_or(&name).to_string();
+    Ok(Json(ApiResponse::success(serde_json::json!({
+        "id": tap.id,
+        "known": true,
+        "first_name": first,
+        "carried": carried,
+    }))))
 }

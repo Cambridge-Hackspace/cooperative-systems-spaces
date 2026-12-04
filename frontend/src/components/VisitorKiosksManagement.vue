@@ -50,6 +50,19 @@
             Take a security photo when a visitor signs in (needs the photo notice document)
           </span>
         </label>
+        <label class="flex flex-wrap items-center gap-2 text-sm">
+          <span>The member being visited taps their card:</span>
+          <select
+            class="select select-bordered select-sm"
+            :value="k.host_tap"
+            :data-test="`host-${k.id}`"
+            @change="setHostTap(k, $event.target as HTMLSelectElement)"
+          >
+            <option value="off">no</option>
+            <option value="optional">if there is one</option>
+            <option value="required">always</option>
+          </select>
+        </label>
         <p v-if="displayOf(k)" class="text-sm" data-test="display">
           Display: {{ deviceName(displayOf(k)!.device_id) }}
           <button class="btn btn-xs ml-2" @click="unbind(displayOf(k)!.id)">Remove</button>
@@ -158,6 +171,19 @@ async function setPhoto(k: VisitorKiosk, box: HTMLInputElement) {
     // The box shows what the server holds, not what was clicked: the value
     // bound to it did not change, so nothing else would put it back.
     box.checked = k.take_photo
+  }
+}
+
+async function setHostTap(k: VisitorKiosk, box: HTMLSelectElement) {
+  const r = await visitorKiosksApi.update(k.id, { host_tap: box.value })
+  if (r.success && r.data) {
+    const updated = r.data
+    kiosks.value = kiosks.value.map((x) => (x.id === updated.id ? updated : x))
+    error.value = ''
+  } else {
+    // Nothing to put back by hand: the re-render this error causes sets a
+    // select's value from what it is bound to, the server's answer.
+    error.value = r.error || 'The kiosk was not changed'
   }
 }
 

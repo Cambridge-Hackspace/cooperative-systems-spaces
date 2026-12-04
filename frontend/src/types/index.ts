@@ -1127,6 +1127,8 @@ export interface VisitorKiosk {
   place_id: string | null
   /** Takes a security photo when a visitor signs in (part 3). */
   take_photo: boolean
+  /** Asks the member being visited to tap their card (part 4a). */
+  host_tap: 'off' | 'optional' | 'required'
   created_at: string
   updated_at: string
 }

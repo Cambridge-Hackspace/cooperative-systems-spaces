@@ -316,6 +316,8 @@ fn parse<T: for<'de> Deserialize<'de>>(body: &Bytes, shape: &str) -> Result<T, A
 pub(crate) enum Resource {
     Tool(crate::models::Tool),
     Door(crate::models::Door),
+    /// #256 part 4a: a visitor kiosk, whose reader says who is there.
+    Kiosk(crate::models::VisitorKiosk),
 }
 
 /// Resolve `{id}`: a tool by external id or UUID (the order `tool_id` has
@@ -331,6 +333,9 @@ pub(crate) async fn find_resource(
         if let Some(kind) = state.db.resource_kind(uuid)? {
             if kind == crate::models::ResourceKind::Door.as_str() {
                 return Ok(Some(Resource::Door(state.db.get_door(uuid)?)));
+            }
+            if kind == crate::models::ResourceKind::Kiosk.as_str() {
+                return Ok(Some(Resource::Kiosk(state.db.get_visitor_kiosk(uuid)?)));
             }
         }
     }
@@ -368,6 +373,7 @@ pub(crate) async fn authorize_resource(
     let resource_id = match &resource {
         Resource::Tool(t) => t.id,
         Resource::Door(d) => d.id,
+        Resource::Kiosk(k) => k.id,
     };
     // A tool's id is its resource id (#101), so the binding primitive is
     // already resource-shaped.
@@ -399,6 +405,9 @@ async fn scan(
             toolguard::activate_tool(&state, Some(tool), &req.card, &id).await?
         }
         Resource::Door(door) => scan_door(&state, device_id, &door, &req.card).await?,
+        Resource::Kiosk(kiosk) => {
+            crate::api::visitors::kiosk_scan(&state, device_id, &kiosk, &req.card).await?
+        }
     };
     Ok(Json(reply))
 }
@@ -433,6 +442,8 @@ async fn stop(
                 None => ToolGuardResponse::ok_with_message("No session to end"),
             }
         }
+        // Nothing is started at a kiosk, so nothing stops there.
+        Resource::Kiosk(_) => ToolGuardResponse::error("No open session for this resource"),
     };
     Ok(Json(reply))
 }
@@ -460,7 +471,9 @@ async fn usage(
         }
         // No session, so nothing for the time to belong to: the same refusal a
         // report on an idle tool gets.
-        Resource::Door(_) => ToolGuardResponse::error("No open session for this resource"),
+        Resource::Door(_) | Resource::Kiosk(_) => {
+            ToolGuardResponse::error("No open session for this resource")
+        }
     };
     Ok(Json(reply))
 }
@@ -712,6 +725,7 @@ async fn admin_stop(
             }
             (door.id, "door", closed.is_some())
         }
+        Resource::Kiosk(kiosk) => (kiosk.id, "kiosk", false),
     };
     let log = NewAuditLog {
         event_type: AuditEventType::ResourceSessionEnded.as_str().to_string(),

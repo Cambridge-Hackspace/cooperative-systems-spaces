@@ -364,8 +364,9 @@ async fn the_offline_device_surface_is_exactly_this_narrow() {
     // 20 with #249's module-keys poll: an edge's device token, like
     // module-state beside it.
     // 22 with #256's visitor kiosk display: the kiosk it shows and the visit
-    // it records, on the display's own device token (DeviceAuth).
-    assert_eq!(device_routes, 22, "device-authenticated routes");
+    // it records, on the display's own device token (DeviceAuth). 23 with
+    // part 4a's tap, the card its reader read.
+    assert_eq!(device_routes, 23, "device-authenticated routes");
     // The six cmi5 LRS routes: statements (PUT/POST/GET) and the State API
     // (GET/PUT/DELETE), all authenticated by the session credential. Like the
     // device surface, only their shape checks are reachable offline; their
@@ -427,7 +428,7 @@ async fn the_offline_device_surface_is_exactly_this_narrow() {
     // visits, and running the retention sweep now.
     assert_eq!(jwt_routes, 250, "JWT-authenticated routes");
     assert_eq!(CREDS.iter().filter(|c| c.shape_only).count(), 3);
-    assert_eq!(asserted_pairs(), 250 * 7 + (22 + 6) * 3);
+    assert_eq!(asserted_pairs(), 250 * 7 + (23 + 6) * 3);
 
     // And the rows that are *not* asserted here have somewhere to be. They are
     // the live-database tier's: a device or session token can only be rejected
@@ -438,9 +439,9 @@ async fn the_offline_device_surface_is_exactly_this_narrow() {
     // policy poll, #192 to 72 with the three aliases gone, #225 to 84 with its
     // three OAuth bearer routes, #226 to 96 with its three relay routes, and
     // members/{sub}/tools to 100, #249's module-keys to 104, #256's kiosk
-    // display -- its view and its visits -- to 112).
+    // display -- its view and its visits -- to 112, and its tap to 116).
     assert_eq!(
-        deferred, 112,
+        deferred, 116,
         "{deferred} route/credential pairs are deferred to the live-database \
          tier and are not covered by any assertion in this file"
     );

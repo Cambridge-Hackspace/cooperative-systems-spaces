@@ -295,6 +295,7 @@ pub const ROUTES: &[R] = &[
     R("POST", "/api/admin/visitors/sweep", Guard::Auth), // visitors::run_sweep: + visitors.hold
     R("GET", "/api/visitors/kiosk", Guard::Device), // visitors::kiosk_view: a kiosk's display, on its device token
     R("POST", "/api/visitors/kiosk/visits", Guard::Device), // visitors::record_visit
+    R("GET", "/api/visitors/kiosk/tap", Guard::Device), // visitors::take_tap (#256 part 4a)
     R("GET", "/api/oauth/jwks", Guard::Public), // oidc::jwks (#225)
     R("GET", "/api/oauth/authorize", Guard::Public), // oidc::authorize
     R("GET", "/api/oauth/requests/00000000-0000-4000-8000-000000000001", Guard::Auth), // oidc::request_info

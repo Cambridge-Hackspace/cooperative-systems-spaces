@@ -46,6 +46,16 @@
 //     whoever holds visitors.media -- not to visitors.read alone -- and each
 //     view is audited, naming who looked.
 //
+// And for part 4a, a card at the kiosk's reader:
+//
+//   * only a device bound to the kiosk as its `reader` reports a tap -- not
+//     the display -- and a card nobody holds is reported as not known;
+//   * the display takes a tap once: a member's first name, and which current
+//     documents they need not answer again;
+//   * a recognized visit is the member's, answers what is not carried, and
+//     records what is carried with the visit it came from;
+//   * a kiosk that requires it records the member visited, from their tap.
+//
 // And for part 7, the name label: a visit prints one through BAM!'s
 // print-from-values API -- here a fake BAM! this driver runs, which records
 // what it was sent -- with the template, token and values configured; and a
@@ -418,6 +428,76 @@ async function visitorsDriver(bam) {
     photo: jpeg.toString('base64'),
   })
   assertEq('visitors/no-photo-kept-without-its-notice', 400, afterRetired.status, afterRetired.text.slice(0, 200))
+
+  // --- part 4a: a card at the reader ---------------------------------------
+  const memberCard = `KM${tag}`.slice(0, 16)
+  const adminCard = `KA${tag}`.slice(0, 16)
+  for (const [who, code] of [[member, memberCard], [admin, adminCard]]) {
+    const issued = await POST(`/api/cards/user/${who.user.id}`, { ...as(admin), body: { code } })
+    assertEq(`visitors/card-issued:${code === memberCard ? 'member' : 'admin'}`, 200, issued.status, issued.text.slice(0, 200))
+  }
+  const reader = await boundDevice(admin.token, kioskId, { role: 'reader', name: `kiosk-reader-${tag}`, mac: '02:00:00:00:56:03' })
+  ok('visitors/reader-bound', reader.bindStatus === 201, reader.text)
+  const scan = (token, card) => POST(`/api/resources/${kioskId}/scan`, { token, body: { card } })
+  const takeTap = () => GET('/api/visitors/kiosk/tap', { token: display.token })
+
+  const byDisplay = await scan(display.token, memberCard)
+  assertEq('visitors/the-display-cannot-tap', 401, byDisplay.status, byDisplay.text.slice(0, 200))
+  const stranger = await scan(reader.token, 'NOBODY-HAS-THIS')
+  ok('visitors/an-unknown-card-is-read-not-known', stranger.status === 200 && stranger.json?.authorized === false, stranger.text.slice(0, 200))
+  assertEq('visitors/the-display-hears-a-card-not-known', false, (await takeTap()).json?.data?.known)
+
+  const docs4 = (await GET('/api/visitors/kiosk', { token: display.token })).json?.data?.documents ?? []
+  const memberScan = await scan(reader.token, memberCard)
+  ok('visitors/a-members-card-is-read', memberScan.status === 200 && memberScan.json?.authorized === true, memberScan.text.slice(0, 200))
+  const t1 = (await takeTap()).json?.data
+  ok('visitors/the-display-hears-the-member', t1?.known === true && typeof t1?.first_name === 'string' && t1.first_name.length > 0, JSON.stringify(t1))
+  assertEq('visitors/a-first-visit-carries-nothing', '', (t1?.carried ?? []).join(','))
+  assertEq('visitors/a-tap-is-taken-once', null, (await takeTap()).json?.data)
+
+  const recognize = (tapId, answers) =>
+    POST('/api/visitors/kiosk/visits', { token: display.token, body: { name: '', tap_id: tapId, answers, signature: png.toString('base64') } })
+  const firstVisit = await recognize(t1?.id, answersFor(docs4))
+  assertEq('visitors/a-recognized-visit', 201, firstVisit.status, firstVisit.text.slice(0, 300))
+  const firstRec = (await GET(`/api/admin/visitors/visits/${firstVisit.json?.data?.visit_id}`, as(admin))).json?.data
+  assertEq('visitors/a-recognized-visit-is-the-members', member.user.id, firstRec?.user_id)
+  ok('visitors/a-recognized-visit-has-the-members-name', firstRec?.visitor_name && firstRec.visitor_name !== '', JSON.stringify(firstRec?.visitor_name))
+  ok('visitors/a-first-visit-answered-everything', (firstRec?.agreements ?? []).every((a) => a.carried_from === null), JSON.stringify(firstRec?.agreements?.map?.((a) => a.carried_from)))
+
+  await scan(reader.token, memberCard)
+  const t2 = (await takeTap()).json?.data
+  assertEq(
+    'visitors/a-second-visit-carries-what-still-holds',
+    docs4.map((d) => d.version_id).sort().join(','),
+    (t2?.carried ?? []).slice().sort().join(','),
+    'every current document here has no agreement period, and the member agreed to each at the first visit',
+  )
+  const secondVisit = await recognize(t2?.id, [])
+  assertEq('visitors/a-second-visit-asks-nothing-again', 201, secondVisit.status, secondVisit.text.slice(0, 300))
+  const secondRec = (await GET(`/api/admin/visitors/visits/${secondVisit.json?.data?.visit_id}`, as(admin))).json?.data
+  ok(
+    'visitors/carried-from-the-first-visit',
+    (secondRec?.agreements ?? []).length === docs4.length && secondRec.agreements.every((a) => a.carried_from === firstVisit.json?.data?.visit_id),
+    JSON.stringify(secondRec?.agreements?.map?.((a) => a.carried_from)),
+  )
+  const reused = await recognize(t2?.id, answersFor(docs4))
+  assertEq('visitors/a-tap-taken-is-usable-again-for-a-retry', 201, reused.status, 'a tap is usable for fifteen minutes after it is taken, so a visit the server sent back (409) can be made again')
+  const bogus = await recognize('00000000-0000-4000-8000-000000000009', answersFor(docs4))
+  assertEq('visitors/a-tap-that-is-not-there-is-refused', 400, bogus.status, bogus.text.slice(0, 200))
+
+  const hostRequired = await PATCH(`/api/admin/visitors/kiosks/${kioskId}`, { ...as(admin), body: { host_tap: 'required' } })
+  assertEq('visitors/host-tap-required', 200, hostRequired.status, hostRequired.text.slice(0, 200))
+  const noHost = await visit({ name: `E2E Hosted ${tag}`, answers: answersFor(docs4) })
+  assertEq('visitors/a-required-host-is-required', 400, noHost.status, noHost.text.slice(0, 200))
+  await scan(reader.token, adminCard)
+  const hostTap = (await takeTap()).json?.data
+  const hosted = await visit({ name: `E2E Hosted ${tag}`, answers: answersFor(docs4), host_tap_id: hostTap?.id })
+  assertEq('visitors/a-hosted-visit', 201, hosted.status, hosted.text.slice(0, 300))
+  const hostedRec = (await GET(`/api/admin/visitors/visits/${hosted.json?.data?.visit_id}`, as(admin))).json?.data
+  assertEq('visitors/the-host-is-recorded', admin.user.id, hostedRec?.host_user_id)
+  await PATCH(`/api/admin/visitors/kiosks/${kioskId}`, { ...as(admin), body: { host_tap: 'off' } })
+  const tapAudit = await GET('/api/admin/audit-logs?event_type=visitor_kiosk_tap&per_page=50', as(admin))
+  ok('visitors/taps-audited', (tapAudit.json?.data ?? []).filter((r) => r.event_data?.kiosk_id === kioskId).length >= 4, JSON.stringify(tapAudit.json?.data?.length))
 
   // --- part 6: reading the visits ------------------------------------------
   const notReader = await GET('/api/admin/visitors/visits', as(member))
