@@ -561,3 +561,9 @@ key_rotation_days = 90
 # The notification relay (#226): how many messages one app may send.
 notify_per_member_per_hour = 30
 notify_per_app_per_hour = 1000
+
+# The visitor kiosk (#256): guests read and agree to the space's documents --
+# the guest expectations, a liability waiver, image consent -- written under
+# Admin, Visitors. Off unless enabled.
+[visitors]
+enabled = false

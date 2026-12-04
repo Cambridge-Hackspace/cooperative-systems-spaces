@@ -3,9 +3,9 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 /**
- * Two components render server-produced HTML with `v-html`, and the lint rule
- * that would object is disabled inline in both. That is defensible exactly
- * once: while the server never emits attacker-controlled markup.
+ * Three components render server-produced HTML with `v-html`, and the lint
+ * rule that would object is disabled inline in each. That is defensible
+ * exactly once: while the server never emits attacker-controlled markup.
  *
  * - `PageViewer.vue` renders wiki and site pages, rendered by comrak in
  *   `server/src/pages.rs` with `markdown_to_html(&raw, &Options::default())`.
@@ -13,6 +13,11 @@ import { describe, expect, it } from 'vitest'
  *   written by anybody who can edit a shared Google Calendar. Those are taken
  *   apart in `server/src/calendar/description.rs` and re-rendered; that module
  *   enables the `autolink` extension, so its options are not `default()`.
+ * - `VisitorDocumentsManagement.vue` previews the documents visitors agree to
+ *   at the visitor kiosk (#256), rendered by comrak in
+ *   `server/src/visitor_documents.rs` with `Options::default()`. The kiosk
+ *   shows the same HTML, so a passthrough there would run in front of every
+ *   guest, not only an admin.
  *
  * Either way the load-bearing setting is comrak's raw-HTML passthrough, which
  * defaults to off. Turning it on -- a one-word change, and the obvious thing
@@ -47,6 +52,7 @@ const RENDERING_SOURCES = [
   '../server/src/calendar/description.rs',
   '../server/src/calendar/ics.rs',
   '../server/src/calendar.rs',
+  '../server/src/visitor_documents.rs',
 ]
 
 /** How comrak has spelled "pass raw HTML through" across versions. */
@@ -61,6 +67,16 @@ describe('the server never asks comrak to pass raw HTML through', () => {
       source,
       'markdown_to_html is no longer called in pages.rs -- find where markdown ' +
         'is rendered now and point this check at it'
+    ).toContain('markdown_to_html(')
+    expect(source).toContain('&Options::default()')
+  })
+
+  it("renders the visitor kiosk's documents with default options", () => {
+    const source = read('../server/src/visitor_documents.rs')
+    expect(
+      source,
+      'visitor documents are no longer rendered in visitor_documents.rs -- find ' +
+        'where they are rendered now and point this check at it'
     ).toContain('markdown_to_html(')
     expect(source).toContain('&Options::default()')
   })
@@ -117,6 +133,7 @@ describe('the server never asks comrak to pass raw HTML through', () => {
     // rather than left standing as a rule nobody remembers the reason for.
     expect(read('src/components/PageViewer.vue')).toContain('v-html="page.html_content"')
     expect(read('src/components/CalendarEvents.vue')).toContain('v-html="event.description_html"')
+    expect(read('src/components/VisitorDocumentsManagement.vue')).toContain('v-html="previewHtml"')
   })
 
   it('names a spelling that the pinned comrak actually has', () => {

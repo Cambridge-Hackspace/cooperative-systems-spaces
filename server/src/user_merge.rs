@@ -69,6 +69,10 @@ pub const PLAIN: &[(&str, &str)] = &[
     ("user_stripe_customers", "user_id"),
     ("user_tool_training", "trainer_id"),
     ("user_training_progress", "instructor_id"),
+    // #256. The versions are otherwise immutable; their trigger lets
+    // created_by alone change, for this and for ON DELETE SET NULL.
+    ("visitor_document_versions", "created_by"),
+    ("visitor_documents", "created_by"),
     ("webhook_auth_headers", "created_by"),
     ("webhooks", "created_by"),
 ];

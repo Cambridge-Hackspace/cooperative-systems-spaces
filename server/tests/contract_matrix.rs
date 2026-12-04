@@ -413,9 +413,13 @@ async fn the_offline_device_surface_is_exactly_this_narrow() {
     // handler), all Auth.
     // 234 = 232 + #226's two: a member's notification choices, read and
     // changed (Auth).
-    assert_eq!(jwt_routes, 234, "JWT-authenticated routes");
+    // 240 = 234 + #256's six visitor-document routes (Auth, with
+    // visitor_documents.manage checked in the handler): list, create, preview,
+    // change, and a document's versions read and published. The public read of
+    // the current versions is Public, and not counted here.
+    assert_eq!(jwt_routes, 240, "JWT-authenticated routes");
     assert_eq!(CREDS.iter().filter(|c| c.shape_only).count(), 3);
-    assert_eq!(asserted_pairs(), 234 * 7 + (20 + 6) * 3);
+    assert_eq!(asserted_pairs(), 240 * 7 + (20 + 6) * 3);
 
     // And the rows that are *not* asserted here have somewhere to be. They are
     // the live-database tier's: a device or session token can only be rejected

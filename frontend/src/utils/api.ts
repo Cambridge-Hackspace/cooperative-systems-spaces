@@ -597,6 +597,36 @@ export const oauthAdminApi = withErrorGuard({
   },
 })
 
+/** #256: the documents visitors read and agree to at the visitor kiosk. */
+export const visitorDocumentsApi = withErrorGuard({
+  list() {
+    return apiClient.get<import('@/types').VisitorDocument[]>('/admin/visitors/documents')
+  },
+  create(body: import('@/types').VisitorDocumentCreate) {
+    return apiClient.post<import('@/types').VisitorDocument>('/admin/visitors/documents', body)
+  },
+  update(id: string, body: import('@/types').VisitorDocumentUpdate) {
+    return apiClient.patch<import('@/types').VisitorDocument>(
+      `/admin/visitors/documents/${id}`,
+      body
+    )
+  },
+  versions(id: string) {
+    return apiClient.get<import('@/types').VisitorDocumentVersion[]>(
+      `/admin/visitors/documents/${id}/versions`
+    )
+  },
+  publish(id: string, body: { title: string; kind: string; body: string }) {
+    return apiClient.post<import('@/types').VisitorDocumentVersion>(
+      `/admin/visitors/documents/${id}/versions`,
+      body
+    )
+  },
+  preview(body: string) {
+    return apiClient.post<{ html: string }>('/admin/visitors/documents/preview', { body })
+  },
+})
+
 export const resourcesApi = withErrorGuard({
   /** #228: every resource's administrator-set attributes. */
   list() {

@@ -252,6 +252,7 @@ pub const ROUTES: &[R] = &[
     R("POST", "/api/profiles/config/rollback/00000000-0000-4000-8000-000000000001", Guard::Admin), // profiles::rollback_profile_config
     R("GET", "/api/profiles/config/versions", Guard::Admin), // profiles::list_profile_config_versions
     R("GET", "/api/public/home-links", Guard::Public), // home_links::list_links_public
+    R("GET", "/api/public/visitor-documents", Guard::Public), // visitors::current_documents (#256): what guests agree to, public on purpose
     R("GET", "/api/public/schedules", Guard::Public), // schedules::list_schedules_public
     R("GET", "/api/schedules", Guard::Auth), // schedules::list_schedules_member
     R("GET", "/api/schedules/00000000-0000-4000-8000-000000000001", Guard::Auth), // schedules::get_schedule_member
@@ -275,6 +276,13 @@ pub const ROUTES: &[R] = &[
     R("DELETE", "/api/admin/oauth/clients/00000000-0000-4000-8000-000000000001", Guard::Auth), // oidc::delete_client
     R("POST", "/api/admin/oauth/clients/00000000-0000-4000-8000-000000000001/secret", Guard::Auth), // oidc::rotate_secret
     R("POST", "/api/admin/oauth/keys/rotate", Guard::Auth), // oidc::rotate_keys
+    // #256: the documents visitors agree to at the visitor kiosk.
+    R("GET", "/api/admin/visitors/documents", Guard::Auth), // visitors::list_documents: AuthUser + visitor_documents.manage in the handler
+    R("POST", "/api/admin/visitors/documents", Guard::Auth), // visitors::create_document
+    R("POST", "/api/admin/visitors/documents/preview", Guard::Auth), // visitors::preview_document
+    R("PATCH", "/api/admin/visitors/documents/00000000-0000-4000-8000-000000000001", Guard::Auth), // visitors::update_document
+    R("GET", "/api/admin/visitors/documents/00000000-0000-4000-8000-000000000001/versions", Guard::Auth), // visitors::list_versions
+    R("POST", "/api/admin/visitors/documents/00000000-0000-4000-8000-000000000001/versions", Guard::Auth), // visitors::publish_version
     R("GET", "/api/oauth/jwks", Guard::Public), // oidc::jwks (#225)
     R("GET", "/api/oauth/authorize", Guard::Public), // oidc::authorize
     R("GET", "/api/oauth/requests/00000000-0000-4000-8000-000000000001", Guard::Auth), // oidc::request_info

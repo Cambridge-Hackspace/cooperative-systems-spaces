@@ -1013,6 +1013,7 @@ diesel::joinable!(notification_messages -> oauth_clients (client_id));
 diesel::joinable!(doors -> resources (id));
 diesel::joinable!(resource_sessions -> resources (resource_id));
 diesel::joinable!(home_links -> users (created_by));
+diesel::joinable!(visitor_document_versions -> visitor_documents (document_id));
 diesel::joinable!(access_rules -> resources (resource_id));
 diesel::joinable!(door_access_events -> doors (door_id));
 diesel::joinable!(door_access_events -> users (user_id));
@@ -1185,6 +1186,34 @@ diesel::table! {
 }
 
 diesel::table! {
+    visitor_documents (id) {
+        id -> Uuid,
+        slug -> Text,
+        position -> Int4,
+        agreement_days -> Nullable<Int4>,
+        retired_at -> Nullable<Timestamptz>,
+        created_by -> Nullable<Uuid>,
+        created_at -> Timestamptz,
+        updated_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    visitor_document_versions (id) {
+        id -> Uuid,
+        document_id -> Uuid,
+        version -> Int8,
+        title -> Text,
+        kind -> Text,
+        body_markdown -> Text,
+        body_html -> Text,
+        sha256 -> Text,
+        created_by -> Nullable<Uuid>,
+        created_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     oauth_consents (user_id, client_id) {
         user_id -> Uuid,
         client_id -> Uuid,
@@ -1264,4 +1293,6 @@ diesel::allow_tables_to_appear_in_same_query!(
     notification_kinds,
     notification_preferences,
     notification_messages,
+    visitor_documents,
+    visitor_document_versions,
 );

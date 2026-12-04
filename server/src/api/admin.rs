@@ -95,6 +95,8 @@ pub fn admin_routes() -> Router<AppState> {
         .nest("/tool-tiers", crate::api::tool_tiers::admin_routes())
         .nest("/schedules", crate::api::schedules::admin_routes())
         .nest("/home-links", crate::api::home_links::admin_routes())
+        // #256: the documents visitors agree to at the visitor kiosk.
+        .nest("/visitors", crate::api::visitors::admin_routes())
 }
 
 // ---- User <-> role assignment (#65 Phase 3) --------------------------------

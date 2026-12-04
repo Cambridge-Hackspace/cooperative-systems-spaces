@@ -7823,3 +7823,206 @@ impl DatabaseManager {
             .map_err(DatabaseError::Diesel)
     }
 }
+
+// ---------------------------------------------------------------------------
+// Visitor documents (#256)
+// ---------------------------------------------------------------------------
+
+/// A version about to be published: everything a visitor will be shown and
+/// asked, already checked, rendered and digested by the caller.
+pub struct VisitorDocumentText {
+    pub title: String,
+    pub kind: String,
+    pub body_markdown: String,
+    pub body_html: String,
+    pub sha256: String,
+}
+
+impl DatabaseManager {
+    /// Make a document with its first version, together: a document with no
+    /// version would be one the kiosk had nothing to show for.
+    pub fn create_visitor_document(
+        &self,
+        doc: &crate::models::NewVisitorDocument,
+        text: VisitorDocumentText,
+    ) -> Result<
+        (
+            crate::models::VisitorDocument,
+            crate::models::VisitorDocumentVersion,
+        ),
+        DatabaseError,
+    > {
+        use crate::schema::{visitor_document_versions, visitor_documents};
+        let mut conn = self.get_connection()?;
+        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            let made: crate::models::VisitorDocument =
+                diesel::insert_into(visitor_documents::table)
+                    .values(doc)
+                    .returning(crate::models::VisitorDocument::as_returning())
+                    .get_result(conn)?;
+            let first: crate::models::VisitorDocumentVersion =
+                diesel::insert_into(visitor_document_versions::table)
+                    .values(&crate::models::NewVisitorDocumentVersion {
+                        document_id: made.id,
+                        version: 1,
+                        title: text.title,
+                        kind: text.kind,
+                        body_markdown: text.body_markdown,
+                        body_html: text.body_html,
+                        sha256: text.sha256,
+                        created_by: doc.created_by,
+                    })
+                    .returning(crate::models::VisitorDocumentVersion::as_returning())
+                    .get_result(conn)?;
+            Ok((made, first))
+        })
+        .map_err(DatabaseError::Diesel)
+    }
+
+    /// Publish a new version of a document: one past its highest. The
+    /// document's row is locked first, so two admins saving at once get
+    /// consecutive versions rather than one of them a conflict.
+    pub fn publish_visitor_document_version(
+        &self,
+        document: uuid::Uuid,
+        text: VisitorDocumentText,
+        creator: Option<uuid::Uuid>,
+    ) -> Result<crate::models::VisitorDocumentVersion, DatabaseError> {
+        use crate::schema::{visitor_document_versions, visitor_documents};
+        let mut conn = self.get_connection()?;
+        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            visitor_documents::table
+                .find(document)
+                .select(visitor_documents::id)
+                .for_update()
+                .first::<uuid::Uuid>(conn)?;
+            let current: Option<i64> = visitor_document_versions::table
+                .filter(visitor_document_versions::document_id.eq(document))
+                .select(diesel::dsl::max(visitor_document_versions::version))
+                .first(conn)?;
+            let published = diesel::insert_into(visitor_document_versions::table)
+                .values(&crate::models::NewVisitorDocumentVersion {
+                    document_id: document,
+                    version: current.unwrap_or(0) + 1,
+                    title: text.title,
+                    kind: text.kind,
+                    body_markdown: text.body_markdown,
+                    body_html: text.body_html,
+                    sha256: text.sha256,
+                    created_by: creator,
+                })
+                .returning(crate::models::VisitorDocumentVersion::as_returning())
+                .get_result(conn)?;
+            diesel::update(visitor_documents::table.find(document))
+                .set(visitor_documents::updated_at.eq(chrono::Utc::now()))
+                .execute(conn)?;
+            Ok(published)
+        })
+        .map_err(DatabaseError::Diesel)
+    }
+
+    pub fn get_visitor_document(
+        &self,
+        document: uuid::Uuid,
+    ) -> Result<crate::models::VisitorDocument, DatabaseError> {
+        use crate::schema::visitor_documents;
+        let mut conn = self.get_connection()?;
+        visitor_documents::table
+            .find(document)
+            .select(crate::models::VisitorDocument::as_select())
+            .first(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    pub fn update_visitor_document(
+        &self,
+        document: uuid::Uuid,
+        changes: &crate::models::UpdateVisitorDocument,
+    ) -> Result<crate::models::VisitorDocument, DatabaseError> {
+        use crate::schema::visitor_documents;
+        let mut conn = self.get_connection()?;
+        diesel::update(visitor_documents::table.find(document))
+            .set(changes)
+            .returning(crate::models::VisitorDocument::as_returning())
+            .get_result(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Every document with its current version, in the order the kiosk
+    /// shows them: retired ones too when `with_retired`.
+    pub fn list_visitor_documents(
+        &self,
+        with_retired: bool,
+    ) -> Result<
+        Vec<(
+            crate::models::VisitorDocument,
+            crate::models::VisitorDocumentVersion,
+        )>,
+        DatabaseError,
+    > {
+        use crate::schema::{visitor_document_versions, visitor_documents};
+        let mut conn = self.get_connection()?;
+        let mut docs = visitor_documents::table
+            .select(crate::models::VisitorDocument::as_select())
+            .order((
+                visitor_documents::position.asc(),
+                visitor_documents::slug.asc(),
+            ))
+            .into_boxed();
+        if !with_retired {
+            docs = docs.filter(visitor_documents::retired_at.is_null());
+        }
+        let docs: Vec<crate::models::VisitorDocument> =
+            docs.load(&mut conn).map_err(DatabaseError::Diesel)?;
+        let current: Vec<crate::models::VisitorDocumentVersion> = visitor_document_versions::table
+            .distinct_on(visitor_document_versions::document_id)
+            .order((
+                visitor_document_versions::document_id,
+                visitor_document_versions::version.desc(),
+            ))
+            .select(crate::models::VisitorDocumentVersion::as_select())
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)?;
+        let mut by_doc: std::collections::HashMap<
+            uuid::Uuid,
+            crate::models::VisitorDocumentVersion,
+        > = current.into_iter().map(|v| (v.document_id, v)).collect();
+        // Every document is made with a version, in one transaction, so none
+        // is without; one that were would be left out rather than shown blank.
+        Ok(docs
+            .into_iter()
+            .filter_map(|d| by_doc.remove(&d.id).map(|v| (d, v)))
+            .collect())
+    }
+
+    /// A document's current version: its highest. Not found, as a 404, for
+    /// a document that is not there.
+    pub fn current_visitor_document_version(
+        &self,
+        document: uuid::Uuid,
+    ) -> Result<crate::models::VisitorDocumentVersion, DatabaseError> {
+        use crate::schema::visitor_document_versions;
+        let mut conn = self.get_connection()?;
+        visitor_document_versions::table
+            .filter(visitor_document_versions::document_id.eq(document))
+            .order(visitor_document_versions::version.desc())
+            .select(crate::models::VisitorDocumentVersion::as_select())
+            .first(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// A document's versions, newest first.
+    pub fn list_visitor_document_versions(
+        &self,
+        document: uuid::Uuid,
+    ) -> Result<Vec<crate::models::VisitorDocumentVersion>, DatabaseError> {
+        use crate::schema::visitor_document_versions;
+        let mut conn = self.get_connection()?;
+        visitor_document_versions::table
+            .filter(visitor_document_versions::document_id.eq(document))
+            .order(visitor_document_versions::version.desc())
+            .select(crate::models::VisitorDocumentVersion::as_select())
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+}

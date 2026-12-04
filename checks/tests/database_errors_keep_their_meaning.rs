@@ -154,6 +154,9 @@ const BUDGET: &[(&str, usize)] = &[
     // converted from a `DatabaseError`, so a legitimate 500 still spends from
     // it; that coarseness is deliberate, since the alternative is a check that
     // can be sidestepped by laundering the error through another type first.
+    // #256: none. Every database error goes through `ApiError::from`, so a
+    // document that is not there is a 404 and a name already taken a 409.
+    ("visitors.rs", 0),
     ("users.rs", 3),
     ("webhooks.rs", 0),
     // The RBAC admin API (#65 Phase 3) maps every database failure through

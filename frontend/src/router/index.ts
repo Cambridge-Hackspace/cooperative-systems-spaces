@@ -245,6 +245,16 @@ const router = createRouter({
       },
     },
     {
+      // #256: the documents visitors read and agree to at the visitor kiosk.
+      path: '/admin/visitors',
+      name: 'admin-visitors',
+      component: () => import('@/components/VisitorDocumentsManagement.vue'),
+      meta: {
+        requiresAuth: true,
+        requiredRole: UserRole.Admin,
+      },
+    },
+    {
       // #225: an app asked CS:S to sign this member in. Signed-out visitors are
       // sent to /login and brought back here.
       path: '/oauth/consent/:id',

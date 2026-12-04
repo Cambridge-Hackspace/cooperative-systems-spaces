@@ -1626,6 +1626,17 @@ pub struct AppConfig {
     /// CS:S as an OpenID Connect provider (#225)
     #[serde(default)]
     pub oidc: OidcConfig,
+    /// The visitor kiosk (#256)
+    #[serde(default)]
+    pub visitors: VisitorsConfig,
+}
+
+/// The visitor kiosk (#256): guests read and agree to the space's documents,
+/// sign, and get a name label. Off unless enabled.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VisitorsConfig {
+    pub enabled: bool,
 }
 
 impl Default for AppConfig {
@@ -1659,6 +1670,7 @@ impl Default for AppConfig {
             membership: MembershipConfig::default(),
             tool_billing: ToolBillingConfig::default(),
             oidc: OidcConfig::default(),
+            visitors: VisitorsConfig::default(),
         }
     }
 }
