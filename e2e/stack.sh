@@ -485,16 +485,25 @@ mqtt_pub() {
 # the test is looking for. mosquitto_sub exits non-zero when the window elapses
 # without `-C` being satisfied, which is the normal case here, so the status is
 # deliberately discarded: emptiness is a result, not an error.
+#
+# An optional fourth argument is a message count: the capture then ends as soon
+# as that many have arrived, with <secs> only the deadline. For a window that
+# waits on messages the stage itself caused, where a fixed window races the
+# exec latency of the publishes: on a loaded guest two back-to-back publishes
+# have landed 3.7 s apart, and the signed-wire stage's 4 s hello window closed
+# before the second device's hello was sent.
 mqtt_sub() {
   local topic="$1" secs="$2" out="$3"
+  local -a count=()
+  [[ -n ${4:-} ]] && count=(-C "$4")
   : >"${out}"
   if [[ ${PROVISION} == "external" ]]; then
     command -v mosquitto_sub >/dev/null 2>&1 || return 1
-    mosquitto_sub -h 127.0.0.1 -p "${MQTT_PORT}" -t "${topic}" -W "${secs}" \
+    mosquitto_sub -h 127.0.0.1 -p "${MQTT_PORT}" -t "${topic}" -W "${secs}" "${count[@]}" \
       >"${out}" 2>/dev/null || true
   else
     pm exec "${C_MQTT}" mosquitto_sub -h 127.0.0.1 -p "${MQTT_PORT}" \
-      -t "${topic}" -W "${secs}" >"${out}" 2>/dev/null || true
+      -t "${topic}" -W "${secs}" "${count[@]}" >"${out}" 2>/dev/null || true
   fi
   return 0
 }
@@ -1020,6 +1029,36 @@ edge_logged() {
   local needle="$1"
   collect_edge_log
   grep -q -- "${needle}" "${OUT}/logs/css-edge-live.log" 2>/dev/null
+}
+
+# Is the edge listening on the local request topics yet?
+#
+# The edge connects to the local broker, syncs from the server, and only then
+# subscribes -- and a broker keeps nothing for a subscriber that is not there
+# yet. So a stage that publishes as soon as the syncs are logged can lose its
+# first messages outright: on CI (2026-12-05) the conditions stage's two alive
+# pulses went out 120 ms before the subscription, the edge never heard the
+# plug, and every lease after was refused ModuleOffline. Wait for this before
+# the first publish a stage needs the edge to hear.
+edge_listening() {
+  edge_logged "Subscribed to local resource request topics"
+}
+
+# lease_seen <needle>... -- did the edge publish, within one second, a lease
+# carrying every needle?
+#
+# For waiting until the edge has ACTED on a message rather than merely been
+# sent it. A pulse is credited by the edge's MQTT loop and leases are issued
+# by its own timer, so a lease can go out after the pulse was published and
+# before it was read: the lease stage's window 1b once opened on a tick 40 ms
+# after plug2's pulse that still called plug2 offline. Leases go out twice a
+# second while an edge runs, so a one-second sample always holds some.
+lease_seen() {
+  local sample="${STACK_DIR}/lease-seen.txt"
+  mqtt_sub "resource/lease" 1 "${sample}"
+  awk 'BEGIN { n = ARGC; for (i = 1; i < n; i++) { need[i] = ARGV[i]; delete ARGV[i] }; k = n - 1 }
+    { for (i = 1; i <= k; i++) if (index($0, need[i]) == 0) next; found = 1; exit }
+    END { exit !found }' "$@" <"${sample}"
 }
 
 collect_stack_logs() {

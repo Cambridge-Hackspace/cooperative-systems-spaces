@@ -2301,6 +2301,14 @@ stage_bridge() {
     emit_junit bridge
     return 1
   fi
+  # The syncs are logged before the edge subscribes (see edge_listening); the
+  # bridge's relays and the badge below are only heard after it does.
+  if wait_for "css-edge to subscribe to the request topics" 30 edge_listening; then
+    record_case "bridge/edge-is-listening" ok
+  else
+    record_case "bridge/edge-is-listening" fail \
+      "css-edge never logged its local subscription; nothing published below would reach it"
+  fi
   # The doors are decided from the compiled door snapshot, which the edge must
   # have received before a badge at one means anything (as the lease stage).
   run_node bridge.mjs republish >"${OUT}/logs/bridge-republish.log" 2>&1 || true
@@ -2554,6 +2562,17 @@ stage_conditions() {
     emit_junit conditions
     return 1
   fi
+  # The syncs are logged before the edge subscribes (see edge_listening), so
+  # a pulse sent on the syncs alone can reach nobody.
+  if wait_for "css-edge to subscribe to the request topics" 30 edge_listening; then
+    record_case "conditions/edge-is-listening" ok
+  else
+    record_case "conditions/edge-is-listening" fail \
+      "css-edge never logged its local subscription; nothing published below would reach it"
+    stop_edge
+    emit_junit conditions
+    return 1
+  fi
 
   local tool card plug sensor
   tool="$(cat "${STACK_DIR}/cond-tool")"
@@ -2565,7 +2584,16 @@ stage_conditions() {
   # liveness is not the reason for any refusal below.
   mqtt_pub "resource/request/alive" "{\"device_id\":\"${plug}\"}" || true
   mqtt_pub "resource/request/alive" "{\"device_id\":\"${sensor}\"}" || true
-  sleep 1
+  # And heard, not merely sent: the precondition for every window below,
+  # asserted as itself so a lost pulse fails here and not as five reasons that
+  # say ModuleOffline. Unobserved is the first refusal past the liveness
+  # check, so a lease saying it means both pulses were credited.
+  if wait_for "the edge to credit both pulses" 15 lease_seen "\"device_id\":\"${plug}\"" Unobserved; then
+    record_case "conditions/both-devices-are-heard-from" ok
+  else
+    record_case "conditions/both-devices-are-heard-from" fail \
+      "no lease to the plug got past the liveness check after both alive pulses"
+  fi
 
   # 1. A badge: the session opens, and the plug is refused because door_open
   #    has never been observed. Not offline, not not-in-use: unobserved.
@@ -2716,6 +2744,13 @@ stage_lease() {
     record_case "lease/edge-synced-the-resource-policy" fail \
       "css-edge never logged a resource policy sync; every local decision below is from the aliases or nothing"
   fi
+  # The syncs are logged before the edge subscribes (see edge_listening).
+  if wait_for "css-edge to subscribe to the request topics" 30 edge_listening; then
+    record_case "lease/edge-is-listening" ok
+  else
+    record_case "lease/edge-is-listening" fail \
+      "css-edge never logged its local subscription; nothing published below would reach it"
+  fi
 
   # Written as plain files by the setup driver rather than parsed out of its
   # JSON here: a shell JSON reader is a dependency and a bug surface, and these
@@ -2744,6 +2779,8 @@ stage_lease() {
 
   # One power report, naming the device. This is the liveness ingest: without
   # it a fail_off binding looks permanently silent and is refused forever.
+  local reported
+  reported="$(timeline_lines "${timeline}")"
   mqtt_pub "resource/request/power" \
     "{\"resource\":\"${tool}\",\"device_id\":\"${dev}\",\"draw_now\":0.0}" || true
 
@@ -2751,6 +2788,18 @@ stage_lease() {
   # the ONLY silent fail_off binding in that window and its refusal can name
   # it. The second plug's own liveness is not what 1b is about.
   mqtt_pub "resource/request/alive" "{\"device_id\":\"${plug2}\"}" || true
+
+  # Both credited before 1b opens. Sent is not heard: a lease 40 ms after the
+  # pulse once still called plug2 offline (stack.sh lease_seen). The modules
+  # are checked plug, plug2, sensor, so the first lease naming the sensor
+  # means the two before it were credited.
+  if timeline_wait "the plugs to be credited" 15 "${timeline}" "${reported}" resource/lease \
+    "\"device_id\":\"${dev}\"" 'lease sensor' >/dev/null; then
+    record_case "lease/both-plugs-are-heard-from-before-1b" ok
+  else
+    record_case "lease/both-plugs-are-heard-from-before-1b" fail \
+      "no lease after the power report and plug2's pulse named the sensor as the silent module"
+  fi
 
   # Window 1b (#170): the plug has reported, and the answer must STILL be no,
   # because the fail_off SENSOR on the same tool has not. This is the
@@ -2762,7 +2811,19 @@ stage_lease() {
   # The pulse. A sensor cannot send a power report -- it has no power -- so this
   # is the only way it can be heard from, and the only way a fail_off binding on
   # a non-power device can ever be satisfied.
+  local pulsed
+  pulsed="$(timeline_lines "${timeline}")"
   mqtt_pub "resource/request/alive" "{\"device_id\":\"${sensor}\"}" || true
+
+  # Credited before 1c opens, for the same reason. NotInUse is the first
+  # refusal past liveness and the interlocks, so it says the sensor was heard.
+  if timeline_wait "the sensor to be credited" 15 "${timeline}" "${pulsed}" resource/lease \
+    "\"device_id\":\"${dev}\"" NotInUse >/dev/null; then
+    record_case "lease/the-sensor-is-heard-from-before-1c" ok
+  else
+    record_case "lease/the-sensor-is-heard-from-before-1c" fail \
+      "no lease after the sensor's pulse got past the liveness check"
+  fi
 
   # Window 1c (#179): every module alive, every interlock satisfied, and NOBODY
   # signed on. The answer must still be no, with NotInUse.
@@ -2969,7 +3030,9 @@ stage_lease() {
   if [[ -s "${STACK_DIR}/signedwire-tool" ]]; then
     run_node signedwire.mjs alive >"${OUT}/logs/signedwire-alive.log" 2>&1 || true
     absorb_driver_cases || true
-    mqtt_sub "resource/hello" 4 "${STACK_DIR}/signedwire-hello.txt" &
+    # Until both hellos are in, not for a fixed time (mqtt_sub's count): one
+    # per reader, each from its own publish.
+    mqtt_sub "resource/hello" 20 "${STACK_DIR}/signedwire-hello.txt" 2 &
     local sw_hello=$!
     sleep 1
     mqtt_pub "resource/request/alive" "$(cat "${STACK_DIR}/signedwire-alive.json")" || true
