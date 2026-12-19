@@ -503,7 +503,9 @@ pub struct RegistrationChallengeConfig {
     pub throttle_seconds: u32,
     /// Enable the terms of service checkbox
     pub terms_of_service_checkbox: bool,
-    /// Terms of service markdown text to display to users
+    /// Text shown beside the terms checkbox, as plain text: the form escapes
+    /// it (#120) and adds its own link to /terms, so HTML or markdown here
+    /// shows literally. The `_md` name is historical.
     pub terms_of_service_md: String,
     /// Enable ReCaptcha-Style Challenges
     pub recaptcha_enabled: bool,
@@ -523,7 +525,7 @@ impl Default for RegistrationChallengeConfig {
             throttle_attempts: 5,
             throttle_seconds: 300,
             terms_of_service_checkbox: true,
-            terms_of_service_md: "By registering, you agree to the <a href=\"/terms\" target=\"_blank\" class=\"link link-primary\">terms of service</a>".to_string(),
+            terms_of_service_md: "By registering, you agree to the terms of service.".to_string(),
             recaptcha_enabled: false,
             recaptcha_site_key: String::new(),
             recaptcha_secret_key: String::new(),

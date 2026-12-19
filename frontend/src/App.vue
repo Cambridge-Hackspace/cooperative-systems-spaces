@@ -2,9 +2,9 @@
   <div id="app" class="min-h-screen bg-base-100">
     <!-- Navigation: not on a bare page, such as the visitor kiosk (#256) -->
     <nav v-if="!bare" class="navbar bg-base-300 shadow-lg">
-      <div class="navbar-start">
+      <div class="navbar-start w-auto shrink-0">
         <div class="dropdown">
-          <div tabindex="0" role="button" class="btn btn-ghost lg:hidden">
+          <div tabindex="0" role="button" class="btn btn-ghost xl:hidden">
             <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path
                 stroke-linecap="round"
@@ -62,7 +62,7 @@
         </router-link>
       </div>
 
-      <div class="navbar-center hidden lg:flex">
+      <div class="navbar-center hidden xl:flex flex-1 justify-center">
         <ul class="menu menu-horizontal px-1">
           <li>
             <router-link to="/" :class="{ active: $route.name === 'home' }">Home</router-link>
@@ -139,7 +139,7 @@
         </ul>
       </div>
 
-      <div class="navbar-end">
+      <div class="navbar-end w-auto shrink-0 ml-auto">
         <div v-if="!authStore.isAuthenticated" class="flex gap-2">
           <router-link to="/login" class="btn btn-ghost btn-sm">Login</router-link>
           <router-link to="/register" class="btn btn-primary btn-sm">Register</router-link>
