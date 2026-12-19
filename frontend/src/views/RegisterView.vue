@@ -134,6 +134,16 @@
                    enhancement -- not a reason to keep executing raw input. -->
               <span class="label-text ml-3">{{ challengeConfig?.terms_of_service_md }}</span>
             </label>
+            <!-- The link lives here, not in the config text: the text renders as
+                 plain text (above), so a link written into it would show as raw
+                 markup. Kept outside the <label> so following it never toggles
+                 the checkbox. -->
+            <router-link
+              to="/terms"
+              target="_blank"
+              class="link link-primary text-sm ml-9 terms-link"
+              >Read the terms of service</router-link
+            >
           </div>
 
           <!-- reCAPTCHA placeholder (would need reCAPTCHA library integration) -->

@@ -51,8 +51,9 @@ throttle_attempts = 3
 throttle_seconds = 180
 # Enable the terms of service checkbox
 terms_of_service_checkbox = true
-# The TOS markdown
-terms_of_service_md = "By registering, you agree to our [Terms of Service](https://example.com/terms) and [Privacy Policy](https://example.com/privacy)."
+# The text beside the terms checkbox. Shown as plain text (no HTML or markdown);
+# the form adds its own link to /terms under it.
+terms_of_service_md = "By registering, you agree to the terms of service."
 # Enable the recaptcha integration
 recaptcha_enabled = false
 # site key

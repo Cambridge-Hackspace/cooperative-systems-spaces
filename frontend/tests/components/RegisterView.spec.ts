@@ -87,4 +87,17 @@ describe('terms-of-service rendering', () => {
     expect(w.find('b').exists()).toBe(false)
     expect((window as unknown as { __xss_fired?: boolean }).__xss_fired).toBeUndefined()
   })
+
+  // With the text escaped, the link to the terms can't come from the config
+  // (the old default's <a> showed as raw markup); the form supplies it.
+  it('links to the terms page itself', async () => {
+    fetchMock.mockReturnValue(registrationConfig())
+    const w = mountView()
+    await flushPromises()
+
+    const link = w.find('a.terms-link')
+    expect(link.exists()).toBe(true)
+    expect(link.attributes('to')).toBe('/terms')
+    expect(link.text()).toBe('Read the terms of service')
+  })
 })
