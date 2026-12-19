@@ -182,21 +182,27 @@ const ECHO_ONLY: &[(&str, &str)] = &[
 /// the token, so the check passed over a mailer that ignored the setting
 /// entirely. A scan that reads an error message as evidence of the behavior the
 /// message describes is exactly as wrong as one that reads a comment that way.
+///
+/// Comments and strings are stripped in one pass, because each decides what
+/// the other is. An earlier version cut every line at its first `//` before
+/// looking for strings, so `site_url: "http://localhost:4399"` lost its closing
+/// quote and every quote after it in config.rs paired off one out. Whether that
+/// landed on code or on literals was luck: replacing one string literal (the
+/// terms-of-service default) flipped it, and `pub password_reset_enabled: bool`
+/// was swallowed as "string content".
 fn code(rel: &str) -> String {
-    let no_comments = read(rel)
-        .lines()
-        .map(|line| line.split("//").next().unwrap_or("").to_string())
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    // A deliberately simple literal stripper: it tracks escapes so `\"` does not
-    // end a string, and does not attempt raw strings. Anything it cannot parse
+    // A deliberately simple lexer: it tracks escapes so `\"` does not end a
+    // string, passes char literals such as `'"'` through so their quote does
+    // not open one, and does not attempt raw strings. Anything it cannot parse
     // it leaves alone, and the length guards below catch a stripper that ate
     // the file.
-    let mut out = String::with_capacity(no_comments.len());
+    let src: Vec<char> = read(rel).chars().collect();
+    let mut out = String::with_capacity(src.len());
     let mut in_string = false;
     let mut escaped = false;
-    for c in no_comments.chars() {
+    let mut i = 0;
+    while i < src.len() {
+        let c = src[i];
         if in_string {
             if escaped {
                 escaped = false;
@@ -206,12 +212,27 @@ fn code(rel: &str) -> String {
                 in_string = false;
                 out.push('"');
             }
+        } else if c == '/' && src.get(i + 1) == Some(&'/') {
+            // A line comment runs to the newline, which is kept.
+            while i < src.len() && src[i] != '\n' {
+                i += 1;
+            }
+            continue;
         } else if c == '"' {
             in_string = true;
             out.push('"');
+        } else if c == '\'' && src.get(i + 2) == Some(&'\'') {
+            out.extend(&src[i..i + 3]);
+            i += 3;
+            continue;
+        } else if c == '\'' && src.get(i + 1) == Some(&'\\') && src.get(i + 3) == Some(&'\'') {
+            out.extend(&src[i..i + 4]);
+            i += 4;
+            continue;
         } else {
             out.push(c);
         }
+        i += 1;
     }
     out
 }
