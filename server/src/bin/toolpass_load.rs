@@ -6,13 +6,23 @@
 //! Properties:
 //!   * **Idempotent / re-runnable** — every entity is keyed on a natural id
 //!     (email, external_id, (user,tool), card code, ledger external_reference,
-//!     session source_reference), so a second run is a no-op / upsert, never a
-//!     duplicate. Per *row*, in every phase: the cutover run is a second run
+//!     session source_reference), so a second run is a no-op, never a
+//!     duplicate, and never an overwrite: a row that already exists is left
+//!     exactly as it is. Per *row*, in every phase: the cutover run is a second run
 //!     carrying a superset of the first extract, so a phase that skipped itself
 //!     for already holding data would import none of what it was run for. The
 //!     `toolpass` stack stage is the oracle for that (`e2e/run.sh`).
 //!   * **Transactional** — the whole load is one transaction; `--dry-run` does
 //!     all the work and rolls back, printing the counts it would have committed.
+//!   * **CS:S wins on grants and tiers** — ToolPass stays in use beside CS:S
+//!     until it is retired, so this loader is re-run to carry across what is
+//!     new there. A waiver or tier assignment is therefore only ever *added*:
+//!     one that exists is not touched (an admin may have changed its reason or
+//!     tier in CS:S), and with `--baseline <previous staged.sqlite>` one that
+//!     the previous extract already carried is not offered again at all, which
+//!     is what keeps a grant revoked in CS:S revoked -- revoking deletes the
+//!     row, so "absent" alone cannot tell revoked from never-imported. Without
+//!     `--baseline` every staged grant is offered (the first migration).
 //!   * **No Stripe** — plain Diesel inserts (no `StripeClient`), and it takes
 //!     only a `--database-url`, never the app config, so it cannot read or use a
 //!     Stripe key. Membership/Stripe columns on `users` are left NULL.
@@ -22,12 +32,13 @@
 //! pass (they need a `tool_usage_sessions` idempotency column).
 //!
 //! Usage: `toolpass-load --sqlite <staged.sqlite> --database-url <url>
-//!   --encryption-key <hex> --index-key <hex> --device-pepper <hex> [--dry-run]`
+//!   --encryption-key <hex> --index-key <hex> --device-pepper <hex>
+//!   [--baseline <previous staged.sqlite>] [--dry-run]`
 //!   (keys may also come from CSS_LOAD_ENCRYPTION_KEY / CSS_LOAD_INDEX_KEY /
 //!   CSS_LOAD_DEVICE_PEPPER). Cards are sealed at insert (#108); the loader
 //!   still never reads the app config.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::str::FromStr;
 
@@ -129,6 +140,14 @@ struct SSession {
     tool_tp: String,
     started_at: DateTime<Utc>,
     reported_seconds: Option<BigDecimal>,
+}
+
+/// The (member, tool) pairs an earlier extract already carried, as ToolPass
+/// ids. Read from `--baseline`; empty when none is given.
+#[derive(Default)]
+struct Baseline {
+    waivers: HashSet<(String, String)>,
+    assignments: HashSet<(String, String)>,
 }
 
 struct Staged {
@@ -337,6 +356,26 @@ fn read_staged(path: &str) -> Result<Staged, Box<dyn Error>> {
     })
 }
 
+/// The grant and tier-assignment keys of a previous extract. Only the keys:
+/// what the baseline said about a grant is irrelevant, that it said anything
+/// is what makes the grant CS:S's to keep or revoke from then on.
+fn read_baseline(path: &str) -> Result<Baseline, Box<dyn Error>> {
+    let sq =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut b = Baseline::default();
+    for (table, into) in [
+        ("stg_waivers", &mut b.waivers),
+        ("stg_tier_assignments", &mut b.assignments),
+    ] {
+        let mut st = sq.prepare(&format!("SELECT user_tp_id,tool_tp_id FROM {table}"))?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            into.insert((r.get(0)?, r.get(1)?));
+        }
+    }
+    Ok(b)
+}
+
 #[derive(Default, Debug)]
 struct Counts {
     users: usize,
@@ -374,6 +413,7 @@ fn assign_tier_role(
 fn load(
     conn: &mut PgConnection,
     s: &Staged,
+    baseline: &Baseline,
     cipher: &CardCipher,
 ) -> Result<Counts, diesel::result::Error> {
     let mut c = Counts::default();
@@ -542,12 +582,20 @@ fn load(
         tier_id.insert((t.tool_tp.clone(), t.name.clone()), id);
     }
 
-    // Waivers — the legacy access grants; upsert on (user, tool).
+    // Waivers — the legacy access grants; insert-if-absent on (user, tool),
+    // and not at all if the baseline extract already carried the grant. Counted
+    // by rows actually written, so a dry run reports the delta.
     for w in &s.waivers {
+        if baseline
+            .waivers
+            .contains(&(w.user_tp.clone(), w.tool_tp.clone()))
+        {
+            continue;
+        }
         let (Some(&uid), Some(&tid)) = (user_id.get(&w.user_tp), tool_id.get(&w.tool_tp)) else {
             continue;
         };
-        diesel::insert_into(training_waivers::table)
+        c.waivers += diesel::insert_into(training_waivers::table)
             .values(&NewTrainingWaiver {
                 user_id: uid,
                 tool_id: tid,
@@ -557,24 +605,26 @@ fn load(
                 expires_at: None,
             })
             .on_conflict((training_waivers::user_id, training_waivers::tool_id))
-            .do_update()
-            .set((
-                training_waivers::reason.eq(&w.reason),
-                training_waivers::waived_by.eq(Some(mig_id)),
-            ))
+            .do_nothing()
             .execute(conn)?;
-        c.waivers += 1;
     }
 
-    // Tier assignments — upsert on (user, tool).
+    // Tier assignments — insert-if-absent on (user, tool), under the same
+    // baseline rule as waivers.
     for a in &s.assignments {
+        if baseline
+            .assignments
+            .contains(&(a.user_tp.clone(), a.tool_tp.clone()))
+        {
+            continue;
+        }
         let (Some(&uid), Some(&tid)) = (user_id.get(&a.user_tp), tool_id.get(&a.tool_tp)) else {
             continue;
         };
         let Some(&trid) = tier_id.get(&(a.tool_tp.clone(), a.tier_name.clone())) else {
             continue;
         };
-        diesel::insert_into(tool_tier_assignments::table)
+        c.assignments += diesel::insert_into(tool_tier_assignments::table)
             .values(&NewToolTierAssignment {
                 user_id: uid,
                 tool_id: tid,
@@ -585,13 +635,8 @@ fn load(
                 tool_tier_assignments::user_id,
                 tool_tier_assignments::tool_id,
             ))
-            .do_update()
-            .set((
-                tool_tier_assignments::tier_id.eq(trid),
-                tool_tier_assignments::assigned_by.eq(Some(mig_id)),
-            ))
+            .do_nothing()
             .execute(conn)?;
-        c.assignments += 1;
     }
 
     // Cards — insert-if-absent by (user, blind index). A code may recur across
@@ -798,6 +843,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     let cipher = CardCipher::from_hex(&enc, &idx, &pep)
         .map_err(|e| format!("card keys are invalid: {e}"))?;
     let dry_run = std::env::args().any(|a| a == "--dry-run");
+    let baseline = match arg("--baseline") {
+        Some(path) => {
+            let b = read_baseline(&path).map_err(|e| format!("--baseline {path}: {e}"))?;
+            eprintln!(
+                "baseline: {} grant(s) and {} tier assignment(s) already offered by {path}",
+                b.waivers.len(),
+                b.assignments.len(),
+            );
+            b
+        }
+        None => Baseline::default(),
+    };
 
     eprintln!("reading staged SQLite: {sqlite}");
     let staged = read_staged(&sqlite)?;
@@ -825,7 +882,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // One transaction; --dry-run rolls back via a sentinel error after counting.
     let outcome = conn.transaction::<Counts, diesel::result::Error, _>(|conn| {
-        let counts = load(conn, &staged, &cipher)?;
+        let counts = load(conn, &staged, &baseline, &cipher)?;
         println!(
             "{}counts: {:?}",
             if dry_run { "[dry-run] " } else { "" },
