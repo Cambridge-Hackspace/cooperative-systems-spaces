@@ -54,8 +54,10 @@ const TABLES = {
   stg_tools: 'tp_id',
   stg_cards: 'code',
   stg_tool_tiers: 'name',
-  stg_tier_assignments: 'user_tp_id',
-  stg_waivers: 'user_tp_id',
+  // A grant and a tier assignment are per (member, tool), so that pair is the
+  // identifier; the member alone would call two grants one row.
+  stg_tier_assignments: "user_tp_id || '/' || tool_tp_id",
+  stg_waivers: "user_tp_id || '/' || tool_tp_id",
   stg_ledger: 'ext_ref',
   stg_sessions: 'source_ref',
 }
@@ -74,7 +76,12 @@ const BASE = {
   stg_cards: [['tp-1', 'TPCARD0001', 'active']],
   // "Default Rate" is load-bearing: the loader reads the tier of that name as
   // the tool's own default rate.
-  stg_tool_tiers: [['tpt-1', 'Default Rate', '0.0500']],
+  // "Member Rate" exists so the cutover extract has a different tier to move
+  // `tp-1` onto -- see CUTOVER_CHANGES.
+  stg_tool_tiers: [
+    ['tpt-1', 'Default Rate', '0.0500'],
+    ['tpt-1', 'Member Rate', '0.0200'],
+  ],
   stg_tier_assignments: [['tp-1', 'tpt-1', 'Default Rate']],
   stg_waivers: [['tp-1', 'tpt-1', 'ToolPass legacy grant', '2026-03-04T15:00:00Z']],
   stg_ledger: [
@@ -104,6 +111,14 @@ const BASE = {
 const CUTOVER_ADDS = {
   stg_users: [['tp-3', 'Cleo Toolpass', 'cleo.toolpass@e2e.invalid', 'cleo_toolpass', 'active']],
   stg_cards: [['tp-3', 'TPCARD0003', 'active']],
+  // New grants: one for `tp-2`, a member the first load created with none, and
+  // one for the new member. A loader that only granted to members it had just
+  // created would carry the second and not the first.
+  stg_waivers: [
+    ['tp-2', 'tpt-1', 'ToolPass legacy grant', '2026-09-21T12:00:00Z'],
+    ['tp-3', 'tpt-1', 'ToolPass legacy grant', '2026-09-22T09:20:00Z'],
+  ],
+  stg_tier_assignments: [['tp-2', 'tpt-1', 'Member Rate']],
   stg_ledger: [
     [
       'tp-1',
@@ -132,15 +147,50 @@ const CUTOVER_ADDS = {
   ],
 }
 
+// --- what the cutover scrape says differently about a row it already had ----
+// `tp-1`'s grant on `tpt-1`, reworded, and its tier moved. Once the first load
+// has written that grant and that assignment they are CS:S's: an admin may have
+// edited either there, and ToolPass is run alongside until it is retired. So
+// the stage asserts the database still says what the FIRST extract said. A
+// loader that upserts follows ToolPass instead, and this is the only pair of
+// rows that can tell the two apart -- every other grant here is identical in
+// both extracts, and overwriting a row with itself is invisible.
+//
+// Keyed on the first two columns (member, tool), which is each table's
+// identifier above.
+const CUTOVER_CHANGES = {
+  stg_waivers: [['tp-1', 'tpt-1', 'ToolPass says otherwise now', '2026-03-04T15:00:00Z']],
+  stg_tier_assignments: [['tp-1', 'tpt-1', 'Member Rate']],
+}
+
 /** The rows of one generation: 1 is the first scrape, 2 is the cutover. */
 function rowsFor(generation) {
   const out = {}
   for (const table of Object.keys(TABLES)) {
-    const base = BASE[table] ?? []
+    let base = BASE[table] ?? []
     const adds = generation === 2 ? (CUTOVER_ADDS[table] ?? []) : []
+    if (generation === 2) {
+      const changes = CUTOVER_CHANGES[table] ?? []
+      base = base.map(
+        (row) => changes.find((c) => c[0] === row[0] && c[1] === row[1]) ?? row,
+      )
+    }
     out[table] = [...base, ...adds]
   }
   return out
+}
+
+/** One column of the row `tp-1` holds on `tpt-1`, read back from a fixture. */
+function tp1(path, table, column) {
+  const db = new DatabaseSync(path, { readOnly: true })
+  try {
+    const row = db
+      .prepare(`SELECT ${column} AS v FROM ${table} WHERE user_tp_id = 'tp-1' AND tool_tp_id = 'tpt-1'`)
+      .get()
+    return row === undefined ? undefined : String(row.v)
+  } finally {
+    db.close()
+  }
 }
 
 function write(path, rows) {
@@ -222,12 +272,37 @@ main(async () => {
   // Compared on distinct identifiers, not on row counts: a cutover extract that
   // merely repeated a row it already had would satisfy the row comparison and
   // add nothing for the loader to import.
-  for (const table of ['stg_ledger', 'stg_sessions', 'stg_users', 'stg_cards']) {
+  for (const table of [
+    'stg_ledger',
+    'stg_sessions',
+    'stg_users',
+    'stg_cards',
+    'stg_waivers',
+    'stg_tier_assignments',
+  ]) {
     ok(
       `toolpass/cutover-extract-adds-${table.replace(/^stg_/, '')}`,
       gen2.ids[table].size > gen1.ids[table].size,
       `${table}: ${gen1.ids[table].size} distinct in the first extract and ` +
         `${gen2.ids[table].size} in the cutover, so "the new rows arrived" would assert nothing`,
+    )
+  }
+
+  // And the cutover extract really does disagree with the first about the one
+  // grant and the one tier assignment the stage expects to be left alone. Read
+  // back out of the files: if the two extracts said the same thing, "the row
+  // kept what the first load wrote" would pass against a loader that overwrote
+  // it.
+  for (const [table, column, name] of [
+    ['stg_waivers', 'reason', 'grant'],
+    ['stg_tier_assignments', 'tier_name', 'tier-assignment'],
+  ]) {
+    const before = tp1(paths[1], table, column)
+    const after = tp1(paths[2], table, column)
+    ok(
+      `toolpass/cutover-extract-changes-an-existing-${name}`,
+      before !== undefined && after !== undefined && before !== after,
+      `${table}.${column} for tp-1 on tpt-1 is [${before}] in the first extract and [${after}] in the cutover`,
     )
   }
 

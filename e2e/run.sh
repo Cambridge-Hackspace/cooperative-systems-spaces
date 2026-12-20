@@ -696,7 +696,7 @@ list it froze now overrides the table, and event types added since are dropped"
 }
 
 # ===========================================================================
-# toolpass -- the ToolPass loader (#38), run four times over two extracts
+# toolpass -- the ToolPass loader (#38), run five times over two extracts
 # ===========================================================================
 # `toolpass-load` moves the space's existing membership records -- 469 members,
 # their cards, their ledger and 8,236 usage sessions -- into this schema. It is
@@ -721,6 +721,26 @@ list it froze now overrides the table, and event types added since are dropped"
 #   3. load the cutover extract -- the new rows arrive, including an existing
 #      member's
 #   4. load it again -- nothing arrives, nothing duplicates
+#   5. load it into a second, empty database with the first extract as its
+#      `--baseline` -- only the grants the first extract did not carry arrive
+#
+# Steps 3 to 5 also hold the loader to "CS:S wins" on grants and tier
+# assignments. ToolPass stays in use beside CS:S until it is retired and the
+# loader is re-run to carry across what is new there, so a waiver or a tier
+# assignment may only ever be ADDED. The cutover extract rewords one grant and
+# moves one tier that the first load already wrote (the driver proves the two
+# extracts disagree); after steps 3 and 4 the database must still say what the
+# first extract said. That is insert-if-absent, and the suite's no-SQL-writes
+# rule is why it is shown with ToolPass changing its mind instead of an admin
+# editing the row: to the loader the two are the same thing, an existing row
+# that differs from the extract.
+#
+# Step 5 is the half insert-if-absent cannot give. Revoking a waiver in CS:S
+# DELETES the row, so a revoked grant and a never-imported one look alike and
+# the next run would re-grant it. `--baseline` is the previous extract: a grant
+# it carried has been offered once and is not offered again. An empty database
+# is every such grant revoked at once, which states the property without a
+# write: nothing the baseline carried arrives, everything it did not does.
 #
 # Every row count is asserted twice over, from both sides: against the loader's
 # own `counts:` report (what an operator reads, and what said `sessions: 0`) and
@@ -741,9 +761,20 @@ list it froze now overrides the table, and event types added since are dropped"
 # `dry-run-counts-the-new-sessions`, and both `an-existing-members-new-*-arrived`
 # cases. Against the per-row upsert, none of them do.
 #
+# And for the CS:S-wins cases: with the two conflict clauses put back to
+# `do_update`, ten fire: the `leaves-an-existing-grant-as-first-loaded` and
+# `-tier-as-first-loaded` cases after both the cutover load and the re-load, and
+# the dry-run, cutover and re-load grant and tier-assignment counts. With the
+# baseline ignored, six fire: `baseline-load-reports-only-the-new-grants`,
+# `baseline-load-holds-only-the-new-grants`,
+# `a-grant-the-baseline-carried-is-not-granted-again` and the tier equivalent
+# of each.
+#
 # What this does not prove: anything about the transform that produces the staged
 # SQLite. That is a separate program, outside this repository, and the fixture
-# here is this suite's statement of the schema it must emit.
+# here is this suite's statement of the schema it must emit. Nor that a revoke
+# in CS:S leaves the row absent -- that is `revoke_waiver`'s DELETE, which the
+# `waivers` stage drives through the API; step 5 starts from "absent".
 
 # toolpass_manifest <file> <key> -- one count the fixture driver read back out of
 # the staged SQLite it had just written.
@@ -805,6 +836,7 @@ stage_toolpass() {
 
   local want_users1 want_cards1 want_ledger1 want_sessions1
   local want_users2 want_cards2 want_ledger2 want_sessions2
+  local want_waivers1 want_waivers2 want_assign1 want_assign2
   want_users1="$(toolpass_manifest "${manifest}" gen1.users)"
   want_cards1="$(toolpass_manifest "${manifest}" gen1.cards)"
   want_ledger1="$(toolpass_manifest "${manifest}" gen1.ledger)"
@@ -813,6 +845,17 @@ stage_toolpass() {
   want_cards2="$(toolpass_manifest "${manifest}" gen2.cards)"
   want_ledger2="$(toolpass_manifest "${manifest}" gen2.ledger)"
   want_sessions2="$(toolpass_manifest "${manifest}" gen2.sessions)"
+  want_waivers1="$(toolpass_manifest "${manifest}" gen1.waivers)"
+  want_waivers2="$(toolpass_manifest "${manifest}" gen2.waivers)"
+  want_assign1="$(toolpass_manifest "${manifest}" gen1.tier_assignments)"
+  want_assign2="$(toolpass_manifest "${manifest}" gen2.tier_assignments)"
+
+  # The grant and the tier `tp-1` (Ada) holds on the one migrated tool, as the
+  # database has them. Named queries because four cases read each.
+  local q_ada_reason q_ada_tier q_grants_of
+  q_ada_reason="SELECT w.reason FROM training_waivers w JOIN users u ON u.id = w.user_id WHERE u.email = 'ada.toolpass@e2e.invalid'"
+  q_ada_tier="SELECT t.name FROM tool_tier_assignments a JOIN tool_rate_tiers t ON t.id = a.tier_id JOIN users u ON u.id = a.user_id WHERE u.email = 'ada.toolpass@e2e.invalid'"
+  q_grants_of="SELECT count(*) FROM training_waivers w JOIN users u ON u.id = w.user_id WHERE u.email ="
 
   scratch_db_create "${db}"
 
@@ -849,6 +892,26 @@ stage_toolpass() {
   # second one appearing is a failure rather than a number somebody adjusts.
   assert_eq "toolpass/first-load-wrote-its-users" "$((want_users1 + 1))" \
     "$(sql_ro "SELECT count(*) FROM users" "${db}" | tr -d ' ')"
+  assert_eq "toolpass/first-load-reports-its-grants" "${want_waivers1}" \
+    "$(toolpass_reported "${log1}" waivers)"
+  assert_eq "toolpass/first-load-reports-its-tier-assignments" "${want_assign1}" \
+    "$(toolpass_reported "${log1}" assignments)"
+  assert_eq "toolpass/first-load-wrote-its-grants" "${want_waivers1}" \
+    "$(sql_ro "SELECT count(*) FROM training_waivers" "${db}" | tr -d ' ')"
+  assert_eq "toolpass/first-load-wrote-its-tier-assignments" "${want_assign1}" \
+    "$(sql_ro "SELECT count(*) FROM tool_tier_assignments" "${db}" | tr -d ' ')"
+  # What the first load wrote for the row the cutover extract disagrees about.
+  # Read here, from the database, so the "still as first loaded" cases below
+  # compare against what was there and not against a literal from the fixture.
+  local ada_reason1 ada_tier1
+  ada_reason1="$(sql_ro "${q_ada_reason}" "${db}")"
+  ada_tier1="$(sql_ro "${q_ada_tier}" "${db}")"
+  if [[ -n ${ada_reason1} ]] && [[ -n ${ada_tier1} ]]; then
+    record_case "toolpass/first-load-wrote-the-grant-the-cutover-rewords" ok
+  else
+    record_case "toolpass/first-load-wrote-the-grant-the-cutover-rewords" fail \
+      "reason [${ada_reason1}], tier [${ada_tier1}]: nothing to be left alone"
+  fi
 
   # --- 2. the cutover extract as a dry run, which must write nothing -------
   # The property an operator leans on before committing a load of real member
@@ -870,6 +933,14 @@ stage_toolpass() {
     "$(sql_ro "SELECT count(*) FROM membership_ledger" "${db}" | tr -d ' ')"
   assert_eq "toolpass/dry-run-wrote-no-user" "$((want_users1 + 1))" \
     "$(sql_ro "SELECT count(*) FROM users" "${db}" | tr -d ' ')"
+  # The dry run is what a scheduled sync reports from, so its grant and tier
+  # counts have to be the delta and not the size of the extract.
+  assert_eq "toolpass/dry-run-counts-the-new-grants" \
+    "$((want_waivers2 - want_waivers1))" "$(toolpass_reported "${logdry}" waivers)"
+  assert_eq "toolpass/dry-run-counts-the-new-tier-assignments" \
+    "$((want_assign2 - want_assign1))" "$(toolpass_reported "${logdry}" assignments)"
+  assert_eq "toolpass/dry-run-wrote-no-grant" "${want_waivers1}" \
+    "$(sql_ro "SELECT count(*) FROM training_waivers" "${db}" | tr -d ' ')"
 
   # --- 3. the cutover load -------------------------------------------------
   local log2="${OUT}/logs/toolpass-load-2.log"
@@ -889,6 +960,22 @@ stage_toolpass() {
     "$(sql_ro "SELECT count(*) FROM membership_ledger" "${db}" | tr -d ' ')"
   assert_eq "toolpass/cutover-load-holds-every-user" "$((want_users2 + 1))" \
     "$(sql_ro "SELECT count(*) FROM users" "${db}" | tr -d ' ')"
+  assert_eq "toolpass/cutover-load-reports-only-new-grants" \
+    "$((want_waivers2 - want_waivers1))" "$(toolpass_reported "${log2}" waivers)"
+  assert_eq "toolpass/cutover-load-reports-only-new-tier-assignments" \
+    "$((want_assign2 - want_assign1))" "$(toolpass_reported "${log2}" assignments)"
+  assert_eq "toolpass/cutover-load-holds-every-grant" "${want_waivers2}" \
+    "$(sql_ro "SELECT count(*) FROM training_waivers" "${db}" | tr -d ' ')"
+  assert_eq "toolpass/cutover-load-holds-every-tier-assignment" "${want_assign2}" \
+    "$(sql_ro "SELECT count(*) FROM tool_tier_assignments" "${db}" | tr -d ' ')"
+  # Bruno had no grant after the first load and is not a new member: the grant a
+  # sync exists to carry.
+  assert_eq "toolpass/an-existing-members-new-grant-arrived" "1" \
+    "$(sql_ro "${q_grants_of} 'bruno.toolpass@e2e.invalid'" "${db}" | tr -d ' ')"
+  assert_eq "toolpass/cutover-load-leaves-an-existing-grant-as-first-loaded" \
+    "${ada_reason1}" "$(sql_ro "${q_ada_reason}" "${db}")"
+  assert_eq "toolpass/cutover-load-leaves-an-existing-tier-as-first-loaded" \
+    "${ada_tier1}" "$(sql_ro "${q_ada_tier}" "${db}")"
 
   # The two rows the old code dropped, named individually. A total can be right
   # for the wrong reason; these cannot. `tps-3` and `toolpass:txn:tp-1:3` belong
@@ -932,6 +1019,13 @@ stage_toolpass() {
     "$(sql_ro "SELECT count(*) FROM tool_usage_sessions" "${db}" | tr -d ' ')"
   assert_eq "toolpass/re-load-leaves-the-ledger-total" "${want_ledger2}" \
     "$(sql_ro "SELECT count(*) FROM membership_ledger" "${db}" | tr -d ' ')"
+  assert_eq "toolpass/re-load-reports-no-grant" "0" "$(toolpass_reported "${log3}" waivers)"
+  assert_eq "toolpass/re-load-reports-no-tier-assignment" "0" \
+    "$(toolpass_reported "${log3}" assignments)"
+  assert_eq "toolpass/re-load-leaves-an-existing-grant-as-first-loaded" \
+    "${ada_reason1}" "$(sql_ro "${q_ada_reason}" "${db}")"
+  assert_eq "toolpass/re-load-leaves-an-existing-tier-as-first-loaded" \
+    "${ada_tier1}" "$(sql_ro "${q_ada_tier}" "${db}")"
 
   # --- and the migrated cards are sealed (#108) ----------------------------
   # The loader is the one writer of cards that does not go through the API, so
@@ -943,7 +1037,43 @@ stage_toolpass() {
   assert_eq "toolpass/every-migrated-card-is-sealed" "0" \
     "$(sql_ro "SELECT count(*) FROM user_cards WHERE code_bidx IS NULL OR code_encrypted IS NULL" "${db}" | tr -d ' ')"
 
-  emit_junit toolpass "driver=toolpass.mjs" "database=${db}" "loads=4"
+  # --- 5. the cutover extract into an empty database, behind a baseline ----
+  # See the stage header: this is "a grant revoked in CS:S stays revoked". The
+  # first extract is the baseline, so Ada's grant and tier -- which it carried --
+  # must not arrive although nothing here holds them, and Bruno's and Cleo's,
+  # which it did not carry, must.
+  local db_base="css_e2e_toolpass_baseline"
+  local log4="${OUT}/logs/toolpass-load-baseline.log"
+  scratch_db_create "${db_base}"
+  if run_loader "${db_base}" "${gen2}" --baseline "${gen1}" >"${log4}" 2>&1; then
+    record_case "toolpass/baseline-load-succeeds" ok
+  else
+    record_case "toolpass/baseline-load-succeeds" fail "see logs/$(basename "${log4}")"
+  fi
+  assert_eq "toolpass/baseline-load-reports-only-the-new-grants" \
+    "$((want_waivers2 - want_waivers1))" "$(toolpass_reported "${log4}" waivers)"
+  assert_eq "toolpass/baseline-load-reports-only-the-new-tier-assignments" \
+    "$((want_assign2 - want_assign1))" "$(toolpass_reported "${log4}" assignments)"
+  assert_eq "toolpass/baseline-load-holds-only-the-new-grants" \
+    "$((want_waivers2 - want_waivers1))" \
+    "$(sql_ro "SELECT count(*) FROM training_waivers" "${db_base}" | tr -d ' ')"
+  assert_eq "toolpass/baseline-load-holds-only-the-new-tier-assignments" \
+    "$((want_assign2 - want_assign1))" \
+    "$(sql_ro "SELECT count(*) FROM tool_tier_assignments" "${db_base}" | tr -d ' ')"
+  assert_eq "toolpass/a-grant-the-baseline-carried-is-not-granted-again" "0" \
+    "$(sql_ro "${q_grants_of} 'ada.toolpass@e2e.invalid'" "${db_base}" | tr -d ' ')"
+  assert_eq "toolpass/a-tier-the-baseline-carried-is-not-assigned-again" "" \
+    "$(sql_ro "${q_ada_tier}" "${db_base}")"
+  assert_eq "toolpass/a-grant-the-baseline-did-not-carry-arrives" "1" \
+    "$(sql_ro "${q_grants_of} 'bruno.toolpass@e2e.invalid'" "${db_base}" | tr -d ' ')"
+  # A baseline holds back grants and tier assignments and nothing else: the
+  # member it would have granted to is still created, with her sessions.
+  assert_eq "toolpass/baseline-load-still-holds-every-user" "$((want_users2 + 1))" \
+    "$(sql_ro "SELECT count(*) FROM users" "${db_base}" | tr -d ' ')"
+  assert_eq "toolpass/baseline-load-still-holds-every-session" "${want_sessions2}" \
+    "$(sql_ro "SELECT count(*) FROM tool_usage_sessions" "${db_base}" | tr -d ' ')"
+
+  emit_junit toolpass "driver=toolpass.mjs" "database=${db}" "loads=5"
 }
 
 # ===========================================================================
