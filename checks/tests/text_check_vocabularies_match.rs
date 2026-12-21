@@ -29,6 +29,7 @@ const TOOLS: &str = "server/src/models/tools.rs";
 const RESOURCES: &str = "server/src/models/resources.rs";
 const VISITS: &str = "server/src/visits.rs";
 const PLANS: &str = "server/src/membership_plans.rs";
+const DUES: &str = "server/src/membership_dues.rs";
 
 /// The contents of the last `up.sql`, in diesel's order, containing `needle`.
 ///
@@ -126,7 +127,7 @@ fn quoted(s: &str, q: char) -> BTreeSet<String> {
 /// not all belong to one model: `usage_basis` is a property of a tool, not of a
 /// binding, and putting it in `tool_modules.rs` to satisfy this table would be
 /// the test deciding where production code lives.
-const VOCABULARIES: [(&str, &str, &str, &str); 16] = [
+const VOCABULARIES: [(&str, &str, &str, &str); 17] = [
     // Widened with `edge` by the door-coordinator fold, via a named constraint.
     (
         MODULES,
@@ -223,6 +224,13 @@ const VOCABULARIES: [(&str, &str, &str, &str); 16] = [
         "plan_period",
         "due_period",
         "CREATE TABLE membership_plans",
+    ),
+    // #272: the kinds of per-member dues override.
+    (
+        DUES,
+        "override_kind",
+        "kind",
+        "CREATE TABLE membership_dues_overrides",
     ),
 ];
 

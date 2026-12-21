@@ -200,3 +200,46 @@ pub struct UpdateMembershipPlan {
     pub offered: Option<bool>,
     pub member_role: Option<String>,
 }
+
+/// One member's dues override (#272), live or historical. See
+/// `membership_dues` for what it means for what they owe.
+#[derive(Debug, Clone, Queryable, Selectable, Serialize, Deserialize)]
+#[diesel(table_name = crate::schema::membership_dues_overrides)]
+#[diesel(check_for_backend(diesel::pg::Pg))]
+pub struct MembershipDuesOverride {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    /// `membership_dues::override_kind`.
+    pub kind: String,
+    /// Dues per period for kind `amount`; `None` for an exemption.
+    pub amount: Option<BigDecimal>,
+    pub reason: String,
+    pub set_by: Option<Uuid>,
+    pub ends_at: Option<DateTime<Utc>>,
+    pub revoked_at: Option<DateTime<Utc>>,
+    pub revoked_by: Option<Uuid>,
+    pub created_at: DateTime<Utc>,
+}
+
+impl MembershipDuesOverride {
+    /// What the dues logic needs of a row that is not revoked.
+    pub fn live(&self) -> crate::membership_dues::LiveOverride {
+        crate::membership_dues::LiveOverride {
+            amount: self.amount.clone(),
+            ends_at: self.ends_at,
+        }
+    }
+}
+
+/// An override to record.
+#[derive(Debug, Clone, Insertable)]
+#[diesel(table_name = crate::schema::membership_dues_overrides)]
+#[diesel(check_for_backend(diesel::pg::Pg))]
+pub struct NewMembershipDuesOverride {
+    pub user_id: Uuid,
+    pub kind: String,
+    pub amount: Option<BigDecimal>,
+    pub reason: String,
+    pub set_by: Option<Uuid>,
+    pub ends_at: Option<DateTime<Utc>>,
+}

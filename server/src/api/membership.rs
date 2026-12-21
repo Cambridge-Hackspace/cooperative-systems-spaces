@@ -27,8 +27,9 @@ use crate::{
     auth::{AdminUser, AuthUser},
     membership::{plan_fields_error, plan_terms, MembershipCycleOutcome, MembershipService},
     models::{
-        AuditEventType, LedgerEntryType, MembershipLedgerEntry, MembershipPlan, MembershipSyncRun,
-        NewAuditLog, NewMembershipPlan, UpdateMembershipPlan,
+        AuditEventType, LedgerEntryType, MembershipDuesOverride, MembershipLedgerEntry,
+        MembershipPlan, MembershipSyncRun, NewAuditLog, NewMembershipDuesOverride,
+        NewMembershipPlan, UpdateMembershipPlan,
     },
     AppState,
 };
@@ -64,6 +65,12 @@ pub fn admin_routes() -> Router<AppState> {
         .route("/users/{id}/ledger", get(admin_user_ledger))
         .route("/users/{id}/next-due", post(admin_set_next_due))
         .route("/users/{id}/plan", put(admin_set_user_plan))
+        .route(
+            "/users/{id}/dues-override",
+            get(admin_get_dues_override)
+                .put(admin_set_dues_override)
+                .delete(admin_remove_dues_override),
+        )
         .route("/plans", get(admin_list_plans).post(admin_create_plan))
         .route(
             "/plans/{id}",
@@ -89,6 +96,11 @@ pub struct MembershipView {
     pub has_subscription: bool,
     /// Display label for the member's plan (#270).
     pub plan_name: String,
+    /// What this member owes per period now, to two places (#272): their
+    /// plan's dues, or their own override's. "0.00" when exempt.
+    pub due_amount: String,
+    /// Whether they are exempt from dues now (#272).
+    pub dues_exempt: bool,
 }
 
 /// GET /api/membership -- the authenticated member's own state.
@@ -104,6 +116,23 @@ async fn get_membership(
         .db
         .user_has_permission(u.id, "member.access")
         .map_err(ApiError::from)?;
+    let terms = plan_terms(
+        &state
+            .db
+            .membership_plan_of(u.membership_plan_id)
+            .map_err(ApiError::from)?,
+        &cfg.membership,
+    );
+    let live = state
+        .db
+        .live_dues_override(u.id)
+        .map_err(ApiError::from)?
+        .map(|o| o.live());
+    let now = chrono::Utc::now();
+    let due = crate::membership_dues::dues_for_period(&terms.due, live.as_ref(), now);
+    let dues_exempt = live
+        .as_ref()
+        .is_some_and(|o| o.applies_at(now) && o.amount.is_none());
     Ok(Json(ApiResponse::success(MembershipView {
         enrolled: u.membership_next_due_at.is_some(),
         is_member,
@@ -114,14 +143,9 @@ async fn get_membership(
             .db
             .user_has_stripe_subscription(u.id)
             .map_err(ApiError::from)?,
-        plan_name: plan_terms(
-            &state
-                .db
-                .membership_plan_of(u.membership_plan_id)
-                .map_err(ApiError::from)?,
-            &cfg.membership,
-        )
-        .name,
+        plan_name: terms.name,
+        due_amount: crate::membership_dues::money(&due),
+        dues_exempt,
     })))
 }
 
@@ -291,6 +315,222 @@ async fn admin_set_next_due(
         .set_membership_next_due(user_id, req.next_due_at)
         .map_err(ApiError::from)?;
     Ok(Json(ApiResponse::success(())))
+}
+
+// ── Per-member dues overrides (#272) ────────────────────────────────────────
+
+/// One override as an admin sees it.
+#[derive(Debug, Serialize)]
+pub struct DuesOverrideView {
+    pub id: Uuid,
+    /// "amount" or "exempt".
+    pub kind: String,
+    /// Dues per period, to two places; `null` for an exemption.
+    pub amount: Option<String>,
+    pub reason: String,
+    pub set_by: Option<Uuid>,
+    pub ends_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub revoked_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub revoked_by: Option<Uuid>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl From<&MembershipDuesOverride> for DuesOverrideView {
+    fn from(o: &MembershipDuesOverride) -> Self {
+        DuesOverrideView {
+            id: o.id,
+            kind: o.kind.clone(),
+            amount: o.amount.as_ref().map(|a| a.with_scale(2).to_string()),
+            reason: o.reason.clone(),
+            set_by: o.set_by,
+            ends_at: o.ends_at,
+            revoked_at: o.revoked_at,
+            revoked_by: o.revoked_by,
+            created_at: o.created_at,
+        }
+    }
+}
+
+/// A member's dues as they stand: the override in force, what they owe, and
+/// every override they have had.
+#[derive(Debug, Serialize)]
+pub struct UserDuesView {
+    /// The override that applies now. `null` when there is none, or when the
+    /// one on record has ended.
+    pub in_force: Option<DuesOverrideView>,
+    /// What their plan charges per period, to two places.
+    pub plan_due_amount: String,
+    /// What they owe per period now, to two places. "0.00" when exempt.
+    pub due_amount: String,
+    pub exempt: bool,
+    /// Newest first, the revoked and the ended included.
+    pub history: Vec<DuesOverrideView>,
+}
+
+fn user_dues_view(state: &AppState, user: &crate::models::User) -> Result<UserDuesView, ApiError> {
+    let cfg = state.config_manager.get_config().membership;
+    let terms = plan_terms(
+        &state
+            .db
+            .membership_plan_of(user.membership_plan_id)
+            .map_err(ApiError::from)?,
+        &cfg,
+    );
+    let now = chrono::Utc::now();
+    let history = state
+        .db
+        .list_dues_overrides(user.id)
+        .map_err(ApiError::from)?;
+    let in_force = history
+        .iter()
+        .find(|o| o.revoked_at.is_none() && o.live().applies_at(now));
+    let live = in_force.map(|o| o.live());
+    let due = crate::membership_dues::dues_for_period(&terms.due, live.as_ref(), now);
+    Ok(UserDuesView {
+        in_force: in_force.map(DuesOverrideView::from),
+        plan_due_amount: crate::membership_dues::money(&terms.due),
+        due_amount: crate::membership_dues::money(&due),
+        exempt: live.as_ref().is_some_and(|o| o.amount.is_none()),
+        history: history.iter().map(DuesOverrideView::from).collect(),
+    })
+}
+
+fn find_member(state: &AppState, user_id: Uuid) -> Result<crate::models::User, ApiError> {
+    state
+        .db
+        .find_user_by_id(user_id)
+        .map_err(ApiError::from)?
+        .ok_or_else(|| ApiError::NotFound("User not found".to_string()))
+}
+
+/// GET /api/admin/membership/users/{id}/dues-override -- a member's dues.
+async fn admin_get_dues_override(
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    Path(user_id): Path<Uuid>,
+) -> Result<Json<ApiResponse<UserDuesView>>, ApiError> {
+    require_enabled(&state)?;
+    let user = find_member(&state, user_id)?;
+    Ok(Json(ApiResponse::success(user_dues_view(&state, &user)?)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetDuesOverrideRequest {
+    /// "amount" or "exempt".
+    pub kind: String,
+    /// Decimal dues per period, for kind "amount". Greater than zero.
+    pub amount: Option<String>,
+    /// Why. Required: this is a decision about one person.
+    pub reason: String,
+    /// When it stops applying; left out, until someone removes it.
+    pub ends_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// PUT /api/admin/membership/users/{id}/dues-override -- set a member's
+/// override, replacing any they have.
+///
+/// Nothing is charged or refunded now, and the renewal date does not move:
+/// the override decides what each period from here costs. Someone not
+/// enrolled whose balance already covers what they now owe -- always, for an
+/// exemption -- is enrolled at once.
+async fn admin_set_dues_override(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Path(user_id): Path<Uuid>,
+    Json(req): Json<SetDuesOverrideRequest>,
+) -> Result<Json<ApiResponse<UserDuesView>>, ApiError> {
+    require_enabled(&state)?;
+    let user = find_member(&state, user_id)?;
+    if let Some(why) = crate::membership_dues::override_fields_error(
+        &req.kind,
+        req.amount.as_deref(),
+        &req.reason,
+        req.ends_at,
+        chrono::Utc::now(),
+    ) {
+        return Err(ApiError::BadRequest(why));
+    }
+    let amount = match req.amount.as_deref() {
+        Some(raw) => Some(
+            BigDecimal::from_str(raw.trim())
+                .map_err(|_| ApiError::BadRequest("amount is not a decimal amount".to_string()))?,
+        ),
+        None => None,
+    };
+    let svc = service(&state)?;
+    let before = state
+        .db
+        .live_dues_override(user.id)
+        .map_err(ApiError::from)?;
+    let set = state
+        .db
+        .set_dues_override(&NewMembershipDuesOverride {
+            user_id: user.id,
+            kind: req.kind,
+            amount,
+            reason: req.reason.trim().to_string(),
+            set_by: Some(admin.0.id),
+            ends_at: req.ends_at,
+        })
+        .map_err(ApiError::from)?;
+    svc.start_if_covered(user.id).map_err(ApiError::from)?;
+
+    dues_override_audit(
+        &state,
+        AuditEventType::MembershipDuesOverrideSet,
+        user.id,
+        admin.0.id,
+        serde_json::json!({
+            "override": DuesOverrideView::from(&set),
+            "replaced": before.as_ref().map(DuesOverrideView::from),
+        }),
+    );
+    Ok(Json(ApiResponse::success(user_dues_view(&state, &user)?)))
+}
+
+/// DELETE /api/admin/membership/users/{id}/dues-override -- remove a member's
+/// override. They owe their plan's dues from their next renewal; nothing is
+/// charged now.
+async fn admin_remove_dues_override(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Path(user_id): Path<Uuid>,
+) -> Result<Json<ApiResponse<UserDuesView>>, ApiError> {
+    require_enabled(&state)?;
+    let user = find_member(&state, user_id)?;
+    let removed = state
+        .db
+        .revoke_dues_override(user.id, Some(admin.0.id))
+        .map_err(ApiError::from)?
+        .ok_or_else(|| ApiError::NotFound("This member has no dues override".to_string()))?;
+    dues_override_audit(
+        &state,
+        AuditEventType::MembershipDuesOverrideRemoved,
+        user.id,
+        admin.0.id,
+        serde_json::json!({ "override": DuesOverrideView::from(&removed) }),
+    );
+    Ok(Json(ApiResponse::success(user_dues_view(&state, &user)?)))
+}
+
+fn dues_override_audit(
+    state: &AppState,
+    event: AuditEventType,
+    user_id: Uuid,
+    admin: Uuid,
+    data: serde_json::Value,
+) {
+    let log = NewAuditLog {
+        event_type: event.as_str().to_string(),
+        user_id: Some(user_id),
+        actor_id: Some(admin),
+        event_data: data,
+        ip_address: None,
+        user_agent: None,
+    };
+    if let Err(e) = state.db.create_audit_log(&log) {
+        tracing::error!("Failed to write dues override audit: {e}");
+    }
 }
 
 // ── Membership plans (#270) ─────────────────────────────────────────────────

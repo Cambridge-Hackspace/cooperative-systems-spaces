@@ -90,7 +90,24 @@ async fn create_checkout(
                 .db
                 .membership_plan_of(u.membership_plan_id)
                 .map_err(ApiError::from)?;
-            let due = crate::membership::plan_terms(&plan, &cfg.membership).due;
+            let plan_due = crate::membership::plan_terms(&plan, &cfg.membership).due;
+            // Their own override, if one applies (#272). An exempt member
+            // owes nothing, so there is nothing to buy a period of.
+            let live = state
+                .db
+                .live_dues_override(u.id)
+                .map_err(ApiError::from)?
+                .map(|o| o.live());
+            let now = chrono::Utc::now();
+            let due = crate::membership_dues::dues_for_period(&plan_due, live.as_ref(), now);
+            if live
+                .as_ref()
+                .is_some_and(|o| o.applies_at(now) && o.amount.is_none())
+            {
+                return Err(ApiError::BadRequest(
+                    "You are exempt from membership dues; there is nothing to pay".to_string(),
+                ));
+            }
             if due <= bigdecimal::BigDecimal::from(0) {
                 return Err(ApiError::InternalServerError(
                     "membership dues are not a positive amount".to_string(),

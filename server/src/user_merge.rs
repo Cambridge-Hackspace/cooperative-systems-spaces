@@ -42,6 +42,12 @@ pub const PLAIN: &[(&str, &str)] = &[
     ("door_checkins", "user_id"),
     ("doors", "created_by"),
     ("home_links", "created_by"),
+    // #272: a member's dues overrides, live and historical, and who set or
+    // revoked them. Where both accounts hold a live one, the absorbed
+    // account's is revoked first, as the one-live-per-member index requires.
+    ("membership_dues_overrides", "user_id"),
+    ("membership_dues_overrides", "set_by"),
+    ("membership_dues_overrides", "revoked_by"),
     ("membership_ledger", "user_id"),
     ("membership_ledger", "created_by"),
     ("notification_messages", "user_id"),
@@ -480,6 +486,17 @@ pub fn plan(
         ));
     }
 
+    // #272: a member has one live dues override. The survivor's is the one
+    // that stands; the absorbed account's becomes history.
+    let live_override_sql =
+        "SELECT count(*) AS n FROM membership_dues_overrides WHERE revoked_at IS NULL AND user_id = $1";
+    if count(conn, live_override_sql, s)? > 0 && count(conn, live_override_sql, a)? > 0 {
+        warnings.push(MergeWarning::new(
+            "dues_override_conflict",
+            "both accounts have a dues override; the survivor's is kept and the absorbed account's is revoked",
+        ));
+    }
+
     // Things that need a query.
     let last_login_sql = "SELECT coalesce(max(created_at)::text, '') AS v FROM audit_logs \
                           WHERE event_type = 'user_login' AND user_id = $1";
@@ -627,6 +644,18 @@ pub fn execute(
                 .bind::<SqlUuid, _>(a)
                 .execute(conn)?;
         }
+
+        // #272: one live dues override per member. Where the survivor has
+        // one, the absorbed account's is revoked before its rows move.
+        diesel::sql_query(
+            "UPDATE membership_dues_overrides SET revoked_at = now() \
+             WHERE user_id = $2 AND revoked_at IS NULL AND EXISTS ( \
+                 SELECT 1 FROM membership_dues_overrides s \
+                 WHERE s.user_id = $1 AND s.revoked_at IS NULL)",
+        )
+        .bind::<SqlUuid, _>(s)
+        .bind::<SqlUuid, _>(a)
+        .execute(conn)?;
 
         for (table, col) in PLAIN {
             let n = diesel::sql_query(plain_update_sql(table, col))

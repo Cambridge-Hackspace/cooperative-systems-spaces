@@ -215,10 +215,43 @@ impl MembershipService {
         Ok(true)
     }
 
+    /// A member's dues override that has not been revoked (#272), as the
+    /// dues logic reads it.
+    fn live_override(
+        &self,
+        uid: Uuid,
+    ) -> Result<Option<crate::membership_dues::LiveOverride>, DatabaseError> {
+        Ok(self.db.live_dues_override(uid)?.map(|o| o.live()))
+    }
+
+    /// What this member owes for a period beginning at `at` (#272): their
+    /// plan's dues, or their override's while it applies. Zero is exempt.
+    pub fn dues_at(
+        &self,
+        user: &User,
+        terms: &PlanTerms,
+        at: DateTime<Utc>,
+    ) -> Result<BigDecimal, DatabaseError> {
+        let live = self.live_override(user.id)?;
+        Ok(crate::membership_dues::dues_for_period(
+            &terms.due,
+            live.as_ref(),
+            at,
+        ))
+    }
+
     /// After a credit, start a membership if the user is not enrolled and now has
     /// enough to cover a period. An already-enrolled member just keeps the credit
     /// toward their next renewal (no immediate deduction, no role change).
     fn settle_after_credit(&self, uid: Uuid) -> Result<(), DatabaseError> {
+        self.start_if_covered(uid)
+    }
+
+    /// Start a membership for someone not enrolled whose balance covers a
+    /// period of what they owe. Called after a credit, and after an override
+    /// is set (#272): an exemption owes nothing, so it is covered at once, and
+    /// a reduced amount may already be covered by money on account.
+    pub fn start_if_covered(&self, uid: Uuid) -> Result<(), DatabaseError> {
         let Some(user) = self.db.find_user_by_id(uid)? else {
             return Ok(());
         };
@@ -226,10 +259,14 @@ impl MembershipService {
             return Ok(()); // already enrolled; credit accumulates
         }
         let terms = self.terms_for(&user)?;
-        if self.db.user_balance(uid)? >= terms.due {
+        let due = self.dues_at(&user, &terms, Utc::now())?;
+        if self.db.user_balance(uid)? >= due {
             // Start membership: consume the first period, anchor the anniversary
-            // to now, grant the role.
-            self.post_dues(uid, &terms.due)?;
+            // to now, grant the role. An exempt member is charged nothing, and
+            // nothing is posted: a zero entry would be a record of no event.
+            if due > BigDecimal::from(0) {
+                self.post_dues(uid, &due)?;
+            }
             let next = advance_period(Utc::now(), terms.period);
             self.db.set_membership_next_due(uid, Some(next))?;
             self.apply_role(&user, true, &terms)?;
@@ -450,9 +487,11 @@ impl MembershipService {
         let Some(mut user) = self.db.find_user_by_id(user.id)? else {
             return Ok(());
         };
-        // The member's own plan: its dues, its period, its lapsed role.
+        // The member's own plan: its dues, its period, its lapsed role. And
+        // their own override (#272), judged period by period: a catch-up
+        // across the end of an override charges the plan's dues from there.
         let terms = self.terms_for(&user)?;
-        let due = terms.due.clone();
+        let live = self.live_override(user.id)?;
 
         let mut guard = 0;
         while let Some(next_due) = user.membership_next_due_at {
@@ -465,11 +504,15 @@ impl MembershipService {
             if !dues_due(next_due, now, grace) {
                 break;
             }
+            let due = crate::membership_dues::dues_for_period(&terms.due, live.as_ref(), next_due);
             if self.db.user_balance(user.id)? >= due {
-                self.post_dues(user.id, &due)?;
+                // An exempt period is covered with nothing charged or posted.
+                if due > BigDecimal::from(0) {
+                    self.post_dues(user.id, &due)?;
+                    outcome.dues_charged += 1;
+                }
                 let next = advance_period(next_due, terms.period);
                 self.db.set_membership_next_due(user.id, Some(next))?;
-                outcome.dues_charged += 1;
                 self.apply_role(&user, true, &terms)?;
                 user.membership_next_due_at = Some(next);
             } else {

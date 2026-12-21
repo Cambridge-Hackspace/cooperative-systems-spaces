@@ -593,11 +593,110 @@ await main(async () => {
   await reconcile(admin.token)
   await assertMembership('stripe/tiers/lapse-drops-below-the-plans-tier', supporter, { role: 'guest', enrolled: false, balance: 0 })
 
+  // ---- L. per-member dues overrides (#272) ---------------------------------
+  // The default plan charges 10.00 a month. One member is given a reduced
+  // amount, one an exemption; a third is the control.
+  const duesPath = (id) => `/api/admin/membership/users/${id}/dues-override`
+  const setOverride = (id, body) => PUT(duesPath(id), { token: admin.token, body })
+  const duesOf = async (id) => (await GET(duesPath(id), { token: admin.token })).json?.data ?? {}
+  const reduced = await account('stripe10')
+  const exempted = await account('stripe11')
+  const control = await account('stripe12')
+
+  // What an override may not be. Each is refused and leaves nothing behind.
+  const refuseOverride = async (name, body) => {
+    const res = await setOverride(reduced.user.id, body)
+    assertEq(`stripe/overrides/refused/${name}`, 400, res.status, res.text.slice(0, 200))
+  }
+  await refuseOverride('zero-amount', { kind: 'amount', amount: '0.00', reason: 'r' })
+  await refuseOverride('negative-amount', { kind: 'amount', amount: '-3.00', reason: 'r' })
+  await refuseOverride('amount-without-one', { kind: 'amount', reason: 'r' })
+  await refuseOverride('exempt-with-an-amount', { kind: 'exempt', amount: '3.00', reason: 'r' })
+  await refuseOverride('unknown-kind', { kind: 'free', reason: 'r' })
+  await refuseOverride('no-reason', { kind: 'exempt', reason: '  ' })
+  await refuseOverride('already-ended', { kind: 'exempt', reason: 'r', ends_at: yesterday })
+  assertEq('stripe/overrides/refusals-recorded-nothing', 0, ((await duesOf(reduced.user.id)).history ?? []).length)
+  const noneToRemove = await DELETE(duesPath(reduced.user.id), { token: admin.token })
+  assertEq('stripe/overrides/nothing-to-remove-is-404', 404, noneToRemove.status, noneToRemove.text.slice(0, 200))
+  const peerSet = await PUT(duesPath(reduced.user.id), { token: reduced.token, body: { kind: 'exempt', reason: 'self-service' } })
+  assertEq('stripe/overrides/a-member-cannot-exempt-themselves', 403, peerSet.status)
+  assertEq('stripe/overrides/and-did-not', 0, ((await duesOf(reduced.user.id)).history ?? []).length)
+
+  // A reduced amount: 3.00 starts a membership that 3.00 does not start for
+  // the control, and the member sees what they owe.
+  assertEq('stripe/overrides/before-owes-the-plan-dues', '10.00', (await view(reduced.token)).due_amount)
+  const setReduced = await setOverride(reduced.user.id, { kind: 'amount', amount: '3.00', reason: 'hardship rate' })
+  assertEq('stripe/overrides/amount-accepted', 200, setReduced.status, setReduced.text.slice(0, 200))
+  assertEq('stripe/overrides/amount-is-in-force', '3.00', setReduced.json?.data?.due_amount, setReduced.text.slice(0, 300))
+  assertEq('stripe/overrides/plan-dues-still-reported', '10.00', setReduced.json?.data?.plan_due_amount, setReduced.text.slice(0, 300))
+  assertEq('stripe/overrides/member-sees-what-they-owe', '3.00', (await view(reduced.token)).due_amount)
+  await assertMembership('stripe/overrides/setting-an-amount-enrols-nobody-unpaid', reduced, { role: 'guest', enrolled: false, balance: 0 })
+  await cash(reduced.user.id, '3.00', admin.token)
+  await cash(control.user.id, '3.00', admin.token)
+  await assertMembership('stripe/overrides/reduced-dues-start-a-membership', reduced, { role: 'active', enrolled: true, balance: 0 })
+  await assertMembership('stripe/overrides/same-money-does-not-for-the-control', control, { role: 'guest', enrolled: false, balance: 3, nonNegative: true })
+
+  // Renewal charges the override, not the plan.
+  await cash(reduced.user.id, '3.00', admin.token)
+  await setNextDue(reduced.user.id, yesterday, admin.token)
+  await reconcile(admin.token)
+  await assertMembership('stripe/overrides/renewal-charges-the-override', reduced, { role: 'active', enrolled: true, balance: 0 })
+
+  // An exemption: enrolled at once with no money, charged nothing at renewal,
+  // and never lapsed for want of payment.
+  const setExempt = await setOverride(exempted.user.id, { kind: 'exempt', reason: 'founding member' })
+  assertEq('stripe/overrides/exempt-accepted', 200, setExempt.status, setExempt.text.slice(0, 200))
+  assertEq('stripe/overrides/exempt-is-reported', true, setExempt.json?.data?.exempt, setExempt.text.slice(0, 300))
+  assertEq('stripe/overrides/exempt-owes-nothing-to-two-places', '0.00', setExempt.json?.data?.due_amount, setExempt.text.slice(0, 300))
+  await assertMembership('stripe/overrides/exemption-enrols-at-once', exempted, { role: 'active', enrolled: true, balance: 0 })
+  const exemptView = await view(exempted.token)
+  assertEq('stripe/overrides/exempt-member-sees-it', true, exemptView.dues_exempt, JSON.stringify(exemptView))
+  assertEq('stripe/overrides/exempt-member-owes-nothing', '0.00', exemptView.due_amount, JSON.stringify(exemptView))
+  const ledgerOf = async (id) => (await GET(`/api/admin/membership/users/${id}/ledger`, { token: admin.token })).json?.data ?? []
+  assertEq('stripe/overrides/exemption-posts-no-ledger-entry', 0, (await ledgerOf(exempted.user.id)).length)
+  await setNextDue(exempted.user.id, yesterday, admin.token)
+  await reconcile(admin.token)
+  await assertMembership('stripe/overrides/exempt-member-does-not-lapse', exempted, { role: 'active', enrolled: true, balance: 0 })
+  assertEq('stripe/overrides/exempt-renewal-posts-nothing', 0, (await ledgerOf(exempted.user.id)).length)
+  const exemptNext = new Date((await view(exempted.token)).next_due_at).getTime()
+  ok('stripe/overrides/exempt-renewal-still-advances-the-clock', exemptNext > Date.now() + 20 * 86_400_000, `next due ${new Date(exemptNext).toISOString()}`)
+  const exemptCheckout = await POST('/api/stripe/checkout', { token: exempted.token, body: { mode: 'one_shot' } })
+  assertEq('stripe/overrides/exempt-member-is-not-sold-a-period', 400, exemptCheckout.status, exemptCheckout.text.slice(0, 200))
+
+  // A new override replaces the old one and keeps it as history.
+  const replaced = await setOverride(reduced.user.id, { kind: 'amount', amount: '5.00', reason: 'rate reviewed' })
+  assertEq('stripe/overrides/replacement-accepted', 200, replaced.status, replaced.text.slice(0, 200))
+  assertEq('stripe/overrides/replacement-is-in-force', '5.00', replaced.json?.data?.due_amount)
+  const hist = replaced.json?.data?.history ?? []
+  assertEq('stripe/overrides/history-keeps-both', 2, hist.length, JSON.stringify(hist))
+  ok('stripe/overrides/the-replaced-one-is-revoked', hist.some((o) => o.amount === '3.00' && o.revoked_at) && hist.some((o) => o.amount === '5.00' && !o.revoked_at), JSON.stringify(hist))
+  ok('stripe/overrides/history-names-who-and-why', hist.every((o) => o.set_by === admin.user.id && o.reason.length > 0), JSON.stringify(hist))
+
+  // Removing an override: the plan's dues are owed from the next renewal.
+  // Nothing is charged now; the old money no longer covers a period then.
+  const removed = await DELETE(duesPath(reduced.user.id), { token: admin.token })
+  assertEq('stripe/overrides/remove-accepted', 200, removed.status, removed.text.slice(0, 200))
+  assertEq('stripe/overrides/removed-owes-the-plan-dues', '10.00', removed.json?.data?.due_amount, removed.text.slice(0, 300))
+  ok('stripe/overrides/removed-has-none-in-force', removed.json?.data?.in_force === null, removed.text.slice(0, 300))
+  await assertMembership('stripe/overrides/removal-charges-nothing-now', reduced, { role: 'active', enrolled: true, balance: 0 })
+  await cash(reduced.user.id, '5.00', admin.token)
+  await setNextDue(reduced.user.id, yesterday, admin.token)
+  await reconcile(admin.token)
+  await assertMembership('stripe/overrides/old-rate-no-longer-covers-a-renewal', reduced, { role: 'historical', enrolled: false, balance: 5, nonNegative: true })
+
+  // Removing an exemption: the member lapses at the next renewal they cannot pay.
+  await DELETE(duesPath(exempted.user.id), { token: admin.token })
+  await setNextDue(exempted.user.id, yesterday, admin.token)
+  await reconcile(admin.token)
+  await assertMembership('stripe/overrides/ended-exemption-lapses-unpaid', exempted, { role: 'historical', enrolled: false, balance: 0 })
+
   // Both kinds of change are on the record. An audit write that the database
   // refuses fails silently, so the record is read back rather than assumed.
   const auditOf = async (type) =>
     (await GET(`/api/admin/audit-logs?event_type=${type}&per_page=100`, { token: admin.token })).text
   ok('stripe/plans/plan-changes-are-audited', (await auditOf('membership_plan_changed')).includes(plan.id), 'no membership_plan_changed record names the plan')
   ok('stripe/tiers/a-tier-edit-names-who-it-moved', (await auditOf('membership_plan_changed')).includes(supporter.user.id), 'no membership_plan_changed record names the supporter')
+  ok('stripe/overrides/setting-one-is-audited', (await auditOf('membership_dues_override_set')).includes(exempted.user.id), 'no membership_dues_override_set record names the exempt member')
+  ok('stripe/overrides/removing-one-is-audited', (await auditOf('membership_dues_override_removed')).includes(exempted.user.id), 'no membership_dues_override_removed record names the exempt member')
   ok('stripe/plans/assignments-are-audited', (await auditOf('membership_plan_assigned')).includes(planMember.user.id), 'no membership_plan_assigned record names the member')
 })

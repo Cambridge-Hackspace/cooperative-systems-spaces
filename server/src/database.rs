@@ -5261,6 +5261,85 @@ impl DatabaseManager {
             .map_err(DatabaseError::Diesel)
     }
 
+    // ----- per-member dues overrides (#272) -----
+
+    /// A member's override that has not been revoked, if any. It may have
+    /// ended: `membership_dues` decides whether it still applies.
+    pub fn live_dues_override(
+        &self,
+        uid: uuid::Uuid,
+    ) -> Result<Option<crate::models::MembershipDuesOverride>, DatabaseError> {
+        use crate::schema::membership_dues_overrides::dsl::*;
+        let mut conn = self.get_connection()?;
+        membership_dues_overrides
+            .filter(user_id.eq(uid))
+            .filter(revoked_at.is_null())
+            .select(crate::models::MembershipDuesOverride::as_select())
+            .first(&mut conn)
+            .optional()
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Every override a member has had, newest first.
+    pub fn list_dues_overrides(
+        &self,
+        uid: uuid::Uuid,
+    ) -> Result<Vec<crate::models::MembershipDuesOverride>, DatabaseError> {
+        use crate::schema::membership_dues_overrides::dsl::*;
+        let mut conn = self.get_connection()?;
+        membership_dues_overrides
+            .filter(user_id.eq(uid))
+            .order(created_at.desc())
+            .select(crate::models::MembershipDuesOverride::as_select())
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Record an override, revoking the one it replaces in the same
+    /// transaction: a member has at most one that is not revoked, and the
+    /// partial unique index holds that against a concurrent writer.
+    pub fn set_dues_override(
+        &self,
+        new: &crate::models::NewMembershipDuesOverride,
+    ) -> Result<crate::models::MembershipDuesOverride, DatabaseError> {
+        use crate::schema::membership_dues_overrides::dsl::*;
+        let mut conn = self.get_connection()?;
+        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            diesel::update(
+                membership_dues_overrides
+                    .filter(user_id.eq(new.user_id))
+                    .filter(revoked_at.is_null()),
+            )
+            .set((revoked_at.eq(chrono::Utc::now()), revoked_by.eq(new.set_by)))
+            .execute(conn)?;
+            diesel::insert_into(membership_dues_overrides)
+                .values(new)
+                .returning(crate::models::MembershipDuesOverride::as_returning())
+                .get_result(conn)
+        })
+        .map_err(DatabaseError::Diesel)
+    }
+
+    /// Revoke a member's override; `None` when they have none to revoke.
+    pub fn revoke_dues_override(
+        &self,
+        uid: uuid::Uuid,
+        actor: Option<uuid::Uuid>,
+    ) -> Result<Option<crate::models::MembershipDuesOverride>, DatabaseError> {
+        use crate::schema::membership_dues_overrides::dsl::*;
+        let mut conn = self.get_connection()?;
+        diesel::update(
+            membership_dues_overrides
+                .filter(user_id.eq(uid))
+                .filter(revoked_at.is_null()),
+        )
+        .set((revoked_at.eq(chrono::Utc::now()), revoked_by.eq(actor)))
+        .returning(crate::models::MembershipDuesOverride::as_returning())
+        .get_result(&mut conn)
+        .optional()
+        .map_err(DatabaseError::Diesel)
+    }
+
     /// Put a user on a plan; `None` is the default plan.
     pub fn set_user_membership_plan(
         &self,
