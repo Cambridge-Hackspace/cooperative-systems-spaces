@@ -5261,6 +5261,63 @@ impl DatabaseManager {
             .map_err(DatabaseError::Diesel)
     }
 
+    // ----- standing by plan (#274) -----
+
+    /// Every account as `(user, plan, enrolled)`; no plan is the default.
+    pub fn membership_members(
+        &self,
+    ) -> Result<Vec<(uuid::Uuid, Option<uuid::Uuid>, bool)>, DatabaseError> {
+        use crate::schema::users::dsl::*;
+        let mut conn = self.get_connection()?;
+        let rows: Vec<(
+            uuid::Uuid,
+            Option<uuid::Uuid>,
+            Option<chrono::DateTime<chrono::Utc>>,
+        )> = users
+            .select((id, membership_plan_id, membership_next_due_at))
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)?;
+        Ok(rows
+            .into_iter()
+            .map(|(u, p, d)| (u, p, d.is_some()))
+            .collect())
+    }
+
+    /// The users the ledger has ever charged dues: everyone who has been a
+    /// paying member, whether or not they still are.
+    pub fn users_ever_charged_dues(
+        &self,
+    ) -> Result<std::collections::HashSet<uuid::Uuid>, DatabaseError> {
+        // Raw SQL: the `ledger_entry_type` SQL type has no `QueryId`, so a
+        // Diesel filter cannot bind it, and loading every row to filter here
+        // would read the whole ledger for a set of members.
+        #[derive(diesel::QueryableByName)]
+        struct Row {
+            #[diesel(sql_type = diesel::sql_types::Uuid)]
+            user_id: uuid::Uuid,
+        }
+        let mut conn = self.get_connection()?;
+        let rows: Vec<Row> = diesel::sql_query(
+            "SELECT DISTINCT user_id FROM membership_ledger WHERE entry_type = 'dues_charge'",
+        )
+        .load(&mut conn)
+        .map_err(DatabaseError::Diesel)?;
+        Ok(rows.into_iter().map(|r| r.user_id).collect())
+    }
+
+    /// Every override that has not been revoked, whoever's it is.
+    pub fn all_live_dues_overrides(
+        &self,
+    ) -> Result<Vec<crate::models::MembershipDuesOverride>, DatabaseError> {
+        use crate::schema::membership_dues_overrides::dsl::*;
+        let mut conn = self.get_connection()?;
+        membership_dues_overrides
+            .filter(revoked_at.is_null())
+            .select(crate::models::MembershipDuesOverride::as_select())
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
     // ----- Stripe prices of plans (#273) -----
 
     /// Every recorded price as `(price id, plan id, is checkout)`. The

@@ -32,6 +32,7 @@ import { nextTick } from 'vue'
 
 import RosterTable from '@/components/RosterTable.vue'
 import { useAuthStore } from '@/stores/auth'
+import { useConfigStore } from '@/stores/config'
 import { UserRole, type User } from '@/types'
 
 // Typed rather than `vi.fn()`. An untyped mock returns `any`, which makes every
@@ -100,7 +101,15 @@ const ADMIN_ID = '00000000-0000-4000-8000-00000000000a'
 // The roster links to each member's profile. Stubbed rather than given a real
 // router: this tier is about what the component renders, and installing
 // vue-router would make every test depend on the route table.
-const stubs = { RouterLink: { template: '<a><slot /></a>' } }
+// The member's membership modal talks to its own API; its behaviour has its own
+// spec. Here it is a marker that says which member it was opened for.
+const stubs = {
+  RouterLink: { template: '<a><slot /></a>' },
+  MemberMembershipModal: {
+    props: ['userId', 'username'],
+    template: '<div data-testid="membership-modal">{{ userId }}|{{ username }}</div>',
+  },
+}
 
 function user(overrides: Partial<User> = {}): User {
   return {
@@ -120,8 +129,9 @@ function user(overrides: Partial<User> = {}): User {
 }
 
 /** Mount with a signed-in viewer of the given role and a roster of `users`. */
-async function mountRoster(role: UserRole, users: User[]) {
+async function mountRoster(role: UserRole, users: User[], membershipModuleOn = false) {
   const pinia = createTestingPinia({ createSpy: vi.fn, stubActions: true })
+  vi.mocked(useConfigStore(pinia).membershipEnabled).mockReturnValue(membershipModuleOn)
   const auth = useAuthStore(pinia)
   auth.user = user({ id: ADMIN_ID, username: 'viewer', role })
   // `isAdmin` is a getter; @pinia/testing makes getters writable.
@@ -236,6 +246,38 @@ describe('what a non-admin sees', () => {
     // is a different bug from one who can see everything.
     const { wrapper } = await mountRoster(UserRole.Active, [user(), user({ id: 'b' })])
     expect(wrapper.findAll('tbody tr')).toHaveLength(2)
+  })
+})
+
+// #274. The way into one member's plan, dues override and what they owe.
+describe('the membership control', () => {
+  const other = () => user({ id: 'other', username: 'ada' })
+
+  it('is offered to an admin where the membership module is on', async () => {
+    const { wrapper } = await mountRoster(UserRole.Admin, [other()], true)
+    expect(wrapper.find('[data-manage-membership="other"]').exists()).toBe(true)
+    // Closed until asked for.
+    expect(wrapper.find('[data-testid="membership-modal"]').exists()).toBe(false)
+  })
+
+  it('is not offered where the module is off', async () => {
+    const { wrapper } = await mountRoster(UserRole.Admin, [other()], false)
+    expect(wrapper.find('[data-manage-membership]').exists()).toBe(false)
+  })
+
+  it('is not offered to staff: the endpoints behind it are admin-only', async () => {
+    const { wrapper } = await mountRoster(UserRole.Staff, [other()], true)
+    expect(wrapper.find('[data-manage-membership]').exists()).toBe(false)
+  })
+
+  it('opens for the member whose row was pressed', async () => {
+    const { wrapper } = await mountRoster(
+      UserRole.Admin,
+      [user({ id: 'first', username: 'bruno' }), other()],
+      true
+    )
+    await wrapper.find('[data-manage-membership="other"]').trigger('click')
+    expect(wrapper.find('[data-testid="membership-modal"]').text()).toBe('other|ada')
   })
 })
 

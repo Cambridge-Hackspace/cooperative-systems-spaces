@@ -1,0 +1,216 @@
+// Tier 2: MemberMembershipModal (#274).
+//
+// One member's membership as an admin sees it. Under test: what they owe is
+// shown against what their plan charges; moving them names the chosen plan; an
+// override cannot be sent without a reason, and is sent as the API expects;
+// removing one calls through; history is listed apart from the one in force.
+//
+// What this does NOT prove: that an override changes what is charged. The
+// unit tests of `dues_for_period` and the e2e stripe stage carry that.
+
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+
+const api = vi.hoisted(() => ({
+  listPlans: vi.fn(),
+  memberDues: vi.fn(),
+  setMemberPlan: vi.fn(),
+  setMemberOverride: vi.fn(),
+  clearMemberOverride: vi.fn(),
+}))
+vi.mock('@/utils/api', () => ({ membershipAdminApi: api }))
+
+import MemberMembershipModal from '@/components/MemberMembershipModal.vue'
+
+const ok = <T>(data: T) => Promise.resolve({ success: true, data })
+const fail = (error: string) => Promise.resolve({ success: false, error })
+
+const plans = [
+  { id: 'p-default', name: 'Full membership', due_amount: '75.00', archived: false },
+  { id: 'p-student', name: 'Student', due_amount: '6.00', archived: false },
+  { id: 'p-old', name: 'Retired plan', due_amount: '1.00', archived: true },
+]
+const override = (over: Record<string, unknown> = {}) => ({
+  id: 'o-2',
+  kind: 'amount',
+  amount: '10.00',
+  reason: 'hardship rate',
+  set_by: 'admin-1',
+  ends_at: null,
+  revoked_at: null,
+  revoked_by: null,
+  created_at: '2026-12-01T00:00:00Z',
+  ...over,
+})
+function dues(over: Record<string, unknown> = {}) {
+  return {
+    plan_id: 'p-default',
+    plan_name: 'Full membership',
+    enrolled: true,
+    next_due_at: '2027-01-15T12:00:00Z',
+    balance: '4.00',
+    in_force: null,
+    plan_due_amount: '75.00',
+    due_amount: '75.00',
+    exempt: false,
+    history: [],
+    ...over,
+  }
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  api.listPlans.mockReturnValue(ok(plans))
+  api.memberDues.mockReturnValue(ok(dues()))
+  api.setMemberPlan.mockReturnValue(ok(plans[1]))
+  api.setMemberOverride.mockReturnValue(
+    ok(dues({ in_force: override(), due_amount: '10.00', history: [override()] }))
+  )
+  api.clearMemberOverride.mockReturnValue(ok(dues()))
+})
+
+async function mounted() {
+  const w = mount(MemberMembershipModal, { props: { userId: 'u-1', username: 'ada' } })
+  await flushPromises()
+  return w
+}
+
+describe('MemberMembershipModal', () => {
+  it('shows what the member owes, and when', async () => {
+    const w = await mounted()
+    expect(api.memberDues).toHaveBeenCalledWith('u-1')
+    expect(w.find('.member-standing').text()).toBe('Enrolled')
+    expect(w.find('.member-owes').text()).toBe('75.00')
+    expect(w.find('.member-balance').text()).toBe('4.00')
+    expect(w.find('.member-next-due').text()).not.toBe('—')
+    expect(w.find('.member-no-override').exists()).toBe(true)
+  })
+
+  it('shows an override against the plan it departs from', async () => {
+    api.memberDues.mockReturnValue(
+      ok(dues({ in_force: override(), due_amount: '10.00', history: [override()] }))
+    )
+    const w = await mounted()
+    expect(w.find('.member-owes').text()).toContain('10.00')
+    expect(w.find('.member-owes').text()).toContain('plan: 75.00')
+    expect(w.find('[data-testid="override-in-force"]').text()).toContain('hardship rate')
+  })
+
+  it('says an exempt member owes nothing', async () => {
+    const exempt = override({ kind: 'exempt', amount: null, reason: 'founder' })
+    api.memberDues.mockReturnValue(
+      ok(dues({ in_force: exempt, due_amount: '0.00', exempt: true, history: [exempt] }))
+    )
+    const w = await mounted()
+    expect(w.find('.member-owes').text()).toBe('Nothing (exempt)')
+    expect(w.find('[data-testid="override-in-force"]').text()).toContain('Exempt from dues')
+  })
+
+  it('offers live plans and the one they are on, and moves them', async () => {
+    const w = await mounted()
+    const options = w.findAll('.member-plan option').map((o) => o.attributes('value'))
+    // The archived plan is not offered to a member who is not on it.
+    expect(options).toEqual(['p-default', 'p-student'])
+    // Nothing chosen yet: there is nothing to move.
+    expect(w.find('.save-member-plan').attributes('disabled')).toBeDefined()
+
+    await w.find('.member-plan').setValue('p-student')
+    await w.find('.save-member-plan').trigger('click')
+    await flushPromises()
+    expect(api.setMemberPlan).toHaveBeenCalledWith('u-1', 'p-student')
+    expect(w.emitted('changed')).toHaveLength(1)
+  })
+
+  it('keeps showing an archived plan to the member who is on it', async () => {
+    api.memberDues.mockReturnValue(ok(dues({ plan_id: 'p-old', plan_name: 'Retired plan' })))
+    const w = await mounted()
+    const options = w.findAll('.member-plan option').map((o) => o.attributes('value'))
+    expect(options).toContain('p-old')
+  })
+
+  it('will not send an override without a reason', async () => {
+    const w = await mounted()
+    await w.find('.override-amount').setValue('10.00')
+    expect(w.find('.save-override').attributes('disabled')).toBeDefined()
+    await w.find('.override-reason').setValue('   ')
+    expect(w.find('.save-override').attributes('disabled')).toBeDefined()
+    await w.find('.save-override').trigger('click')
+    await flushPromises()
+    expect(api.setMemberOverride).not.toHaveBeenCalled()
+  })
+
+  it('sets a reduced amount with its reason', async () => {
+    const w = await mounted()
+    await w.find('.override-amount').setValue(' 10.00 ')
+    await w.find('.override-reason').setValue(' hardship rate ')
+    await w.find('.save-override').trigger('click')
+    await flushPromises()
+    expect(api.setMemberOverride).toHaveBeenCalledWith('u-1', {
+      kind: 'amount',
+      amount: '10.00',
+      reason: 'hardship rate',
+    })
+    // The view is the server's answer, not a guess.
+    expect(w.find('.member-owes').text()).toContain('10.00')
+    expect(w.emitted('changed')).toHaveLength(1)
+  })
+
+  it('sets an exemption with no amount, and an end when one is given', async () => {
+    const w = await mounted()
+    await w.find('.override-kind').setValue('exempt')
+    expect(w.find('.override-amount').exists()).toBe(false)
+    await w.find('.override-reason').setValue('founder')
+    await w.find('.override-ends').setValue('2027-06-30')
+    await w.find('.save-override').trigger('click')
+    await flushPromises()
+    const [uid, body] = api.setMemberOverride.mock.calls[0] as [
+      string,
+      { kind: string; reason: string; ends_at: string },
+    ]
+    expect(uid).toBe('u-1')
+    expect(body.kind).toBe('exempt')
+    expect(body.reason).toBe('founder')
+    expect('amount' in body).toBe(false)
+    // The end of the chosen day, as an instant.
+    expect(new Date(body.ends_at).getTime()).toBe(new Date('2027-06-30T23:59:59').getTime())
+  })
+
+  it('removes an override', async () => {
+    api.memberDues.mockReturnValue(
+      ok(dues({ in_force: override(), due_amount: '10.00', history: [override()] }))
+    )
+    const w = await mounted()
+    await w.find('.clear-override').trigger('click')
+    await flushPromises()
+    expect(api.clearMemberOverride).toHaveBeenCalledWith('u-1')
+    expect(w.find('.member-no-override').exists()).toBe(true)
+  })
+
+  it('lists earlier overrides apart from the one in force', async () => {
+    const old = override({
+      id: 'o-1',
+      amount: '3.00',
+      reason: 'first rate',
+      revoked_at: '2026-12-01T00:00:00Z',
+    })
+    api.memberDues.mockReturnValue(
+      ok(dues({ in_force: override(), due_amount: '10.00', history: [override(), old] }))
+    )
+    const w = await mounted()
+    const history = w.find('[data-testid="override-history"]')
+    expect(history.findAll('li')).toHaveLength(1)
+    expect(history.text()).toContain('first rate')
+    expect(history.text()).not.toContain('hardship rate')
+  })
+
+  it('shows what the server refused and keeps the form', async () => {
+    api.setMemberOverride.mockReturnValue(fail('amount must be greater than zero'))
+    const w = await mounted()
+    await w.find('.override-amount').setValue('0')
+    await w.find('.override-reason').setValue('free')
+    await w.find('.save-override').trigger('click')
+    await flushPromises()
+    expect(w.find('[role="alert"]').text()).toContain('greater than zero')
+    expect((w.find('.override-reason').element as HTMLInputElement).value).toBe('free')
+  })
+})

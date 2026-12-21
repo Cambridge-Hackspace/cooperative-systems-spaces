@@ -22,50 +22,55 @@
         No likely duplicates found.
       </p>
 
-      <table v-if="candidates.length" class="table table-sm mt-2" data-testid="duplicates">
-        <thead>
-          <tr>
-            <th>Older account</th>
-            <th>Newer account</th>
-            <th>Why</th>
-            <th></th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr
-            v-for="c in candidates"
-            :key="`${c.a.id}:${c.b.id}`"
-            :data-pair="`${c.a.id}:${c.b.id}`"
-          >
-            <td>
-              <div class="font-mono">{{ c.a.username }}</div>
-              <div class="text-xs">{{ c.a.full_name }} · {{ c.a.email }}</div>
-            </td>
-            <td>
-              <div class="font-mono">{{ c.b.username }}</div>
-              <div class="text-xs">{{ c.b.full_name }} · {{ c.b.email }}</div>
-            </td>
-            <td>
-              <span
-                v-for="r in c.reasons"
-                :key="r"
-                class="badge badge-outline badge-sm mr-1"
-                :data-reason="r"
-              >
-                {{ reasonLabel(r) }}
-              </span>
-            </td>
-            <td class="text-right whitespace-nowrap">
-              <button class="btn btn-xs btn-outline" @click="open(c.b, c.a)">
-                Merge newer into older
-              </button>
-              <button class="btn btn-xs btn-ghost ml-1" @click="open(c.a, c.b)">
-                Merge older into newer
-              </button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
+      <!-- Scrolls inside its own box. Unwrapped, this table made the whole
+           roster page wider than a phone's viewport (901px in 412px), which
+           zooms the page out and puts every tap in the wrong place. -->
+      <div v-if="candidates.length" class="overflow-x-auto">
+        <table class="table table-sm mt-2" data-testid="duplicates">
+          <thead>
+            <tr>
+              <th>Older account</th>
+              <th>Newer account</th>
+              <th>Why</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="c in candidates"
+              :key="`${c.a.id}:${c.b.id}`"
+              :data-pair="`${c.a.id}:${c.b.id}`"
+            >
+              <td>
+                <div class="font-mono">{{ c.a.username }}</div>
+                <div class="text-xs">{{ c.a.full_name }} · {{ c.a.email }}</div>
+              </td>
+              <td>
+                <div class="font-mono">{{ c.b.username }}</div>
+                <div class="text-xs">{{ c.b.full_name }} · {{ c.b.email }}</div>
+              </td>
+              <td>
+                <span
+                  v-for="r in c.reasons"
+                  :key="r"
+                  class="badge badge-outline badge-sm mr-1"
+                  :data-reason="r"
+                >
+                  {{ reasonLabel(r) }}
+                </span>
+              </td>
+              <td class="text-right whitespace-nowrap">
+                <button class="btn btn-xs btn-outline" @click="open(c.b, c.a)">
+                  Merge newer into older
+                </button>
+                <button class="btn btn-xs btn-ghost ml-1" @click="open(c.a, c.b)">
+                  Merge older into newer
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
 
       <UserMergeModal
         v-if="pending"
