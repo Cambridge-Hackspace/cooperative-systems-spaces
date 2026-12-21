@@ -7,6 +7,7 @@
 //! written. `membership` applies the terms; `api::membership` applies the
 //! validation.
 
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
 use bigdecimal::BigDecimal;
@@ -203,6 +204,51 @@ pub fn plan_change_tier(
     Some(new_member_role.to_string())
 }
 
+/// How the members of one plan stand (#274).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Standing {
+    /// Enrolled: a dues clock is running. Exempt and overridden members are
+    /// in good standing too, and are counted here as well as below.
+    pub good: usize,
+    /// Not enrolled, but charged dues at some time: a membership that ended.
+    /// Someone who never joined is not lapsed.
+    pub lapsed: usize,
+    /// With an exemption in force.
+    pub exempt: usize,
+    /// With an amount override in force.
+    pub overridden: usize,
+}
+
+/// Count every plan's members by standing.
+///
+/// `members` is every account as `(user, plan, enrolled)`, where no plan means
+/// the default. `once_charged` are the users the ledger has ever charged dues;
+/// `exempt` and `overridden` those with such an override in force now.
+pub fn plan_standing(
+    members: &[(Uuid, Option<Uuid>, bool)],
+    default_plan: Uuid,
+    once_charged: &HashSet<Uuid>,
+    exempt: &HashSet<Uuid>,
+    overridden: &HashSet<Uuid>,
+) -> HashMap<Uuid, Standing> {
+    let mut out: HashMap<Uuid, Standing> = HashMap::new();
+    for (user, plan, enrolled) in members {
+        let s = out.entry(plan.unwrap_or(default_plan)).or_default();
+        if *enrolled {
+            s.good += 1;
+        } else if once_charged.contains(user) {
+            s.lapsed += 1;
+        }
+        if exempt.contains(user) {
+            s.exempt += 1;
+        }
+        if overridden.contains(user) {
+            s.overridden += 1;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -350,6 +396,44 @@ mod tests {
         // A lapse must take something away: not the member role, not above it.
         assert!(bad("S", "20.00", "monthly", "active").contains("rank below"));
         assert!(bad("S", "20.00", "monthly", "admin").contains("rank below"));
+    }
+
+    // #274. Five accounts over two plans; u(5) never joined anything.
+    #[test]
+    fn members_are_counted_by_standing_per_plan() {
+        let u = Uuid::from_u128;
+        let (default, student) = (u(100), u(200));
+        let members = [
+            (u(1), None, true),           // default, paying
+            (u(2), None, false),          // default, lapsed
+            (u(3), Some(student), true),  // student, exempt
+            (u(4), Some(student), true),  // student, reduced rate
+            (u(5), None, false),          // never a member
+            (u(6), Some(student), false), // student, lapsed, override still on file
+        ];
+        let charged: HashSet<Uuid> = [u(1), u(2), u(4), u(6)].into_iter().collect();
+        let exempt: HashSet<Uuid> = [u(3)].into_iter().collect();
+        let overridden: HashSet<Uuid> = [u(4), u(6)].into_iter().collect();
+        let got = plan_standing(&members, default, &charged, &exempt, &overridden);
+        assert_eq!(
+            got[&default],
+            Standing {
+                good: 1,
+                lapsed: 1,
+                exempt: 0,
+                overridden: 0
+            }
+        );
+        assert_eq!(
+            got[&student],
+            Standing {
+                good: 2,
+                lapsed: 1,
+                exempt: 1,
+                overridden: 2
+            }
+        );
+        assert_eq!(got.len(), 2);
     }
 
     // The stored spelling round-trips, and is the CHECK's (lower case), not

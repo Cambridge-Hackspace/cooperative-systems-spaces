@@ -356,6 +356,14 @@ impl From<&MembershipDuesOverride> for DuesOverrideView {
 /// every override they have had.
 #[derive(Debug, Serialize)]
 pub struct UserDuesView {
+    /// The plan they are on, for the admin user page (#274).
+    pub plan_id: Uuid,
+    pub plan_name: String,
+    /// Whether a dues clock is running, and when it next falls due.
+    pub enrolled: bool,
+    pub next_due_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Ledger balance, to two places.
+    pub balance: String,
     /// The override that applies now. `null` when there is none, or when the
     /// one on record has ended.
     pub in_force: Option<DuesOverrideView>,
@@ -377,6 +385,9 @@ fn user_dues_view(state: &AppState, user: &crate::models::User) -> Result<UserDu
             .map_err(ApiError::from)?,
         &cfg,
     );
+    // Re-read: a set or a removal may just have enrolled them.
+    let user = &find_member(state, user.id)?;
+    let balance = state.db.user_balance(user.id).map_err(ApiError::from)?;
     let now = chrono::Utc::now();
     let history = state
         .db
@@ -388,6 +399,11 @@ fn user_dues_view(state: &AppState, user: &crate::models::User) -> Result<UserDu
     let live = in_force.map(|o| o.live());
     let due = crate::membership_dues::dues_for_period(&terms.due, live.as_ref(), now);
     Ok(UserDuesView {
+        plan_id: terms.plan_id,
+        plan_name: terms.name.clone(),
+        enrolled: user.membership_next_due_at.is_some(),
+        next_due_at: user.membership_next_due_at,
+        balance: crate::membership_dues::money(&balance),
         in_force: in_force.map(DuesOverrideView::from),
         plan_due_amount: crate::membership_dues::money(&terms.due),
         due_amount: crate::membership_dues::money(&due),
@@ -559,6 +575,13 @@ pub struct PlanView {
     /// Accounts put on this plan by name, enrolled or not. Always 0 for the
     /// default, which is where an account with no plan is.
     pub assigned: usize,
+    /// Members not enrolled whom the ledger once charged dues (#274): a
+    /// membership that ended. `enrolled` is the count in good standing.
+    pub lapsed: usize,
+    /// Members with an exemption in force (#274).
+    pub exempt: usize,
+    /// Members with an amount override in force (#274).
+    pub overridden: usize,
     /// The Stripe prices that mean this plan (#273).
     pub prices: Vec<PlanPriceView>,
     /// The price a new checkout for this plan sells; `null` when it has none
@@ -580,7 +603,9 @@ fn plan_view(
     plan: &MembershipPlan,
     population: &[(Option<Uuid>, bool)],
     prices: &crate::membership_prices::PriceMap,
+    standing: &std::collections::HashMap<Uuid, crate::membership_plans::Standing>,
 ) -> PlanView {
+    let stand = standing.get(&plan.id).copied().unwrap_or_default();
     let terms = plan_terms(plan, &state.config_manager.get_config().membership);
     let on_plan = |p: &Option<Uuid>| match p {
         Some(id) => *id == plan.id,
@@ -605,6 +630,9 @@ fn plan_view(
             .iter()
             .filter(|(p, _)| *p == Some(plan.id))
             .count(),
+        lapsed: stand.lapsed,
+        exempt: stand.exempt,
+        overridden: stand.overridden,
         prices: prices
             .prices_of(plan.id)
             .into_iter()
@@ -631,7 +659,42 @@ fn one_plan_view(state: &AppState, plan: &MembershipPlan) -> Result<PlanView, Ap
         .db
         .membership_plan_population()
         .map_err(ApiError::from)?;
-    Ok(plan_view(state, plan, &population, &price_map(state)?))
+    Ok(plan_view(
+        state,
+        plan,
+        &population,
+        &price_map(state)?,
+        &standing_by_plan(state)?,
+    ))
+}
+
+/// Every plan's members by standing (#274): lapsed, exempt, on an override.
+fn standing_by_plan(
+    state: &AppState,
+) -> Result<std::collections::HashMap<Uuid, crate::membership_plans::Standing>, ApiError> {
+    let now = chrono::Utc::now();
+    let mut exempt = std::collections::HashSet::new();
+    let mut overridden = std::collections::HashSet::new();
+    for o in state.db.all_live_dues_overrides().map_err(ApiError::from)? {
+        if o.live().applies_at(now) {
+            if o.amount.is_some() {
+                overridden.insert(o.user_id);
+            } else {
+                exempt.insert(o.user_id);
+            }
+        }
+    }
+    Ok(crate::membership_plans::plan_standing(
+        &state.db.membership_members().map_err(ApiError::from)?,
+        state
+            .db
+            .default_membership_plan()
+            .map_err(ApiError::from)?
+            .id,
+        &state.db.users_ever_charged_dues().map_err(ApiError::from)?,
+        &exempt,
+        &overridden,
+    ))
 }
 
 fn plan_audit(
@@ -710,10 +773,11 @@ async fn admin_list_plans(
         .membership_plan_population()
         .map_err(ApiError::from)?;
     let prices = price_map(&state)?;
+    let standing = standing_by_plan(&state)?;
     Ok(Json(ApiResponse::success(
         plans
             .iter()
-            .map(|p| plan_view(&state, p, &population, &prices))
+            .map(|p| plan_view(&state, p, &population, &prices, &standing))
             .collect(),
     )))
 }

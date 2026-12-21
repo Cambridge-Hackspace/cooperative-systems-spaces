@@ -95,6 +95,17 @@
                   <div>
                     <div class="font-bold">{{ user.full_name }}</div>
                     <div class="text-sm opacity-50">@{{ user.username }}</div>
+                    <!-- #274. In the first column so it is reachable on a phone
+                         without scrolling the table sideways. -->
+                    <button
+                      v-if="canManageMembership"
+                      class="btn btn-ghost btn-xs px-0 underline"
+                      title="Membership: plan, dues override, what they owe"
+                      :data-manage-membership="user.id"
+                      @click="membershipTarget = user"
+                    >
+                      Membership
+                    </button>
                   </div>
                 </div>
               </td>
@@ -321,6 +332,13 @@
       </div>
     </div>
 
+    <MemberMembershipModal
+      v-if="membershipTarget"
+      :user-id="membershipTarget.id"
+      :username="membershipTarget.username"
+      @close="membershipTarget = null"
+    />
+
     <UserMfaModal
       v-if="mfaTarget"
       :user-id="mfaTarget.id"
@@ -390,6 +408,8 @@ import { rbacApi, userApi } from '@/utils/api'
 import type { User, UserRole, RbacRole, AssignedUserRole, MergeOutcome } from '@/types'
 import UserMergeModal from '@/components/UserMergeModal.vue'
 import UserMfaModal from '@/components/UserMfaModal.vue'
+import MemberMembershipModal from '@/components/MemberMembershipModal.vue'
+import { useConfigStore } from '@/stores/config'
 import { UserRole as UserRoleEnum } from '@/types'
 
 // Props and Emits
@@ -462,6 +482,12 @@ const availableRoles = computed(() => [
 const canEditRoles = computed(() => authStore.isAdmin)
 const canToggleUserStatus = computed(() => authStore.isAdmin)
 const canResetMfa = computed(() => authStore.isAdmin)
+
+// #274: an admin opens a member's membership (plan, override, what they owe)
+// from their row, where the membership module is switched on.
+const configStore = useConfigStore()
+const membershipTarget = ref<User | null>(null)
+const canManageMembership = computed(() => authStore.isAdmin && configStore.membershipEnabled())
 
 // MFA reset state
 

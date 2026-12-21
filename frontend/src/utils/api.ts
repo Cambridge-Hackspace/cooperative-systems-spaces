@@ -831,6 +831,110 @@ export const tiersApi = withErrorGuard({
   },
 })
 
+// Membership plans, their Stripe prices, and per-member dues (#274).
+export interface MembershipPlanPrice {
+  price_id: string
+  is_checkout: boolean
+  from_config: boolean
+}
+export interface MembershipPlan {
+  id: string
+  name: string
+  description: string
+  due_amount: string
+  due_period: 'monthly' | 'quarterly' | 'yearly'
+  member_role: string
+  lapsed_role: string
+  offered: boolean
+  is_default: boolean
+  archived: boolean
+  enrolled: number
+  assigned: number
+  lapsed: number
+  exempt: number
+  overridden: number
+  prices: MembershipPlanPrice[]
+  checkout_price: string | null
+}
+export interface MembershipPlanFields {
+  name: string
+  description: string
+  due_amount: string
+  due_period: string
+  member_role: string
+  lapsed_role: string
+  offered: boolean
+}
+export interface DuesOverride {
+  id: string
+  kind: 'amount' | 'exempt'
+  amount: string | null
+  reason: string
+  set_by: string | null
+  ends_at: string | null
+  revoked_at: string | null
+  revoked_by: string | null
+  created_at: string
+}
+export interface MemberDues {
+  plan_id: string
+  plan_name: string
+  enrolled: boolean
+  next_due_at: string | null
+  balance: string
+  in_force: DuesOverride | null
+  plan_due_amount: string
+  due_amount: string
+  exempt: boolean
+  history: DuesOverride[]
+}
+export interface SetDuesOverride {
+  kind: 'amount' | 'exempt'
+  amount?: string
+  reason: string
+  ends_at?: string
+}
+
+export const membershipAdminApi = withErrorGuard({
+  listPlans() {
+    return apiClient.get<MembershipPlan[]>('/admin/membership/plans')
+  },
+  createPlan(body: MembershipPlanFields) {
+    return apiClient.post<MembershipPlan>('/admin/membership/plans', body)
+  },
+  updatePlan(planId: string, body: Partial<MembershipPlanFields>) {
+    return apiClient.put<MembershipPlan>(`/admin/membership/plans/${planId}`, body)
+  },
+  archivePlan(planId: string, archived: boolean) {
+    return apiClient.post<MembershipPlan>(`/admin/membership/plans/${planId}/archive`, {
+      archived,
+    })
+  },
+  deletePlan(planId: string) {
+    return apiClient.delete<void>(`/admin/membership/plans/${planId}`)
+  },
+  setPlanPrices(planId: string, prices: string[], checkoutPrice: string | null) {
+    return apiClient.put<MembershipPlan>(`/admin/membership/plans/${planId}/prices`, {
+      prices,
+      checkout_price: checkoutPrice,
+    })
+  },
+  memberDues(userId: string) {
+    return apiClient.get<MemberDues>(`/admin/membership/users/${userId}/dues-override`)
+  },
+  setMemberPlan(userId: string, planId: string | null) {
+    return apiClient.put<MembershipPlan>(`/admin/membership/users/${userId}/plan`, {
+      plan_id: planId,
+    })
+  },
+  setMemberOverride(userId: string, body: SetDuesOverride) {
+    return apiClient.put<MemberDues>(`/admin/membership/users/${userId}/dues-override`, body)
+  },
+  clearMemberOverride(userId: string) {
+    return apiClient.delete<MemberDues>(`/admin/membership/users/${userId}/dues-override`)
+  },
+})
+
 // Wraps every method on an API object so a rejected request (network
 // failure, or any non-2xx response, since apiClient/axios reject on
 // those) resolves to the same ApiResponse<T> failure shape a handled

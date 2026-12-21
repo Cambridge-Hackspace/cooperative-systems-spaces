@@ -850,6 +850,45 @@ await main(async () => {
   assertEq('stripe/prices/and-raises-nothing', 1, countOf(await unresolved(), cusC))
   ok('stripe/prices/price-moves-are-audited-with-their-source', /"source":\s*"subscription"/.test(await auditOf('membership_plan_assigned')) && /"source":\s*"reconcile"/.test(await auditOf('membership_plan_assigned')), 'no plan assignment records a Stripe source')
 
+  // ---- N. standing by plan, and a member's summary (#274) -------------------
+  // A plan of its own, so the counts are this section's and nobody else's:
+  // one paying member, one exempt, one on a reduced rate who then lapses, and
+  // one who was put on the plan and never joined.
+  const census = await mkPlan({ name: `Census ${tag}`, due_amount: '4.00', due_period: 'monthly', lapsed_role: 'historical' })
+  const censusRow = async () => (await plans()).find((p) => p.id === census.id) ?? {}
+  const counts = (p) => ({ good: p.enrolled, lapsed: p.lapsed, exempt: p.exempt, overridden: p.overridden, assigned: p.assigned })
+  assertEq('stripe/standing/an-empty-plan-counts-nobody', JSON.stringify({ good: 0, lapsed: 0, exempt: 0, overridden: 0, assigned: 0 }), JSON.stringify(counts(await censusRow())))
+  const payer = await account('stripe17')
+  const freed = await account('stripe18')
+  const cutRate = await account('stripe19')
+  const neverJoined = await account('stripe20')
+  for (const m of [payer, freed, cutRate, neverJoined]) await setPlan(m.user.id, census.id)
+  await cash(payer.user.id, '4.00', admin.token)
+  await setOverride(freed.user.id, { kind: 'exempt', reason: 'census exempt' })
+  await setOverride(cutRate.user.id, { kind: 'amount', amount: '1.00', reason: 'census reduced' })
+  await cash(cutRate.user.id, '1.00', admin.token)
+  assertEq('stripe/standing/counts-while-all-three-are-enrolled', JSON.stringify({ good: 3, lapsed: 0, exempt: 1, overridden: 1, assigned: 4 }), JSON.stringify(counts(await censusRow())))
+  // The reduced-rate member's renewal falls due with nothing on account.
+  await setNextDue(cutRate.user.id, yesterday, admin.token)
+  await reconcile(admin.token)
+  assertEq('stripe/standing/a-lapse-moves-one-from-good-to-lapsed', JSON.stringify({ good: 2, lapsed: 1, exempt: 1, overridden: 1, assigned: 4 }), JSON.stringify(counts(await censusRow())))
+  // Someone who never joined is on the plan and is not lapsed.
+  await assertMembership('stripe/standing/the-one-who-never-joined-is-not-enrolled', neverJoined, { role: 'guest', enrolled: false, balance: 0 })
+
+  // The admin's summary of one member: plan, standing, what they owe, balance.
+  const summary = await duesOf(payer.user.id)
+  assertEq('stripe/standing/summary-names-the-plan', `Census ${tag}`, summary.plan_name, JSON.stringify(summary))
+  assertEq('stripe/standing/summary-names-the-plan-id', census.id, summary.plan_id, JSON.stringify(summary))
+  assertEq('stripe/standing/summary-says-enrolled', true, summary.enrolled, JSON.stringify(summary))
+  ok('stripe/standing/summary-gives-the-next-due-date', new Date(summary.next_due_at).getTime() > Date.now(), JSON.stringify(summary))
+  assertEq('stripe/standing/summary-gives-the-balance', '0.00', summary.balance, JSON.stringify(summary))
+  const lapsedSummary = await duesOf(cutRate.user.id)
+  assertEq('stripe/standing/a-lapsed-member-is-not-enrolled', false, lapsedSummary.enrolled, JSON.stringify(lapsedSummary))
+  assertEq('stripe/standing/and-has-no-next-due-date', null, lapsedSummary.next_due_at, JSON.stringify(lapsedSummary))
+  // The summary after an exemption is set reports the enrolment it caused.
+  const lateExempt = await setOverride(neverJoined.user.id, { kind: 'exempt', reason: 'census late exempt' })
+  assertEq('stripe/standing/setting-an-exemption-reports-the-enrolment', true, lateExempt.json?.data?.enrolled, lateExempt.text.slice(0, 300))
+
   // Both kinds of change are on the record. An audit write that the database
   // refuses fails silently, so the record is read back rather than assumed.
   ok('stripe/plans/plan-changes-are-audited', (await auditOf('membership_plan_changed')).includes(plan.id), 'no membership_plan_changed record names the plan')
