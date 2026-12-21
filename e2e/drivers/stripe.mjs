@@ -889,6 +889,43 @@ await main(async () => {
   const lateExempt = await setOverride(neverJoined.user.id, { kind: 'exempt', reason: 'census late exempt' })
   assertEq('stripe/standing/setting-an-exemption-reports-the-enrolment', true, lateExempt.json?.data?.enrolled, lateExempt.text.slice(0, 300))
 
+  // ---- O. the plans a member is shown (#275) ---------------------------------
+  // From section M: `student` and `supporterPlan` are offered and priced;
+  // `hidden` is priced but not offered; `priceless` is offered but has no
+  // price. A member sees their own plan and the ones they could take up.
+  const browser = await account('stripe21')
+  const memberPlans = async (m) => (await GET('/api/membership/plans', { token: m.token })).json?.data ?? []
+  const seen = await memberPlans(browser)
+  const seenIds = seen.map((p) => p.id)
+  ok('stripe/member-plans/sees-their-own-default-plan', seen.some((p) => p.id === dfltPrices.id && p.mine && p.can_subscribe), JSON.stringify(seen))
+  ok('stripe/member-plans/sees-an-offered-priced-plan', seenIds.includes(student.id) && seenIds.includes(supporterPlan.id), JSON.stringify(seenIds))
+  ok('stripe/member-plans/does-not-see-a-plan-that-is-not-offered', !seenIds.includes(hidden.id), JSON.stringify(seenIds))
+  ok('stripe/member-plans/does-not-see-a-plan-with-no-price', !seenIds.includes(priceless.id), JSON.stringify(seenIds))
+  assertEq('stripe/member-plans/exactly-one-is-theirs', 1, seen.filter((p) => p.mine).length, JSON.stringify(seen))
+  const seenStudent = seen.find((p) => p.id === student.id) ?? {}
+  assertEq('stripe/member-plans/shows-the-plans-dues', '6.00 monthly', `${seenStudent.due_amount} ${seenStudent.due_period}`, JSON.stringify(seenStudent))
+  ok('stripe/member-plans/shows-no-member-counts-or-prices', seen.every((p) => !('enrolled' in p) && !('prices' in p) && !('checkout_price' in p)), JSON.stringify(seen[0]))
+
+  // Put on the plan that is not offered, they see it -- as theirs -- and
+  // nobody else does.
+  await setPlan(browser.user.id, hidden.id)
+  const seenOnHidden = await memberPlans(browser)
+  ok('stripe/member-plans/a-member-on-an-unoffered-plan-sees-their-own', seenOnHidden.some((p) => p.id === hidden.id && p.mine), JSON.stringify(seenOnHidden))
+  ok('stripe/member-plans/and-the-default-is-no-longer-theirs', seenOnHidden.some((p) => p.id === dfltPrices.id && !p.mine), JSON.stringify(seenOnHidden))
+  ok('stripe/member-plans/another-member-still-does-not', !(await memberPlans(control)).some((p) => p.id === hidden.id))
+  // On a plan with no price: theirs to see, and not subscribable.
+  await setPlan(browser.user.id, priceless.id)
+  const seenOnPriceless = (await memberPlans(browser)).find((p) => p.id === priceless.id) ?? {}
+  ok('stripe/member-plans/own-plan-with-no-price-is-shown-not-sold', seenOnPriceless.mine === true && seenOnPriceless.can_subscribe === false, JSON.stringify(seenOnPriceless))
+  // An archived plan leaves the list for everyone not on it.
+  await POST(`/api/admin/membership/plans/${supporterPlan.id}/archive`, { token: admin.token, body: { archived: true } })
+  ok('stripe/member-plans/an-archived-plan-is-no-longer-offered', !(await memberPlans(control)).some((p) => p.id === supporterPlan.id))
+  await POST(`/api/admin/membership/plans/${supporterPlan.id}/archive`, { token: admin.token, body: { archived: false } })
+  // The member's own view names their plan and its period.
+  const ownView = await view(browser.token)
+  assertEq('stripe/member-plans/own-view-names-the-plan-id', priceless.id, ownView.plan_id, JSON.stringify(ownView))
+  assertEq('stripe/member-plans/own-view-names-the-period', 'monthly', ownView.due_period, JSON.stringify(ownView))
+
   // Both kinds of change are on the record. An audit write that the database
   // refuses fails silently, so the record is read back rather than assumed.
   ok('stripe/plans/plan-changes-are-audited', (await auditOf('membership_plan_changed')).includes(plan.id), 'no membership_plan_changed record names the plan')
