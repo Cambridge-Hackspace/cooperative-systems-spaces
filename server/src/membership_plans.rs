@@ -204,6 +204,22 @@ pub fn plan_change_tier(
     Some(new_member_role.to_string())
 }
 
+/// Whether a member is shown a plan (#275).
+///
+/// Their own plan, always: an admin may have put them on one that is not
+/// offered, and it is still theirs to see. Any other plan only if a member
+/// could actually take it up: offered, not archived, and with a Stripe price
+/// to subscribe at. A plan that is not offered is never listed to anyone
+/// else, so a grandfathered or hardship rate stays private.
+pub fn member_may_see(
+    is_own: bool,
+    offered: bool,
+    archived: bool,
+    has_checkout_price: bool,
+) -> bool {
+    is_own || (offered && !archived && has_checkout_price)
+}
+
 /// How the members of one plan stand (#274).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Standing {
@@ -396,6 +412,24 @@ mod tests {
         // A lapse must take something away: not the member role, not above it.
         assert!(bad("S", "20.00", "monthly", "active").contains("rank below"));
         assert!(bad("S", "20.00", "monthly", "admin").contains("rank below"));
+    }
+
+    // #275. Own plan always; any other only if it can be taken up.
+    #[test]
+    fn a_member_sees_their_own_plan_and_the_ones_they_could_take() {
+        // (is_own, offered, archived, has_checkout_price)
+        assert!(member_may_see(false, true, false, true));
+        // Not offered: private, whatever else is true.
+        assert!(!member_may_see(false, false, false, true));
+        // Archived: takes no new members.
+        assert!(!member_may_see(false, true, true, true));
+        // No Stripe price: nothing to subscribe to.
+        assert!(!member_may_see(false, true, false, false));
+        // Their own, in every one of those states.
+        assert!(member_may_see(true, false, false, true));
+        assert!(member_may_see(true, true, true, true));
+        assert!(member_may_see(true, true, false, false));
+        assert!(member_may_see(true, false, true, false));
     }
 
     // #274. Five accounts over two plans; u(5) never joined anything.

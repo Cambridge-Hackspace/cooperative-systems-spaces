@@ -34,11 +34,59 @@
             <span class="font-semibold">Balance:</span>
             <span class="ml-2 membership-balance">{{ currency }} {{ balance }}</span>
           </p>
+          <p>
+            <span class="font-semibold">Dues:</span>
+            <span v-if="duesExempt" class="ml-2 membership-dues">Exempt from dues</span>
+            <span v-else class="ml-2 membership-dues">
+              {{ currency }} {{ dueAmount }} {{ periodLabel(duePeriod) }}
+            </span>
+          </p>
           <p v-if="nextDueAt">
             <span class="font-semibold">Next dues due:</span>
             <span class="ml-2">{{ formatDate(nextDueAt) }}</span>
           </p>
         </div>
+
+        <!-- #275. Offered only where there is a choice to make: with one plan
+             on offer the card reads as it always has. -->
+        <fieldset
+          v-if="stripeEnabled && showChooser"
+          class="mb-4 membership-plan-chooser"
+          data-testid="plan-chooser"
+        >
+          <legend class="font-semibold mb-1">Choose a plan</legend>
+          <label
+            v-for="p in choices"
+            :key="p.id"
+            class="label cursor-pointer justify-start gap-3"
+            :data-plan-choice="p.id"
+          >
+            <input
+              v-model="chosenPlan"
+              type="radio"
+              name="membership-plan"
+              class="radio"
+              :value="p.id"
+            />
+            <span>
+              <span class="font-medium">{{ p.name }}</span>
+              <span class="text-base-content/70">
+                — {{ currency }} {{ p.due_amount }} {{ periodLabel(p.due_period) }}
+              </span>
+              <span v-if="p.mine" class="badge badge-sm badge-neutral ml-1">your plan</span>
+              <span v-if="p.description" class="block text-sm text-base-content/60">
+                {{ p.description }}
+              </span>
+            </span>
+          </label>
+        </fieldset>
+        <p
+          v-else-if="stripeEnabled && hasSubscription && choices.length > 1"
+          class="mb-4 text-sm text-base-content/70 membership-change-plan-note"
+        >
+          To change plan, use “Manage / cancel”: the change is made with your subscription, and your
+          plan here follows it.
+        </p>
 
         <div v-if="stripeEnabled" class="card-actions">
           <button
@@ -85,6 +133,21 @@ interface MembershipView {
   next_due_at: string | null
   has_subscription: boolean
   plan_name: string
+  plan_id: string
+  due_period: string
+  due_amount: string
+  dues_exempt: boolean
+}
+
+/** A plan this member may look at: theirs, or one on offer (#275). */
+interface MemberPlan {
+  id: string
+  name: string
+  description: string
+  due_amount: string
+  due_period: string
+  mine: boolean
+  can_subscribe: boolean
 }
 
 interface RedirectResponse {
@@ -100,6 +163,25 @@ const currency = ref('USD')
 const nextDueAt = ref<string | null>(null)
 const hasSubscription = ref(false)
 const planName = ref('Membership')
+const dueAmount = ref('')
+const duePeriod = ref('monthly')
+const duesExempt = ref(false)
+
+const plans = ref<MemberPlan[]>([])
+const chosenPlan = ref('')
+
+/** The plans a checkout could be started for. */
+const choices = computed(() => plans.value.filter((p) => p.can_subscribe))
+/**
+ * A choice is put to a member who has no subscription and more than one plan
+ * to pick from. Someone already subscribed changes plan in the billing portal:
+ * a second checkout would be a second subscription.
+ */
+const showChooser = computed(() => !hasSubscription.value && choices.value.length > 1)
+
+function periodLabel(period: string): string {
+  return { monthly: 'a month', quarterly: 'a quarter', yearly: 'a year' }[period] ?? period
+}
 
 const loading = ref(false)
 const busy = ref(false)
@@ -125,9 +207,18 @@ async function fetchStatus() {
       nextDueAt.value = res.data.next_due_at
       hasSubscription.value = res.data.has_subscription
       planName.value = res.data.plan_name
+      dueAmount.value = res.data.due_amount
+      duePeriod.value = res.data.due_period
+      duesExempt.value = res.data.dues_exempt
     } else {
       throw new Error(res.error || 'Failed to load membership')
     }
+    // The plans on offer. Without them the card still works as it did before
+    // there were plans: one membership, no choice.
+    const offered = await apiClient.get<MemberPlan[]>('/membership/plans').catch(() => null)
+    plans.value = offered?.success && offered.data ? offered.data : []
+    const own = choices.value.find((p) => p.mine)
+    chosenPlan.value = own?.id ?? choices.value[0]?.id ?? ''
   } catch (err: any) {
     errorMessage.value = err.message || 'Failed to load membership'
   } finally {
@@ -139,7 +230,13 @@ async function startCheckout(mode: 'subscription' | 'one_shot') {
   busy.value = true
   errorMessage.value = null
   try {
-    const res = await apiClient.post<RedirectResponse>('/stripe/checkout', { mode })
+    // The plan is named only when the member was shown a choice; otherwise
+    // the server sells their own plan, as it always has.
+    const body =
+      mode === 'subscription' && showChooser.value && chosenPlan.value
+        ? { mode, plan_id: chosenPlan.value }
+        : { mode }
+    const res = await apiClient.post<RedirectResponse>('/stripe/checkout', body)
     if (res.success && res.data?.url) {
       window.location.href = res.data.url
     } else {

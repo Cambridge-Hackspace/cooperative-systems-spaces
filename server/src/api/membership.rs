@@ -53,7 +53,9 @@ fn service(state: &AppState) -> Result<std::sync::Arc<MembershipService>, ApiErr
 }
 
 pub fn routes() -> Router<AppState> {
-    Router::new().route("/", get(get_membership))
+    Router::new()
+        .route("/", get(get_membership))
+        .route("/plans", get(list_member_plans))
 }
 
 /// Admin-only routes, nested under `/api/admin/membership`.
@@ -97,6 +99,9 @@ pub struct MembershipView {
     pub has_subscription: bool,
     /// Display label for the member's plan (#270).
     pub plan_name: String,
+    /// The plan they are on, and how often its dues fall due (#275).
+    pub plan_id: Uuid,
+    pub due_period: String,
     /// What this member owes per period now, to two places (#272): their
     /// plan's dues, or their own override's. "0.00" when exempt.
     pub due_amount: String,
@@ -144,6 +149,8 @@ async fn get_membership(
             .db
             .user_has_stripe_subscription(u.id)
             .map_err(ApiError::from)?,
+        plan_id: terms.plan_id,
+        due_period: crate::membership_plans::period_as_str(terms.period).to_string(),
         plan_name: terms.name,
         due_amount: crate::membership_dues::money(&due),
         dues_exempt,
@@ -316,6 +323,70 @@ async fn admin_set_next_due(
         .set_membership_next_due(user_id, req.next_due_at)
         .map_err(ApiError::from)?;
     Ok(Json(ApiResponse::success(())))
+}
+
+// ── Plans as a member sees them (#275) ──────────────────────────────────────
+
+/// A plan a member may look at: theirs, or one they could subscribe to.
+#[derive(Debug, Serialize)]
+pub struct MemberPlanView {
+    pub id: Uuid,
+    pub name: String,
+    pub description: String,
+    /// The plan's dues per period, to two places. Not the member's own
+    /// override: that is on `GET /api/membership`.
+    pub due_amount: String,
+    pub due_period: String,
+    /// The plan this member is on.
+    pub mine: bool,
+    /// Whether a checkout for it can be started: it has a Stripe price.
+    pub can_subscribe: bool,
+}
+
+/// GET /api/membership/plans -- the member's own plan and the plans they
+/// could take up, the default first.
+///
+/// A plan that is not offered is listed only to a member who is on it, so a
+/// grandfathered or hardship rate is not advertised to anyone else.
+async fn list_member_plans(
+    user: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<ApiResponse<Vec<MemberPlanView>>>, ApiError> {
+    require_enabled(&state)?;
+    let cfg = state.config_manager.get_config().membership;
+    let own = state
+        .db
+        .membership_plan_of(user.0.membership_plan_id)
+        .map_err(ApiError::from)?;
+    let prices = price_map(&state)?;
+    let plans = state.db.list_membership_plans().map_err(ApiError::from)?;
+    Ok(Json(ApiResponse::success(
+        plans
+            .iter()
+            .filter_map(|p| {
+                let mine = p.id == own.id;
+                let can_subscribe = prices.checkout_price(p.id).is_some();
+                if !crate::membership_plans::member_may_see(
+                    mine,
+                    p.offered,
+                    p.archived_at.is_some(),
+                    can_subscribe,
+                ) {
+                    return None;
+                }
+                let terms = plan_terms(p, &cfg);
+                Some(MemberPlanView {
+                    id: p.id,
+                    name: terms.name,
+                    description: p.description.clone(),
+                    due_amount: crate::membership_dues::money(&terms.due),
+                    due_period: crate::membership_plans::period_as_str(terms.period).to_string(),
+                    mine,
+                    can_subscribe,
+                })
+            })
+            .collect(),
+    )))
 }
 
 // ── Per-member dues overrides (#272) ────────────────────────────────────────

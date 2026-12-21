@@ -242,6 +242,7 @@ pub const ROUTES: &[R] = &[
     R("PUT", "/api/groupsio/subscription", Guard::Auth), // groupsio::set_subscription
     R("POST", "/api/groupsio/webhook", Guard::Public), // groupsio::receive_webhook
     R("GET", "/api/membership", Guard::Auth), // membership::get_membership
+    R("GET", "/api/membership/plans", Guard::Auth), // membership::list_member_plans
     R("POST", "/api/stripe/checkout", Guard::Auth), // stripe::create_checkout
     R("POST", "/api/stripe/portal", Guard::Auth), // stripe::create_portal
     R("POST", "/api/stripe/webhook", Guard::Public), // stripe::receive_webhook
