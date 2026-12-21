@@ -84,15 +84,18 @@ async fn create_checkout(
     let mode = match req.mode {
         CheckoutModeRequest::Subscription => CheckoutMode::Subscription,
         CheckoutModeRequest::OneShot => {
-            // One-shot buys `one_shot_periods` periods at the configured dues.
-            use std::str::FromStr;
-            let due = bigdecimal::BigDecimal::from_str(cfg.membership.due_amount.trim()).map_err(
-                |_| {
-                    ApiError::InternalServerError(
-                        "membership.due_amount is not a valid decimal".to_string(),
-                    )
-                },
-            )?;
+            // One-shot buys `one_shot_periods` periods of the member's own
+            // plan (#270): what they would be charged, not a global figure.
+            let plan = state
+                .db
+                .membership_plan_of(u.membership_plan_id)
+                .map_err(ApiError::from)?;
+            let due = crate::membership::plan_terms(&plan, &cfg.membership).due;
+            if due <= bigdecimal::BigDecimal::from(0) {
+                return Err(ApiError::InternalServerError(
+                    "membership dues are not a positive amount".to_string(),
+                ));
+            }
             let periods = cfg.membership.one_shot_periods.max(1);
             let total = due * bigdecimal::BigDecimal::from(periods);
             CheckoutMode::OneShot {

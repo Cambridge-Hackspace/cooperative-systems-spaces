@@ -5111,6 +5111,177 @@ impl DatabaseManager {
             .count() as i64)
     }
 
+    // ── Membership plans (#270) ─────────────────────────────────────────────
+
+    /// The default plan: the one `[membership]` describes, and the one a user
+    /// with no plan of their own is on. The migration creates it and nothing
+    /// can delete or archive it, so its absence is a broken database.
+    pub fn default_membership_plan(&self) -> Result<crate::models::MembershipPlan, DatabaseError> {
+        use crate::schema::membership_plans::dsl::*;
+        let mut conn = self.get_connection()?;
+        membership_plans
+            .filter(is_default.eq(true))
+            .select(crate::models::MembershipPlan::as_select())
+            .first(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// One plan by id.
+    pub fn membership_plan(
+        &self,
+        plan_id: uuid::Uuid,
+    ) -> Result<Option<crate::models::MembershipPlan>, DatabaseError> {
+        use crate::schema::membership_plans::dsl::*;
+        let mut conn = self.get_connection()?;
+        membership_plans
+            .filter(id.eq(plan_id))
+            .select(crate::models::MembershipPlan::as_select())
+            .first(&mut conn)
+            .optional()
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// The plan a user is on: their own, or the default when they have none.
+    pub fn membership_plan_of(
+        &self,
+        plan_id: Option<uuid::Uuid>,
+    ) -> Result<crate::models::MembershipPlan, DatabaseError> {
+        if let Some(pid) = plan_id {
+            if let Some(plan) = self.membership_plan(pid)? {
+                return Ok(plan);
+            }
+        }
+        self.default_membership_plan()
+    }
+
+    /// Every plan, the default first, then by name.
+    pub fn list_membership_plans(
+        &self,
+    ) -> Result<Vec<crate::models::MembershipPlan>, DatabaseError> {
+        use crate::schema::membership_plans::dsl::*;
+        let mut conn = self.get_connection()?;
+        membership_plans
+            .order((is_default.desc(), name.asc()))
+            .select(crate::models::MembershipPlan::as_select())
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// `(plan, is enrolled)` for every user who is on a plan of their own or
+    /// enrolled in dues, for the per-plan counts. A `None` plan is the default.
+    pub fn membership_plan_population(
+        &self,
+    ) -> Result<Vec<(Option<uuid::Uuid>, bool)>, DatabaseError> {
+        use crate::schema::users::dsl::*;
+        let mut conn = self.get_connection()?;
+        let rows: Vec<(Option<uuid::Uuid>, Option<chrono::DateTime<chrono::Utc>>)> = users
+            .filter(
+                membership_plan_id
+                    .is_not_null()
+                    .or(membership_next_due_at.is_not_null()),
+            )
+            .select((membership_plan_id, membership_next_due_at))
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)?;
+        Ok(rows.into_iter().map(|(p, d)| (p, d.is_some())).collect())
+    }
+
+    pub fn create_membership_plan(
+        &self,
+        new: &crate::models::NewMembershipPlan,
+    ) -> Result<crate::models::MembershipPlan, DatabaseError> {
+        use crate::schema::membership_plans::dsl::*;
+        let mut conn = self.get_connection()?;
+        diesel::insert_into(membership_plans)
+            .values(new)
+            .returning(crate::models::MembershipPlan::as_returning())
+            .get_result(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Apply an edit; `None` when there is no such plan.
+    pub fn update_membership_plan(
+        &self,
+        plan_id: uuid::Uuid,
+        changes: &crate::models::UpdateMembershipPlan,
+    ) -> Result<Option<crate::models::MembershipPlan>, DatabaseError> {
+        use crate::schema::membership_plans::dsl::*;
+        let mut conn = self.get_connection()?;
+        diesel::update(membership_plans.filter(id.eq(plan_id)))
+            .set((changes, updated_at.eq(chrono::Utc::now())))
+            .returning(crate::models::MembershipPlan::as_returning())
+            .get_result(&mut conn)
+            .optional()
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Archive (`Some(now)`) or restore (`None`) a plan. The default cannot be
+    /// archived: the caller refuses it, and a CHECK refuses it again.
+    pub fn set_membership_plan_archived(
+        &self,
+        plan_id: uuid::Uuid,
+        when: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<Option<crate::models::MembershipPlan>, DatabaseError> {
+        use crate::schema::membership_plans::dsl::*;
+        let mut conn = self.get_connection()?;
+        diesel::update(membership_plans.filter(id.eq(plan_id)))
+            .set((archived_at.eq(when), updated_at.eq(chrono::Utc::now())))
+            .returning(crate::models::MembershipPlan::as_returning())
+            .get_result(&mut conn)
+            .optional()
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Delete a plan nobody is on. A plan with members is refused by the
+    /// foreign key (`ON DELETE RESTRICT`), which surfaces as a database error
+    /// the caller has already ruled out by counting. Returns rows deleted.
+    pub fn delete_membership_plan(&self, plan_id: uuid::Uuid) -> Result<usize, DatabaseError> {
+        use crate::schema::membership_plans::dsl::*;
+        let mut conn = self.get_connection()?;
+        diesel::delete(
+            membership_plans
+                .filter(id.eq(plan_id))
+                .filter(is_default.eq(false)),
+        )
+        .execute(&mut conn)
+        .map_err(DatabaseError::Diesel)
+    }
+
+    /// How many users are on this plan by name (not the default's NULL).
+    pub fn count_users_on_membership_plan(
+        &self,
+        plan_id: uuid::Uuid,
+    ) -> Result<i64, DatabaseError> {
+        use crate::schema::users::dsl::*;
+        let mut conn = self.get_connection()?;
+        users
+            .filter(membership_plan_id.eq(plan_id))
+            .count()
+            .get_result(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Put a user on a plan; `None` is the default plan.
+    pub fn set_user_membership_plan(
+        &self,
+        uid: uuid::Uuid,
+        plan_id: Option<uuid::Uuid>,
+    ) -> Result<(), DatabaseError> {
+        use crate::schema::users::dsl::*;
+        let mut conn = self.get_connection()?;
+        let affected = diesel::update(users.filter(id.eq(uid)))
+            .set((
+                membership_plan_id.eq(plan_id),
+                updated_at.eq(chrono::Utc::now().naive_utc()),
+            ))
+            .execute(&mut conn)
+            .map_err(DatabaseError::Diesel)?;
+        if affected == 0 {
+            return Err(DatabaseError::Diesel(diesel::result::Error::NotFound));
+        }
+        Ok(())
+    }
+
     /// Every enrolled user (has a membership clock), for the renewal cycle.
     pub fn enrolled_users(&self) -> Result<Vec<User>, DatabaseError> {
         use crate::schema::users::dsl::*;

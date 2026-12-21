@@ -93,6 +93,12 @@ pub const ROUTES: &[R] = &[
     R("POST", "/api/admin/membership/payments", Guard::Admin), // membership::admin_log_payment
     R("GET", "/api/admin/membership/users/00000000-0000-4000-8000-000000000001/ledger", Guard::Admin), // membership::admin_user_ledger
     R("POST", "/api/admin/membership/users/00000000-0000-4000-8000-000000000001/next-due", Guard::Admin), // membership::admin_set_next_due
+    R("PUT", "/api/admin/membership/users/00000000-0000-4000-8000-000000000001/plan", Guard::Admin), // membership::admin_set_user_plan
+    R("GET", "/api/admin/membership/plans", Guard::Admin), // membership::admin_list_plans
+    R("POST", "/api/admin/membership/plans", Guard::Admin), // membership::admin_create_plan
+    R("PUT", "/api/admin/membership/plans/00000000-0000-4000-8000-000000000001", Guard::Admin), // membership::admin_update_plan
+    R("DELETE", "/api/admin/membership/plans/00000000-0000-4000-8000-000000000001", Guard::Admin), // membership::admin_delete_plan
+    R("POST", "/api/admin/membership/plans/00000000-0000-4000-8000-000000000001/archive", Guard::Admin), // membership::admin_archive_plan
     R("GET", "/api/admin/tool-billing/status", Guard::Admin), // tool_billing::admin_status
     R("GET", "/api/admin/tool-billing/users/00000000-0000-4000-8000-000000000001/sessions", Guard::Admin), // tool_billing::admin_user_sessions
     R("GET", "/api/admin/device-bindings", Guard::Admin), // tool_modules::list_modules

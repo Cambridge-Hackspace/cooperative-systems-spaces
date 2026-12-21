@@ -467,6 +467,18 @@ pub fn plan(
         )),
         _ => {}
     }
+    // #270: the plan travels with the dues clock it belongs to. Where the
+    // survivor keeps its own clock it keeps its own plan; where it adopts the
+    // absorbed account's clock it adopts that account's plan with it.
+    if survivor.membership_next_due_at.is_some()
+        && absorbed.membership_next_due_at.is_some()
+        && survivor.membership_plan_id != absorbed.membership_plan_id
+    {
+        warnings.push(MergeWarning::new(
+            "plan_mismatch",
+            "both accounts are enrolled, on different membership plans; the survivor's plan is kept",
+        ));
+    }
 
     // Things that need a query.
     let last_login_sql = "SELECT coalesce(max(created_at)::text, '') AS v FROM audit_logs \
@@ -675,6 +687,9 @@ pub fn execute(
         diesel::sql_query(
             "UPDATE users SET profile = $1, \
              membership_next_due_at = coalesce(membership_next_due_at, $2), \
+             membership_plan_id = CASE \
+                 WHEN membership_next_due_at IS NULL AND $2 IS NOT NULL THEN $4 \
+                 ELSE membership_plan_id END, \
              token_version = token_version + 1, updated_at = now() WHERE id = $3",
         )
         .bind::<Jsonb, _>(profile)
@@ -682,6 +697,10 @@ pub fn execute(
             absorbed.membership_next_due_at,
         )
         .bind::<SqlUuid, _>(s)
+        // #270: adopted with the clock, in the same statement. Both SET
+        // expressions read the row as it was, so the CASE sees the survivor's
+        // own clock, not the one being adopted beside it.
+        .bind::<diesel::sql_types::Nullable<SqlUuid>, _>(absorbed.membership_plan_id)
         .execute(conn)?;
 
         // The absorbed row goes. Everything that referenced it has been moved;

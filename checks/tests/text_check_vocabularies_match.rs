@@ -28,6 +28,7 @@ const MODULES: &str = "server/src/models/tool_modules.rs";
 const TOOLS: &str = "server/src/models/tools.rs";
 const RESOURCES: &str = "server/src/models/resources.rs";
 const VISITS: &str = "server/src/visits.rs";
+const PLANS: &str = "server/src/membership_plans.rs";
 
 /// The contents of the last `up.sql`, in diesel's order, containing `needle`.
 ///
@@ -125,7 +126,7 @@ fn quoted(s: &str, q: char) -> BTreeSet<String> {
 /// not all belong to one model: `usage_basis` is a property of a tool, not of a
 /// binding, and putting it in `tool_modules.rs` to satisfy this table would be
 /// the test deciding where production code lives.
-const VOCABULARIES: [(&str, &str, &str, &str); 15] = [
+const VOCABULARIES: [(&str, &str, &str, &str); 16] = [
     // Widened with `edge` by the door-coordinator fold, via a named constraint.
     (
         MODULES,
@@ -216,6 +217,13 @@ const VOCABULARIES: [(&str, &str, &str, &str); 15] = [
     ),
     // #256: what a sealed blob of a visit is.
     (VISITS, "media_kind", "kind", "CREATE TABLE visit_media"),
+    // #270: how often a membership plan's dues fall due.
+    (
+        PLANS,
+        "plan_period",
+        "due_period",
+        "CREATE TABLE membership_plans",
+    ),
 ];
 
 #[test]

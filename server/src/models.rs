@@ -153,6 +153,10 @@ pub struct User {
     /// invalidating every session minted before the change. Last field for the
     /// positional-Queryable reason the columns above document.
     pub token_version: i32,
+    /// The membership plan this user is on (#270). `None` means the default
+    /// plan, the one `[membership]` describes -- which is every account that
+    /// predates plans. Last field for the positional-Queryable reason above.
+    pub membership_plan_id: Option<Uuid>,
 }
 
 #[derive(Debug, Clone, Insertable, Serialize, Deserialize)]
@@ -534,6 +538,12 @@ pub enum AuditEventType {
     /// refused. Recorded so the owner sees an admin who owes dues but was
     /// protected, rather than an unexplained non-event.
     MembershipLastAdminProtected,
+    /// An admin created, edited, archived, restored or deleted a membership
+    /// plan (#270). The payload names the action and what changed: a plan's
+    /// dues are what every member on it is charged.
+    MembershipPlanChanged,
+    /// An admin moved a member onto a plan (#270). The payload names both.
+    MembershipPlanAssigned,
     /// A Stripe subscription was created for a member (checkout completed in
     /// subscription mode).
     SubscriptionStarted,
@@ -730,6 +740,8 @@ impl AuditEventType {
             Self::MembershipRevoked => "membership_revoked",
             Self::MembershipPaymentRecorded => "membership_payment_recorded",
             Self::MembershipLastAdminProtected => "membership_last_admin_protected",
+            Self::MembershipPlanChanged => "membership_plan_changed",
+            Self::MembershipPlanAssigned => "membership_plan_assigned",
             Self::SubscriptionStarted => "subscription_started",
             Self::SubscriptionCanceled => "subscription_canceled",
             Self::SubscriptionPaymentFailed => "subscription_payment_failed",
@@ -910,6 +922,8 @@ impl AuditEventType {
             MembershipRevoked,
             MembershipPaymentRecorded,
             MembershipLastAdminProtected,
+            MembershipPlanChanged,
+            MembershipPlanAssigned,
             SubscriptionStarted,
             SubscriptionCanceled,
             SubscriptionPaymentFailed,
@@ -1046,6 +1060,8 @@ impl AuditEventType {
             | MembershipRevoked
             | MembershipPaymentRecorded
             | MembershipLastAdminProtected
+            | MembershipPlanChanged
+            | MembershipPlanAssigned
             | SubscriptionStarted
             | SubscriptionCanceled
             | SubscriptionPaymentFailed => Category::Membership,
@@ -1126,6 +1142,8 @@ impl AuditEventType {
             | AdminConfigReload
             | CardDisabled
             | MembershipRevoked
+            | MembershipPlanChanged
+            | MembershipPlanAssigned
             | DeviceDeleted
             | MfaTotpDisabled
             | MfaWebauthnRemoved
@@ -1323,6 +1341,7 @@ mod user_serialization_tests {
             mailing_list_opt_out_at: None,
             membership_next_due_at: None,
             token_version: 0,
+            membership_plan_id: None,
         };
 
         let value = serde_json::to_value(&user).expect("User serializes");

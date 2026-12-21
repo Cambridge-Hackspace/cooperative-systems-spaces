@@ -162,6 +162,12 @@ base_url = "https://api.stripe.com"
 # a non-negative credit balance: payments (Stripe or admin-logged cash) are
 # credits, periodic dues are debits deducted only when the balance covers them.
 # Works cash-only with [stripe].enabled = false.
+#
+# This section describes the DEFAULT membership plan: the plan every account is
+# on unless an admin puts it on another. Further plans, each with its own dues,
+# period and lapsed role, are created by an admin and kept in the database;
+# due_amount, due_period, lapsed_role and plan_name below are the default
+# plan's and are changed here, not there.
 enabled = false
 # Dues charged each period, as a decimal string (e.g. "25.00").
 due_amount = "0.00"

@@ -15,7 +15,7 @@ use std::str::FromStr;
 use axum::{
     extract::{Path, State},
     response::Json,
-    routing::{get, post},
+    routing::{get, post, put},
     Router,
 };
 use bigdecimal::BigDecimal;
@@ -25,9 +25,10 @@ use uuid::Uuid;
 use crate::{
     api::{errors::ApiError, responses::ApiResponse},
     auth::{AdminUser, AuthUser},
-    membership::{MembershipCycleOutcome, MembershipService},
+    membership::{plan_fields_error, plan_terms, MembershipCycleOutcome, MembershipService},
     models::{
-        AuditEventType, LedgerEntryType, MembershipLedgerEntry, MembershipSyncRun, NewAuditLog,
+        AuditEventType, LedgerEntryType, MembershipLedgerEntry, MembershipPlan, MembershipSyncRun,
+        NewAuditLog, NewMembershipPlan, UpdateMembershipPlan,
     },
     AppState,
 };
@@ -62,6 +63,13 @@ pub fn admin_routes() -> Router<AppState> {
         .route("/payments", post(admin_log_payment))
         .route("/users/{id}/ledger", get(admin_user_ledger))
         .route("/users/{id}/next-due", post(admin_set_next_due))
+        .route("/users/{id}/plan", put(admin_set_user_plan))
+        .route("/plans", get(admin_list_plans).post(admin_create_plan))
+        .route(
+            "/plans/{id}",
+            put(admin_update_plan).delete(admin_delete_plan),
+        )
+        .route("/plans/{id}/archive", post(admin_archive_plan))
 }
 
 /// A member's own view of their membership.
@@ -79,7 +87,7 @@ pub struct MembershipView {
     /// Whether they have a live Stripe subscription (so the SPA can offer
     /// "manage" via the Billing Portal).
     pub has_subscription: bool,
-    /// Display label for the subscription/plan.
+    /// Display label for the member's plan (#270).
     pub plan_name: String,
 }
 
@@ -106,7 +114,14 @@ async fn get_membership(
             .db
             .user_has_stripe_subscription(u.id)
             .map_err(ApiError::from)?,
-        plan_name: cfg.membership.plan_name.clone(),
+        plan_name: plan_terms(
+            &state
+                .db
+                .membership_plan_of(u.membership_plan_id)
+                .map_err(ApiError::from)?,
+            &cfg.membership,
+        )
+        .name,
     })))
 }
 
@@ -276,4 +291,422 @@ async fn admin_set_next_due(
         .set_membership_next_due(user_id, req.next_due_at)
         .map_err(ApiError::from)?;
     Ok(Json(ApiResponse::success(())))
+}
+
+// ── Membership plans (#270) ─────────────────────────────────────────────────
+
+/// A plan as an admin sees it: its terms as they apply (the default plan's are
+/// the configuration's), and who is on it.
+#[derive(Debug, Serialize)]
+pub struct PlanView {
+    pub id: Uuid,
+    pub name: String,
+    pub description: String,
+    /// Dues per period, to two places.
+    pub due_amount: String,
+    /// "monthly", "quarterly" or "yearly".
+    pub due_period: String,
+    pub lapsed_role: String,
+    pub offered: bool,
+    /// The plan `[membership]` describes. Its terms are edited there.
+    pub is_default: bool,
+    pub archived: bool,
+    /// Members on this plan with a running dues clock.
+    pub enrolled: usize,
+    /// Accounts put on this plan by name, enrolled or not. Always 0 for the
+    /// default, which is where an account with no plan is.
+    pub assigned: usize,
+}
+
+fn plan_view(
+    state: &AppState,
+    plan: &MembershipPlan,
+    population: &[(Option<Uuid>, bool)],
+) -> PlanView {
+    let terms = plan_terms(plan, &state.config_manager.get_config().membership);
+    let on_plan = |p: &Option<Uuid>| match p {
+        Some(id) => *id == plan.id,
+        None => plan.is_default,
+    };
+    PlanView {
+        id: plan.id,
+        name: terms.name,
+        description: plan.description.clone(),
+        due_amount: terms.due.with_scale(2).to_string(),
+        due_period: crate::membership_plans::period_as_str(terms.period).to_string(),
+        lapsed_role: terms.lapsed_role,
+        offered: plan.offered,
+        is_default: plan.is_default,
+        archived: plan.archived_at.is_some(),
+        enrolled: population
+            .iter()
+            .filter(|(p, enrolled)| *enrolled && on_plan(p))
+            .count(),
+        assigned: population
+            .iter()
+            .filter(|(p, _)| *p == Some(plan.id))
+            .count(),
+    }
+}
+
+fn one_plan_view(state: &AppState, plan: &MembershipPlan) -> Result<PlanView, ApiError> {
+    let population = state
+        .db
+        .membership_plan_population()
+        .map_err(ApiError::from)?;
+    Ok(plan_view(state, plan, &population))
+}
+
+fn plan_audit(
+    state: &AppState,
+    admin: Uuid,
+    action: &str,
+    plan: &PlanView,
+    before: Option<&PlanView>,
+) {
+    let log = NewAuditLog {
+        event_type: AuditEventType::MembershipPlanChanged.as_str().to_string(),
+        user_id: None,
+        actor_id: Some(admin),
+        event_data: serde_json::json!({
+            "action": action,
+            "plan_id": plan.id,
+            "plan": plan,
+            "before": before,
+        }),
+        ip_address: None,
+        user_agent: None,
+    };
+    if let Err(e) = state.db.create_audit_log(&log) {
+        tracing::error!("Failed to write membership plan audit: {e}");
+    }
+}
+
+/// The tier rank of `membership.member_role`, which a plan's lapsed role must
+/// rank below. Boot validation has already required it to be a tier.
+fn member_rank(state: &AppState) -> Result<usize, ApiError> {
+    let role = state.config_manager.get_config().membership.member_role;
+    crate::models::role::tier_rank(&role).ok_or_else(|| {
+        ApiError::InternalServerError(format!("membership.member_role {role:?} is not a tier"))
+    })
+}
+
+fn find_plan(state: &AppState, plan_id: Uuid) -> Result<MembershipPlan, ApiError> {
+    state
+        .db
+        .membership_plan(plan_id)
+        .map_err(ApiError::from)?
+        .ok_or_else(|| ApiError::NotFound("No such membership plan".to_string()))
+}
+
+/// A plan's name must not collide with another's -- including the default's,
+/// whose name is the configuration's and so is not in the unique index.
+fn refuse_taken_name(state: &AppState, name: &str, except: Option<Uuid>) -> Result<(), ApiError> {
+    let cfg = state.config_manager.get_config().membership;
+    for other in state.db.list_membership_plans().map_err(ApiError::from)? {
+        if Some(other.id) == except {
+            continue;
+        }
+        if plan_terms(&other, &cfg).name.trim().to_lowercase() == name.trim().to_lowercase() {
+            return Err(ApiError::Conflict(format!(
+                "There is already a membership plan called {:?}",
+                name.trim()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// GET /api/admin/membership/plans -- every plan, the default first.
+async fn admin_list_plans(
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Result<Json<ApiResponse<Vec<PlanView>>>, ApiError> {
+    require_enabled(&state)?;
+    let plans = state.db.list_membership_plans().map_err(ApiError::from)?;
+    let population = state
+        .db
+        .membership_plan_population()
+        .map_err(ApiError::from)?;
+    Ok(Json(ApiResponse::success(
+        plans
+            .iter()
+            .map(|p| plan_view(&state, p, &population))
+            .collect(),
+    )))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreatePlanRequest {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// Decimal amount per period, e.g. "20.00". Greater than zero.
+    pub due_amount: String,
+    /// "monthly", "quarterly" or "yearly".
+    pub due_period: String,
+    /// Tier role a member drops to on lapse; below the member role.
+    pub lapsed_role: String,
+    #[serde(default)]
+    pub offered: bool,
+}
+
+/// POST /api/admin/membership/plans -- create a plan.
+async fn admin_create_plan(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<CreatePlanRequest>,
+) -> Result<Json<ApiResponse<PlanView>>, ApiError> {
+    require_enabled(&state)?;
+    if let Some(why) = plan_fields_error(
+        &req.name,
+        &req.due_amount,
+        &req.due_period,
+        &req.lapsed_role,
+        member_rank(&state)?,
+    ) {
+        return Err(ApiError::BadRequest(why));
+    }
+    refuse_taken_name(&state, &req.name, None)?;
+    let due = BigDecimal::from_str(req.due_amount.trim())
+        .map_err(|_| ApiError::BadRequest("due_amount is not a decimal amount".to_string()))?;
+    let plan = state
+        .db
+        .create_membership_plan(&NewMembershipPlan {
+            name: req.name.trim().to_string(),
+            description: req.description.trim().to_string(),
+            due_amount: due,
+            due_period: req.due_period,
+            lapsed_role: req.lapsed_role,
+            offered: req.offered,
+        })
+        .map_err(ApiError::from)?;
+    let view = one_plan_view(&state, &plan)?;
+    plan_audit(&state, admin.0.id, "created", &view, None);
+    Ok(Json(ApiResponse::success(view)))
+}
+
+/// An edit to a plan; a field left out is left as it is.
+#[derive(Debug, Deserialize)]
+pub struct UpdatePlanRequest {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub due_amount: Option<String>,
+    pub due_period: Option<String>,
+    pub lapsed_role: Option<String>,
+    pub offered: Option<bool>,
+}
+
+/// PUT /api/admin/membership/plans/{id} -- edit a plan.
+///
+/// New dues and a new period apply from each member's next renewal: nobody is
+/// charged again for a period they have paid for. The default plan's terms are
+/// the configuration's, so only whether it is offered can be changed here.
+async fn admin_update_plan(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Path(plan_id): Path<Uuid>,
+    Json(req): Json<UpdatePlanRequest>,
+) -> Result<Json<ApiResponse<PlanView>>, ApiError> {
+    require_enabled(&state)?;
+    let plan = find_plan(&state, plan_id)?;
+    let before = one_plan_view(&state, &plan)?;
+
+    if plan.is_default
+        && (req.name.is_some()
+            || req.description.is_some()
+            || req.due_amount.is_some()
+            || req.due_period.is_some()
+            || req.lapsed_role.is_some())
+    {
+        return Err(ApiError::BadRequest(
+            "The default plan's name, dues, period and lapsed role are set in the server \
+             configuration ([membership]); only whether it is offered can be changed here"
+                .to_string(),
+        ));
+    }
+
+    if !plan.is_default {
+        // Validate the plan as it would be after the edit, not the fields alone.
+        let name = req.name.clone().unwrap_or_else(|| plan.name.clone());
+        let due = req
+            .due_amount
+            .clone()
+            .unwrap_or_else(|| plan.due_amount.with_scale(2).to_string());
+        let period = req
+            .due_period
+            .clone()
+            .unwrap_or_else(|| plan.due_period.clone());
+        let lapsed = req
+            .lapsed_role
+            .clone()
+            .unwrap_or_else(|| plan.lapsed_role.clone());
+        if let Some(why) = plan_fields_error(&name, &due, &period, &lapsed, member_rank(&state)?) {
+            return Err(ApiError::BadRequest(why));
+        }
+        if req.name.is_some() {
+            refuse_taken_name(&state, &name, Some(plan.id))?;
+        }
+    }
+
+    let due_amount =
+        match req.due_amount.as_deref() {
+            Some(raw) => Some(BigDecimal::from_str(raw.trim()).map_err(|_| {
+                ApiError::BadRequest("due_amount is not a decimal amount".to_string())
+            })?),
+            None => None,
+        };
+    let changes = UpdateMembershipPlan {
+        name: req.name.map(|n| n.trim().to_string()),
+        description: req.description.map(|d| d.trim().to_string()),
+        due_amount,
+        due_period: req.due_period,
+        lapsed_role: req.lapsed_role,
+        offered: req.offered,
+    };
+    let updated = state
+        .db
+        .update_membership_plan(plan_id, &changes)
+        .map_err(ApiError::from)?
+        .ok_or_else(|| ApiError::NotFound("No such membership plan".to_string()))?;
+    let view = one_plan_view(&state, &updated)?;
+    plan_audit(&state, admin.0.id, "updated", &view, Some(&before));
+    Ok(Json(ApiResponse::success(view)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ArchivePlanRequest {
+    /// `true` archives the plan, `false` restores it.
+    pub archived: bool,
+}
+
+/// POST /api/admin/membership/plans/{id}/archive -- archive or restore a plan.
+///
+/// An archived plan takes no new members. The members it has stay on it and
+/// keep being charged its dues: archiving ends a plan's future, not anyone's
+/// membership.
+async fn admin_archive_plan(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Path(plan_id): Path<Uuid>,
+    Json(req): Json<ArchivePlanRequest>,
+) -> Result<Json<ApiResponse<PlanView>>, ApiError> {
+    require_enabled(&state)?;
+    let plan = find_plan(&state, plan_id)?;
+    if plan.is_default {
+        return Err(ApiError::BadRequest(
+            "The default plan cannot be archived: it is the plan an account with no plan is on"
+                .to_string(),
+        ));
+    }
+    let when = req.archived.then(chrono::Utc::now);
+    let updated = state
+        .db
+        .set_membership_plan_archived(plan_id, when)
+        .map_err(ApiError::from)?
+        .ok_or_else(|| ApiError::NotFound("No such membership plan".to_string()))?;
+    let view = one_plan_view(&state, &updated)?;
+    let action = if req.archived { "archived" } else { "restored" };
+    plan_audit(&state, admin.0.id, action, &view, None);
+    Ok(Json(ApiResponse::success(view)))
+}
+
+/// DELETE /api/admin/membership/plans/{id} -- delete a plan nobody is on.
+///
+/// A plan with anyone on it is archived, not deleted: deleting it would leave
+/// its members on no plan the record can name.
+async fn admin_delete_plan(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Path(plan_id): Path<Uuid>,
+) -> Result<Json<ApiResponse<()>>, ApiError> {
+    require_enabled(&state)?;
+    let plan = find_plan(&state, plan_id)?;
+    if plan.is_default {
+        return Err(ApiError::BadRequest(
+            "The default plan cannot be deleted".to_string(),
+        ));
+    }
+    let on_it = state
+        .db
+        .count_users_on_membership_plan(plan_id)
+        .map_err(ApiError::from)?;
+    if on_it > 0 {
+        return Err(ApiError::Conflict(format!(
+            "{on_it} account(s) are on this plan; archive it instead, or move them first"
+        )));
+    }
+    let view = one_plan_view(&state, &plan)?;
+    // A member assigned between the count and the delete is caught by the
+    // foreign key, which refuses the delete.
+    let deleted = state
+        .db
+        .delete_membership_plan(plan_id)
+        .map_err(ApiError::from)?;
+    if deleted == 0 {
+        return Err(ApiError::NotFound("No such membership plan".to_string()));
+    }
+    plan_audit(&state, admin.0.id, "deleted", &view, None);
+    Ok(Json(ApiResponse::success(())))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetUserPlanRequest {
+    /// The plan to put the member on; `null` is the default plan.
+    pub plan_id: Option<Uuid>,
+}
+
+/// PUT /api/admin/membership/users/{id}/plan -- put a member on a plan.
+///
+/// The renewal date does not move and nothing is charged now: the new plan's
+/// dues and period apply from the member's next renewal (or from their first
+/// payment, if they are not enrolled).
+async fn admin_set_user_plan(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Path(user_id): Path<Uuid>,
+    Json(req): Json<SetUserPlanRequest>,
+) -> Result<Json<ApiResponse<PlanView>>, ApiError> {
+    require_enabled(&state)?;
+    let user = state
+        .db
+        .find_user_by_id(user_id)
+        .map_err(ApiError::from)?
+        .ok_or_else(|| ApiError::NotFound("User not found".to_string()))?;
+    let target = match req.plan_id {
+        Some(pid) => find_plan(&state, pid)?,
+        None => state.db.default_membership_plan().map_err(ApiError::from)?,
+    };
+    let current = state
+        .db
+        .membership_plan_of(user.membership_plan_id)
+        .map_err(ApiError::from)?;
+    if target.archived_at.is_some() && target.id != current.id {
+        return Err(ApiError::BadRequest(
+            "This plan is archived and takes no new members".to_string(),
+        ));
+    }
+    // The default is stored as no plan, so there is one way to be on it.
+    let stored = (!target.is_default).then_some(target.id);
+    state
+        .db
+        .set_user_membership_plan(user_id, stored)
+        .map_err(ApiError::from)?;
+
+    let cfg = state.config_manager.get_config().membership;
+    let log = NewAuditLog {
+        event_type: AuditEventType::MembershipPlanAssigned.as_str().to_string(),
+        user_id: Some(user.id),
+        actor_id: Some(admin.0.id),
+        event_data: serde_json::json!({
+            "from": { "plan_id": current.id, "name": plan_terms(&current, &cfg).name },
+            "to": { "plan_id": target.id, "name": plan_terms(&target, &cfg).name },
+        }),
+        ip_address: None,
+        user_agent: None,
+    };
+    if let Err(e) = state.db.create_audit_log(&log) {
+        tracing::error!("Failed to write membership plan assignment audit: {e}");
+    }
+    Ok(Json(ApiResponse::success(one_plan_view(&state, &target)?)))
 }

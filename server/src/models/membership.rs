@@ -146,3 +146,52 @@ pub struct NewMembershipSyncRun {
     pub ok: bool,
     pub error: Option<String>,
 }
+
+/// A membership plan (#270): what a member on it is charged, and how often.
+///
+/// The row marked `is_default` is the plan `[membership]` describes. Its
+/// `name`, `due_amount`, `due_period` and `lapsed_role` columns are
+/// placeholders and are never read: see `membership_plans::plan_terms`, the one
+/// place a plan's terms are resolved.
+#[derive(Debug, Clone, Queryable, Selectable, Serialize, Deserialize)]
+#[diesel(table_name = crate::schema::membership_plans)]
+#[diesel(check_for_backend(diesel::pg::Pg))]
+pub struct MembershipPlan {
+    pub id: Uuid,
+    pub name: String,
+    pub description: String,
+    pub due_amount: BigDecimal,
+    pub due_period: String,
+    pub lapsed_role: String,
+    pub offered: bool,
+    pub is_default: bool,
+    pub archived_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A plan to create. Never the default: there is one, and the migration made it.
+#[derive(Debug, Clone, Insertable)]
+#[diesel(table_name = crate::schema::membership_plans)]
+#[diesel(check_for_backend(diesel::pg::Pg))]
+pub struct NewMembershipPlan {
+    pub name: String,
+    pub description: String,
+    pub due_amount: BigDecimal,
+    pub due_period: String,
+    pub lapsed_role: String,
+    pub offered: bool,
+}
+
+/// The fields of a plan an edit may change; `None` leaves one as it is.
+#[derive(Debug, Clone, Default, AsChangeset)]
+#[diesel(table_name = crate::schema::membership_plans)]
+#[diesel(check_for_backend(diesel::pg::Pg))]
+pub struct UpdateMembershipPlan {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub due_amount: Option<BigDecimal>,
+    pub due_period: Option<String>,
+    pub lapsed_role: Option<String>,
+    pub offered: Option<bool>,
+}

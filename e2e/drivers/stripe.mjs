@@ -20,6 +20,9 @@
 //   * an enrolled Staff who lapses returns as a plain Member, never Staff;
 //   * the last admin is never demoted, even owing dues;
 //   * a paid invoice whose webhook was withheld is caught by the reconcile poll.
+//   * a member on a plan of their own is charged that plan's dues on that
+//     plan's period and lapses to that plan's role, while a member on the
+//     default plan is still charged what [membership] says (#270).
 //
 // WHAT THIS DOES NOT PROVE: the module-disabled behaviour (webhook 404) or
 // cash-only operation with Stripe off -- both need a server with the module
@@ -29,7 +32,7 @@
 
 import { createHmac } from 'node:crypto'
 
-import { main, ok, assertEq, GET, POST, PUT, account, adminAccount, login } from './lib.mjs'
+import { main, ok, assertEq, GET, POST, PUT, DELETE, account, adminAccount, login } from './lib.mjs'
 import { membershipHonored } from '../journeys/stripe-invariants.mjs'
 
 const SINK = process.env.CSS_STRIPE_SINK_URL ?? 'http://127.0.0.1:4391'
@@ -340,4 +343,184 @@ await main(async () => {
   const stillA = await webhook('invoice.paid', { id: 'in_a2', customer: cusA, amount_paid: DUES_CENTS })
   const ledgerFinal = await GET(`/api/admin/membership/users/${member3.user.id}/ledger`, { token: admin.token })
   ok('stripe/foreign-customer-money-stays-with-its-owner', stripeEntries(ledgerFinal).includes('in_a2'), `after steal attempt, in_a2 -> handled=${stillA.json?.data?.handled}; refs ${JSON.stringify(stripeEntries(ledgerFinal))}`)
+
+  // ---- J. membership plans (#270) -------------------------------------------
+  // A plan is a row; the default plan is the one [membership] describes. Two
+  // members, one on each, paid the SAME money at the SAME moment, must end up
+  // in different places -- which is the whole feature, and is why every claim
+  // below is made about both of them.
+  const plans = async () => (await GET('/api/admin/membership/plans', { token: admin.token })).json?.data ?? []
+  const daysUntil = (iso) => (new Date(iso).getTime() - Date.now()) / 86_400_000
+  const setPlan = (id, planId) =>
+    PUT(`/api/admin/membership/users/${id}/plan`, { token: admin.token, body: { plan_id: planId } })
+
+  // The default plan reports the configuration's terms, not its row's
+  // placeholders: this is what makes an upgrade charge what it charged before.
+  const before = await plans()
+  const defaults = before.filter((p) => p.is_default)
+  assertEq('stripe/plans/exactly-one-default', 1, defaults.length, JSON.stringify(before))
+  const dflt = defaults[0] ?? {}
+  assertEq('stripe/plans/default-dues-are-the-configured-dues', '10.00', dflt.due_amount)
+  assertEq('stripe/plans/default-period-is-the-configured-period', 'monthly', dflt.due_period)
+  assertEq('stripe/plans/default-name-is-the-configured-name', 'CSS E2E Membership', dflt.name)
+  assertEq('stripe/plans/default-lapsed-role-is-the-configured-one', 'historical', dflt.lapsed_role)
+
+  const planMember = await account('stripe5')
+  const defaultMember = await account('stripe6')
+  const planName = `Reduced ${planMember.username}`
+  const REDUCED = 4 // dollars, per quarter; less than the default's 10 per month
+  const created = await POST('/api/admin/membership/plans', {
+    token: admin.token,
+    body: { name: planName, due_amount: '4.00', due_period: 'quarterly', lapsed_role: 'guest' },
+  })
+  assertEq('stripe/plans/create-accepted', 200, created.status, created.text.slice(0, 200))
+  const plan = created.json?.data ?? {}
+  ok('stripe/plans/created-plan-is-listed', (await plans()).some((p) => p.id === plan.id && p.due_amount === '4.00' && p.due_period === 'quarterly'), JSON.stringify(await plans()))
+
+  // What a plan may not be. Each is refused, and the list is unchanged after.
+  const listed = (await plans()).length
+  const refuse = async (name, body, status) => {
+    const res = await POST('/api/admin/membership/plans', { token: admin.token, body })
+    assertEq(`stripe/plans/refused/${name}`, status, res.status, res.text.slice(0, 200))
+  }
+  const good = { name: `Other ${planMember.username}`, due_amount: '5.00', due_period: 'monthly', lapsed_role: 'historical' }
+  await refuse('free', { ...good, due_amount: '0.00' }, 400)
+  await refuse('negative-dues', { ...good, due_amount: '-1.00' }, 400)
+  await refuse('unknown-period', { ...good, due_period: 'weekly' }, 400)
+  await refuse('lapse-that-takes-nothing-away', { ...good, lapsed_role: 'active' }, 400)
+  await refuse('same-name-in-another-case', { ...good, name: planName.toUpperCase() }, 409)
+  await refuse('the-default-plans-name', { ...good, name: 'css e2e membership' }, 409)
+  assertEq('stripe/plans/refusals-created-nothing', listed, (await plans()).length)
+
+  // The default plan's terms are the configuration's and are not edited here;
+  // it cannot be archived or deleted, because it is where everyone else is.
+  const editDefault = await PUT(`/api/admin/membership/plans/${dflt.id}`, { token: admin.token, body: { due_amount: '1.00' } })
+  assertEq('stripe/plans/default-dues-not-editable-here', 400, editDefault.status, editDefault.text.slice(0, 200))
+  const archiveDefault = await POST(`/api/admin/membership/plans/${dflt.id}/archive`, { token: admin.token, body: { archived: true } })
+  assertEq('stripe/plans/default-cannot-be-archived', 400, archiveDefault.status)
+  const deleteDefault = await DELETE(`/api/admin/membership/plans/${dflt.id}`, { token: admin.token })
+  assertEq('stripe/plans/default-cannot-be-deleted', 400, deleteDefault.status)
+  assertEq('stripe/plans/default-still-charges-the-configured-dues', '10.00', (await plans()).find((p) => p.is_default)?.due_amount)
+
+  // One member goes on the plan. Both then pay the plan's dues, 4.00.
+  const assigned = await setPlan(planMember.user.id, plan.id)
+  assertEq('stripe/plans/assign-accepted', 200, assigned.status, assigned.text.slice(0, 200))
+  assertEq('stripe/plans/member-sees-their-plan', planName, (await view(planMember.token)).plan_name)
+  assertEq('stripe/plans/other-member-sees-the-default-plan', 'CSS E2E Membership', (await view(defaultMember.token)).plan_name)
+  await cash(planMember.user.id, '4.00', admin.token)
+  await cash(defaultMember.user.id, '4.00', admin.token)
+
+  // On the plan, 4.00 is a period: a membership starts, a quarter long.
+  const started = await assertMembership('stripe/plans/plan-dues-start-a-membership', planMember, {
+    role: 'active',
+    enrolled: true,
+    balance: 0,
+    nonNegative: true,
+  })
+  const quarter = daysUntil(started.v.next_due_at)
+  ok('stripe/plans/plan-period-is-a-quarter', quarter > 85 && quarter < 95, `next due in ${quarter} days`)
+  // On the default plan, the same 4.00 is not: dues there are 10.00.
+  await assertMembership('stripe/plans/same-money-is-not-a-period-on-the-default-plan', defaultMember, {
+    enrolled: false,
+    balance: REDUCED,
+    nonNegative: true,
+  })
+  await cash(defaultMember.user.id, '6.00', admin.token)
+  const startedDefault = await assertMembership('stripe/plans/default-dues-start-a-membership', defaultMember, {
+    role: 'active',
+    enrolled: true,
+    balance: 0,
+    nonNegative: true,
+  })
+  const month = daysUntil(startedDefault.v.next_due_at)
+  ok('stripe/plans/default-period-is-a-month', month > 27 && month < 32, `next due in ${month} days`)
+  const counted = (await plans()).find((p) => p.id === plan.id) ?? {}
+  assertEq('stripe/plans/plan-counts-its-enrolled-member', 1, counted.enrolled, JSON.stringify(counted))
+  assertEq('stripe/plans/plan-counts-its-assigned-member', 1, counted.assigned, JSON.stringify(counted))
+
+  // Renewal, at the plan's dues and period. Both hold 4.00 and both fell due
+  // yesterday: the plan member renews for another quarter; the default-plan
+  // member cannot cover 10.00 and lapses to the configured role.
+  const yesterday = new Date(Date.now() - 86_400_000).toISOString()
+  await cash(planMember.user.id, '4.00', admin.token)
+  await cash(defaultMember.user.id, '4.00', admin.token)
+  await setNextDue(planMember.user.id, yesterday, admin.token)
+  await setNextDue(defaultMember.user.id, yesterday, admin.token)
+  const renewRun = await reconcile(admin.token)
+  ok('stripe/plans/renewal-reconcile-ok', renewRun.json?.data?.ok === true, renewRun.text.slice(0, 200))
+  const renewed = await assertMembership('stripe/plans/member-renews-at-the-plan-dues', planMember, {
+    role: 'active',
+    enrolled: true,
+    balance: 0, // 4.00 charged; at the default's 10.00 they would have lapsed
+    nonNegative: true,
+  })
+  const nextQuarter = daysUntil(renewed.v.next_due_at)
+  ok('stripe/plans/renewal-advances-a-quarter', nextQuarter > 84 && nextQuarter < 94, `next due in ${nextQuarter} days`)
+  await assertMembership('stripe/plans/default-member-lapses-to-the-configured-role', defaultMember, {
+    role: 'historical',
+    enrolled: false,
+    balance: REDUCED, // not charged: a lapse carries no debt
+    nonNegative: true,
+  })
+
+  // A lapse on the plan drops to the PLAN's lapsed role, not the configured one.
+  await setNextDue(planMember.user.id, PAST, admin.token)
+  await reconcile(admin.token)
+  await assertMembership('stripe/plans/plan-member-lapses-to-the-plan-role', planMember, {
+    role: 'guest',
+    enrolled: false,
+    balance: 0,
+    nonNegative: true,
+  })
+
+  // A plan with someone on it is archived, never deleted; archived, it takes
+  // nobody new but still serves the member it has.
+  const delBusy = await DELETE(`/api/admin/membership/plans/${plan.id}`, { token: admin.token })
+  assertEq('stripe/plans/plan-with-a-member-is-not-deleted', 409, delBusy.status, delBusy.text.slice(0, 200))
+  ok('stripe/plans/refused-delete-left-the-plan', (await plans()).some((p) => p.id === plan.id))
+  const archived = await POST(`/api/admin/membership/plans/${plan.id}/archive`, { token: admin.token, body: { archived: true } })
+  assertEq('stripe/plans/archive-accepted', 200, archived.status, archived.text.slice(0, 200))
+  ok('stripe/plans/archived-is-reported', archived.json?.data?.archived === true, archived.text.slice(0, 200))
+  const lateJoin = await setPlan(defaultMember.user.id, plan.id)
+  assertEq('stripe/plans/archived-plan-takes-no-new-member', 400, lateJoin.status, lateJoin.text.slice(0, 200))
+  assertEq('stripe/plans/refused-join-left-the-member-on-the-default', 'CSS E2E Membership', (await view(defaultMember.token)).plan_name)
+  await cash(planMember.user.id, '4.00', admin.token)
+  await assertMembership('stripe/plans/archived-plan-still-serves-its-member', planMember, {
+    role: 'active',
+    enrolled: true,
+    balance: 0,
+    nonNegative: true,
+  })
+
+  // An edit applies from the next renewal: nothing is charged at the edit.
+  const restored = await POST(`/api/admin/membership/plans/${plan.id}/archive`, { token: admin.token, body: { archived: false } })
+  assertEq('stripe/plans/restore-accepted', 200, restored.status)
+  const raised = await PUT(`/api/admin/membership/plans/${plan.id}`, { token: admin.token, body: { due_amount: '6.00' } })
+  assertEq('stripe/plans/edit-accepted', 200, raised.status, raised.text.slice(0, 200))
+  assertEq('stripe/plans/edit-kept-the-fields-it-did-not-name', 'quarterly', raised.json?.data?.due_period, raised.text.slice(0, 200))
+  await assertMembership('stripe/plans/edit-charges-nothing-now', planMember, { role: 'active', enrolled: true, balance: 0 })
+  await cash(planMember.user.id, '4.00', admin.token)
+  await setNextDue(planMember.user.id, yesterday, admin.token)
+  await reconcile(admin.token)
+  await assertMembership('stripe/plans/old-dues-no-longer-cover-a-renewal', planMember, {
+    role: 'guest',
+    enrolled: false,
+    balance: REDUCED,
+    nonNegative: true,
+  })
+
+  // Back on the default plan (stored as no plan), the plan can go.
+  const back = await setPlan(planMember.user.id, null)
+  assertEq('stripe/plans/move-to-default-accepted', 200, back.status, back.text.slice(0, 200))
+  assertEq('stripe/plans/moved-member-sees-the-default-plan', 'CSS E2E Membership', (await view(planMember.token)).plan_name)
+  const delFree = await DELETE(`/api/admin/membership/plans/${plan.id}`, { token: admin.token })
+  assertEq('stripe/plans/empty-plan-is-deleted', 200, delFree.status, delFree.text.slice(0, 200))
+  ok('stripe/plans/deleted-plan-is-gone', !(await plans()).some((p) => p.id === plan.id))
+
+  // Both kinds of change are on the record. An audit write that the database
+  // refuses fails silently, so the record is read back rather than assumed.
+  const auditOf = async (type) =>
+    (await GET(`/api/admin/audit-logs?event_type=${type}&per_page=100`, { token: admin.token })).text
+  ok('stripe/plans/plan-changes-are-audited', (await auditOf('membership_plan_changed')).includes(plan.id), 'no membership_plan_changed record names the plan')
+  ok('stripe/plans/assignments-are-audited', (await auditOf('membership_plan_assigned')).includes(planMember.user.id), 'no membership_plan_assigned record names the member')
 })

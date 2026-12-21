@@ -566,6 +566,7 @@ mod token_ttl_tests {
             mailing_list_opt_out_at: None,
             membership_next_due_at: None,
             token_version: 0,
+            membership_plan_id: None,
         }
     }
 

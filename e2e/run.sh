@@ -1437,7 +1437,10 @@ stage_groupsio() {
 # invoice.paid grants membership, a missed renewal lapses it (never negative,
 # login still works), cash restores it, an enrolled staff comes back as a plain
 # member, the last admin is never demoted, a duplicate webhook posts once, the
-# poll catches a withheld payment, and a forged signature is rejected.
+# poll catches a withheld payment, and a forged signature is rejected. And
+# membership plans (#270): two members paying the same money, one on a plan of
+# their own, are charged different dues on different periods and lapse to
+# different roles, while the default plan still charges what [membership] says.
 stage_stripe() {
   cases_begin stripe
   stack_paths
