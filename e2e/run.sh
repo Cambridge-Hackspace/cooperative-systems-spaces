@@ -721,8 +721,10 @@ list it froze now overrides the table, and event types added since are dropped"
 #   3. load the cutover extract -- the new rows arrive, including an existing
 #      member's
 #   4. load it again -- nothing arrives, nothing duplicates
-#   5. load it into a second, empty database with the first extract as its
-#      `--baseline` -- only the grants the first extract did not carry arrive
+#   5. into a second database holding the first extract, load it with ITSELF
+#      as the `--baseline` -- nothing it carries that the database lacks arrives
+#   6. into a third, load the first extract and then the cutover extract with
+#      the first as its `--baseline` -- the path a nightly sync takes
 #
 # Steps 3 to 5 also hold the loader to "CS:S wins" on grants and tier
 # assignments. ToolPass stays in use beside CS:S until it is retired and the
@@ -738,9 +740,21 @@ list it froze now overrides the table, and event types added since are dropped"
 # Step 5 is the half insert-if-absent cannot give. Revoking a waiver in CS:S
 # DELETES the row, so a revoked grant and a never-imported one look alike and
 # the next run would re-grant it. `--baseline` is the previous extract: a grant
-# it carried has been offered once and is not offered again. An empty database
-# is every such grant revoked at once, which states the property without a
-# write: nothing the baseline carried arrives, everything it did not does.
+# it carried has been offered once and is not offered again. The same goes for
+# a member: one the baseline carried who has no account was deleted in CS:S, and
+# is not created again, with nothing of theirs. Loading the cutover extract over
+# the first with itself as the baseline states both without a write: whatever
+# the database lacks of it reads as removed, and none of it arrives.
+#
+# Roles follow the same rule, and step 6 is the path a nightly sync actually
+# takes: the first extract loaded, then the cutover extract loaded behind it as
+# the baseline. The cutover extract swaps two members' roles (the driver proves
+# it does). A member's tier is offered once: behind the baseline neither moves,
+# although ToolPass now calls Bruno a member -- which is a member whose
+# membership lapsed in CS:S not being handed `active` back by the next sync.
+# Steps 1 and 3 pin the other two branches of the same rule: an account the
+# loader creates gets the tier the extract gives it; an account that was there
+# before ToolPass listed it is raised and never lowered, to one tier and not two.
 #
 # Every row count is asserted twice over, from both sides: against the loader's
 # own `counts:` report (what an operator reads, and what said `sessions: 0`) and
@@ -856,6 +870,10 @@ stage_toolpass() {
   q_ada_reason="SELECT w.reason FROM training_waivers w JOIN users u ON u.id = w.user_id WHERE u.email = 'ada.toolpass@e2e.invalid'"
   q_ada_tier="SELECT t.name FROM tool_tier_assignments a JOIN tool_rate_tiers t ON t.id = a.tier_id JOIN users u ON u.id = a.user_id WHERE u.email = 'ada.toolpass@e2e.invalid'"
   q_grants_of="SELECT count(*) FROM training_waivers w JOIN users u ON u.id = w.user_id WHERE u.email ="
+  # Every role an account holds, sorted: one name when it holds one tier, so a
+  # second tier added beside the first shows as two.
+  local q_roles_of
+  q_roles_of="SELECT coalesce(string_agg(r.name, ',' ORDER BY r.name), '') FROM user_roles ur JOIN roles r ON r.id = ur.role_id JOIN users u ON u.id = ur.user_id WHERE u.email ="
 
   scratch_db_create "${db}"
 
@@ -892,6 +910,13 @@ stage_toolpass() {
   # second one appearing is a failure rather than a number somebody adjusts.
   assert_eq "toolpass/first-load-wrote-its-users" "$((want_users1 + 1))" \
     "$(sql_ro "SELECT count(*) FROM users" "${db}" | tr -d ' ')"
+  # Roles: the legacy ToolPass names land on the tier ladder, one tier each.
+  assert_eq "toolpass/first-load-reports-a-role-per-user" "${want_users1}" \
+    "$(toolpass_reported "${log1}" roles)"
+  assert_eq "toolpass/first-load-makes-a-member-active" "active" \
+    "$(sql_ro "${q_roles_of} 'ada.toolpass@e2e.invalid'" "${db}" | tr -d ' ')"
+  assert_eq "toolpass/first-load-makes-a-newbie-a-guest" "guest" \
+    "$(sql_ro "${q_roles_of} 'bruno.toolpass@e2e.invalid'" "${db}" | tr -d ' ')"
   assert_eq "toolpass/first-load-reports-its-grants" "${want_waivers1}" \
     "$(toolpass_reported "${log1}" waivers)"
   assert_eq "toolpass/first-load-reports-its-tier-assignments" "${want_assign1}" \
@@ -960,6 +985,18 @@ stage_toolpass() {
     "$(sql_ro "SELECT count(*) FROM membership_ledger" "${db}" | tr -d ' ')"
   assert_eq "toolpass/cutover-load-holds-every-user" "$((want_users2 + 1))" \
     "$(sql_ro "SELECT count(*) FROM users" "${db}" | tr -d ' ')"
+  # Roles, with no baseline: both accounts were there before this load, and
+  # nothing says an earlier load offered them a tier. Bruno, whom ToolPass now
+  # calls a member, is raised -- to one tier, his old one gone. Ada, whom it now
+  # calls a newbie, is not lowered and gains no second tier. Cleo is created.
+  assert_eq "toolpass/cutover-load-raises-an-account-toolpass-newly-ranks-higher" "active" \
+    "$(sql_ro "${q_roles_of} 'bruno.toolpass@e2e.invalid'" "${db}" | tr -d ' ')"
+  assert_eq "toolpass/cutover-load-never-lowers-an-account" "active" \
+    "$(sql_ro "${q_roles_of} 'ada.toolpass@e2e.invalid'" "${db}" | tr -d ' ')"
+  assert_eq "toolpass/cutover-load-gives-a-new-member-their-role" "active" \
+    "$(sql_ro "${q_roles_of} 'cleo.toolpass@e2e.invalid'" "${db}" | tr -d ' ')"
+  assert_eq "toolpass/cutover-load-reports-the-roles-it-wrote" \
+    "$((want_users2 - want_users1 + 1))" "$(toolpass_reported "${log2}" roles)"
   assert_eq "toolpass/cutover-load-reports-only-new-grants" \
     "$((want_waivers2 - want_waivers1))" "$(toolpass_reported "${log2}" waivers)"
   assert_eq "toolpass/cutover-load-reports-only-new-tier-assignments" \
@@ -1015,6 +1052,7 @@ stage_toolpass() {
   assert_eq "toolpass/re-load-imports-no-session" "0" "$(toolpass_reported "${log3}" sessions)"
   assert_eq "toolpass/re-load-imports-no-ledger-entry" "0" "$(toolpass_reported "${log3}" ledger)"
   assert_eq "toolpass/re-load-imports-no-user" "0" "$(toolpass_reported "${log3}" users)"
+  assert_eq "toolpass/re-load-writes-no-role" "0" "$(toolpass_reported "${log3}" roles)"
   assert_eq "toolpass/re-load-leaves-the-session-total" "${want_sessions2}" \
     "$(sql_ro "SELECT count(*) FROM tool_usage_sessions" "${db}" | tr -d ' ')"
   assert_eq "toolpass/re-load-leaves-the-ledger-total" "${want_ledger2}" \
@@ -1037,43 +1075,88 @@ stage_toolpass() {
   assert_eq "toolpass/every-migrated-card-is-sealed" "0" \
     "$(sql_ro "SELECT count(*) FROM user_cards WHERE code_bidx IS NULL OR code_encrypted IS NULL" "${db}" | tr -d ' ')"
 
-  # --- 5. the cutover extract into an empty database, behind a baseline ----
-  # See the stage header: this is "a grant revoked in CS:S stays revoked". The
-  # first extract is the baseline, so Ada's grant and tier -- which it carried --
-  # must not arrive although nothing here holds them, and Bruno's and Cleo's,
-  # which it did not carry, must.
+  # --- 5. things removed in CS:S stay removed ------------------------------
+  # See the stage header. A second database holds the first extract; the cutover
+  # extract is then loaded with ITSELF as the baseline, so everything in it has
+  # "been offered before". What this database lacks of it was therefore removed
+  # in CS:S: Bruno's grant and tier, and Cleo altogether.
   local db_base="css_e2e_toolpass_baseline"
+  local log4a="${OUT}/logs/toolpass-load-baseline-1.log"
   local log4="${OUT}/logs/toolpass-load-baseline.log"
   scratch_db_create "${db_base}"
-  if run_loader "${db_base}" "${gen2}" --baseline "${gen1}" >"${log4}" 2>&1; then
+  if run_loader "${db_base}" "${gen1}" >"${log4a}" 2>&1 \
+    && run_loader "${db_base}" "${gen2}" --baseline "${gen2}" >"${log4}" 2>&1; then
     record_case "toolpass/baseline-load-succeeds" ok
   else
-    record_case "toolpass/baseline-load-succeeds" fail "see logs/$(basename "${log4}")"
+    record_case "toolpass/baseline-load-succeeds" fail \
+      "see logs/$(basename "${log4a}") and logs/$(basename "${log4}")"
   fi
-  assert_eq "toolpass/baseline-load-reports-only-the-new-grants" \
-    "$((want_waivers2 - want_waivers1))" "$(toolpass_reported "${log4}" waivers)"
-  assert_eq "toolpass/baseline-load-reports-only-the-new-tier-assignments" \
-    "$((want_assign2 - want_assign1))" "$(toolpass_reported "${log4}" assignments)"
-  assert_eq "toolpass/baseline-load-holds-only-the-new-grants" \
-    "$((want_waivers2 - want_waivers1))" \
-    "$(sql_ro "SELECT count(*) FROM training_waivers" "${db_base}" | tr -d ' ')"
-  assert_eq "toolpass/baseline-load-holds-only-the-new-tier-assignments" \
-    "$((want_assign2 - want_assign1))" \
-    "$(sql_ro "SELECT count(*) FROM tool_tier_assignments" "${db_base}" | tr -d ' ')"
+  # A grant revoked in CS:S: Bruno has an account and no grant, and the baseline
+  # carried one. Step 3 is the control -- there, with no baseline, it arrives.
   assert_eq "toolpass/a-grant-the-baseline-carried-is-not-granted-again" "0" \
-    "$(sql_ro "${q_grants_of} 'ada.toolpass@e2e.invalid'" "${db_base}" | tr -d ' ')"
-  assert_eq "toolpass/a-tier-the-baseline-carried-is-not-assigned-again" "" \
-    "$(sql_ro "${q_ada_tier}" "${db_base}")"
-  assert_eq "toolpass/a-grant-the-baseline-did-not-carry-arrives" "1" \
     "$(sql_ro "${q_grants_of} 'bruno.toolpass@e2e.invalid'" "${db_base}" | tr -d ' ')"
-  # A baseline holds back grants and tier assignments and nothing else: the
-  # member it would have granted to is still created, with her sessions.
-  assert_eq "toolpass/baseline-load-still-holds-every-user" "$((want_users2 + 1))" \
+  assert_eq "toolpass/baseline-load-reports-no-grant" "0" "$(toolpass_reported "${log4}" waivers)"
+  assert_eq "toolpass/baseline-load-reports-no-tier-assignment" "0" \
+    "$(toolpass_reported "${log4}" assignments)"
+  assert_eq "toolpass/baseline-load-leaves-the-grants-as-they-were" "${want_waivers1}" \
+    "$(sql_ro "SELECT count(*) FROM training_waivers" "${db_base}" | tr -d ' ')"
+  assert_eq "toolpass/baseline-load-leaves-the-tier-assignments-as-they-were" "${want_assign1}" \
+    "$(sql_ro "SELECT count(*) FROM tool_tier_assignments" "${db_base}" | tr -d ' ')"
+  # A member deleted in CS:S: the baseline carried Cleo and she has no account.
+  # She is not created again, and nothing of hers arrives -- no card, no money.
+  assert_eq "toolpass/a-member-deleted-in-css-is-not-created-again" "0" \
+    "$(sql_ro "SELECT count(*) FROM users WHERE email = 'cleo.toolpass@e2e.invalid'" "${db_base}" | tr -d ' ')"
+  assert_eq "toolpass/baseline-load-reports-no-user" "0" "$(toolpass_reported "${log4}" users)"
+  assert_eq "toolpass/baseline-load-reports-who-it-left-deleted" \
+    "$((want_users2 - want_users1))" "$(toolpass_reported "${log4}" left_deleted)"
+  assert_eq "toolpass/baseline-load-holds-the-users-it-had" "$((want_users1 + 1))" \
     "$(sql_ro "SELECT count(*) FROM users" "${db_base}" | tr -d ' ')"
-  assert_eq "toolpass/baseline-load-still-holds-every-session" "${want_sessions2}" \
-    "$(sql_ro "SELECT count(*) FROM tool_usage_sessions" "${db_base}" | tr -d ' ')"
+  assert_eq "toolpass/a-deleted-members-card-does-not-come-back" "${want_cards1}" \
+    "$(sql_ro "SELECT count(*) FROM user_cards" "${db_base}" | tr -d ' ')"
+  assert_eq "toolpass/a-deleted-members-ledger-does-not-come-back" "0" \
+    "$(sql_ro "SELECT count(*) FROM membership_ledger WHERE external_reference = 'toolpass:txn:tp-3:1'" "${db_base}" | tr -d ' ')"
+  # And only that is held back: what is new for a member who is still here
+  # arrives as it does anywhere else.
+  assert_eq "toolpass/baseline-load-still-brings-an-existing-members-new-ledger" "1" \
+    "$(sql_ro "SELECT count(*) FROM membership_ledger WHERE external_reference = 'toolpass:txn:tp-1:3'" "${db_base}" | tr -d ' ')"
 
-  emit_junit toolpass "driver=toolpass.mjs" "database=${db}" "loads=5"
+  # --- 6. the nightly path: the first extract, then the cutover behind it ---
+  # See the stage header. Both accounts exist and the baseline carried both, so
+  # neither role moves although the cutover extract swapped them.
+  local db_night="css_e2e_toolpass_nightly"
+  local log5="${OUT}/logs/toolpass-load-nightly-1.log"
+  local log6="${OUT}/logs/toolpass-load-nightly-2.log"
+  scratch_db_create "${db_night}"
+  if run_loader "${db_night}" "${gen1}" >"${log5}" 2>&1 \
+    && run_loader "${db_night}" "${gen2}" --baseline "${gen1}" >"${log6}" 2>&1; then
+    record_case "toolpass/nightly-loads-succeed" ok
+  else
+    record_case "toolpass/nightly-loads-succeed" fail \
+      "see logs/$(basename "${log5}") and logs/$(basename "${log6}")"
+  fi
+  # The precondition first: he WAS a guest after the first load, in this
+  # database, so "still a guest" below is the role surviving and not a role
+  # that never arrived.
+  assert_eq "toolpass/nightly-first-load-wrote-the-roles" "${want_users1}" \
+    "$(toolpass_reported "${log5}" roles)"
+  assert_eq "toolpass/a-role-the-baseline-carried-is-not-raised-again" "guest" \
+    "$(sql_ro "${q_roles_of} 'bruno.toolpass@e2e.invalid'" "${db_night}" | tr -d ' ')"
+  assert_eq "toolpass/a-role-the-baseline-carried-is-not-lowered-either" "active" \
+    "$(sql_ro "${q_roles_of} 'ada.toolpass@e2e.invalid'" "${db_night}" | tr -d ' ')"
+  assert_eq "toolpass/nightly-load-gives-only-the-new-member-a-role" \
+    "$((want_users2 - want_users1))" "$(toolpass_reported "${log6}" roles)"
+  assert_eq "toolpass/nightly-load-creates-the-new-member-with-their-role" "active" \
+    "$(sql_ro "${q_roles_of} 'cleo.toolpass@e2e.invalid'" "${db_night}" | tr -d ' ')"
+  assert_eq "toolpass/nightly-load-reports-only-the-new-grants" \
+    "$((want_waivers2 - want_waivers1))" "$(toolpass_reported "${log6}" waivers)"
+  assert_eq "toolpass/nightly-load-holds-every-grant" "${want_waivers2}" \
+    "$(sql_ro "SELECT count(*) FROM training_waivers" "${db_night}" | tr -d ' ')"
+  assert_eq "toolpass/a-grant-the-baseline-did-not-carry-arrives" "1" \
+    "$(sql_ro "${q_grants_of} 'bruno.toolpass@e2e.invalid'" "${db_night}" | tr -d ' ')"
+  assert_eq "toolpass/nightly-load-finds-nobody-deleted" "0" \
+    "$(toolpass_reported "${log6}" left_deleted)"
+
+  emit_junit toolpass "driver=toolpass.mjs" "database=${db}" "loads=8"
 }
 
 # ===========================================================================

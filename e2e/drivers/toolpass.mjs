@@ -156,9 +156,18 @@ const CUTOVER_ADDS = {
 // rows that can tell the two apart -- every other grant here is identical in
 // both extracts, and overwriting a row with itself is invisible.
 //
-// Keyed on the first two columns (member, tool), which is each table's
-// identifier above.
+// And both members' roles, swapped: ToolPass now calls Ada a newbie and Bruno
+// a member. A role is offered once, like a grant. What the stage expects of
+// each depends on whether the load is told the first extract is its baseline,
+// and it loads both ways -- see steps 3 and 6 of the stage.
+//
+// Keyed on the first two columns, which for the (member, tool) tables is each
+// table's identifier above and for stg_users is (member, name).
 const CUTOVER_CHANGES = {
+  stg_users: [
+    ['tp-1', 'Ada Toolpass', 'ada.toolpass@e2e.invalid', 'ada_toolpass', 'newbie'],
+    ['tp-2', 'Bruno Toolpass', 'bruno.toolpass@e2e.invalid', 'bruno_toolpass', 'member'],
+  ],
   stg_waivers: [['tp-1', 'tpt-1', 'ToolPass says otherwise now', '2026-03-04T15:00:00Z']],
   stg_tier_assignments: [['tp-1', 'tpt-1', 'Member Rate']],
 }
@@ -303,6 +312,28 @@ main(async () => {
       `toolpass/cutover-extract-changes-an-existing-${name}`,
       before !== undefined && after !== undefined && before !== after,
       `${table}.${column} for tp-1 on tpt-1 is [${before}] in the first extract and [${after}] in the cutover`,
+    )
+  }
+
+  // The same for the two roles. Read back out of the files, per member: Ada
+  // goes down and Bruno goes up, and the stage's role cases are about exactly
+  // those two directions.
+  const roleOf = (path, tp) => {
+    const db = new DatabaseSync(path, { readOnly: true })
+    try {
+      return db.prepare('SELECT role AS v FROM stg_users WHERE tp_id = ?').get(tp)?.v
+    } finally {
+      db.close()
+    }
+  }
+  for (const [tp, before, after, name] of [
+    ['tp-1', 'member', 'newbie', 'lowers-a-member'],
+    ['tp-2', 'newbie', 'member', 'raises-a-member'],
+  ]) {
+    ok(
+      `toolpass/cutover-extract-${name}`,
+      roleOf(paths[1], tp) === before && roleOf(paths[2], tp) === after,
+      `${tp} is [${roleOf(paths[1], tp)}] in the first extract and [${roleOf(paths[2], tp)}] in the cutover`,
     )
   }
 
