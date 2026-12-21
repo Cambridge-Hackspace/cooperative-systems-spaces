@@ -153,7 +153,10 @@ describe('the audit filter against the server enum', () => {
       // 114 -> 116: membership plans (#270) added membership_plan_changed and
       // membership_plan_assigned. Billing-administration records, like the
       // rate-tier set (#34), and unfiltered for the same reason.
-    ).toBe(116)
+      // 116 -> 118: dues overrides (#272) added membership_dues_override_set
+      // and membership_dues_override_removed. Billing-administration records
+      // again, and unfiltered for the same reason.
+    ).toBe(118)
   })
 
   // Named separately because these are the ones that matter in an

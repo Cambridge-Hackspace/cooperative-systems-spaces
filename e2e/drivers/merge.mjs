@@ -66,6 +66,13 @@ await main(async () => {
   assertEq('merge/fixture-absorbed-on-the-plan', 200, (await onPlan(absorbed.user.id)).status)
   assertEq('merge/fixture-absorbed-sees-the-plan', planName, (await view(absorbed.token)).plan_name)
 
+  // #272: each account has a dues override of its own. A member has one live
+  // override, so the merge must choose, and say that it did.
+  const override = (id, body) => PUT(`/api/admin/membership/users/${id}/dues-override`, { token: admin.token, body })
+  const duesOf = async (id) => (await GET(`/api/admin/membership/users/${id}/dues-override`, { token: admin.token })).json?.data ?? {}
+  assertEq('merge/fixture-survivor-override', 200, (await override(survivor.user.id, { kind: 'amount', amount: '9.00', reason: 'merge fixture, survivor' })).status)
+  assertEq('merge/fixture-absorbed-override', 200, (await override(absorbed.user.id, { kind: 'exempt', reason: 'merge fixture, absorbed' })).status)
+
   const staff = await PUT(`/api/admin/users/${absorbed.user.id}/role`, { token: admin.token, body: { role: 'staff' } })
   assertEq('merge/fixture-absorbed-is-staff', 200, staff.status, staff.text.slice(0, 200))
 
@@ -143,6 +150,8 @@ await main(async () => {
     `the absorbed account signed in after the survivor; warnings: ${codes.join(', ')}`
   )
   ok('merge/preview-warns-the-plans-differ', codes.includes('plan_mismatch'), `warnings: ${codes.join(', ')}`)
+  ok('merge/preview-warns-both-have-a-dues-override', codes.includes('dues_override_conflict'), `warnings: ${codes.join(', ')}`)
+  assertEq('merge/preview-counts-the-dues-override', 1, plan.moves?.['membership_dues_overrides.user_id'], JSON.stringify(plan.moves))
   ok('merge/preview-counts-the-ledger', (plan.moves?.['membership_ledger.user_id'] ?? 0) >= 2, JSON.stringify(plan.moves))
   assertEq('merge/preview-counts-the-card', 1, plan.moves?.['user_cards.user_id'], JSON.stringify(plan.moves))
   assertEq('merge/preview-counts-both-addresses', 2, plan.moves?.['user_emails.user_id'], JSON.stringify(plan.moves))
@@ -199,6 +208,14 @@ await main(async () => {
   assertEq('merge/survivor-balance-is-the-sum', '30.00', balance.balance, JSON.stringify(balance))
   // #270: both were enrolled, so the survivor keeps its own clock and its own plan.
   assertEq('merge/survivor-keeps-its-own-plan', DEFAULT_PLAN, balance.plan_name, JSON.stringify(balance))
+  // #272: the survivor's override stands; the absorbed account's exemption
+  // arrives as history, revoked, and exempts nobody.
+  const mergedDues = await duesOf(survivor.user.id)
+  assertEq('merge/survivor-keeps-its-own-dues-override', 'amount', mergedDues.in_force?.kind, JSON.stringify(mergedDues))
+  assertEq('merge/survivor-still-owes-its-override', '9.00', mergedDues.due_amount, JSON.stringify(mergedDues))
+  assertEq('merge/survivor-is-not-made-exempt', false, mergedDues.exempt, JSON.stringify(mergedDues))
+  assertEq('merge/both-overrides-are-on-the-record', 2, (mergedDues.history ?? []).length, JSON.stringify(mergedDues))
+  ok('merge/absorbed-exemption-arrives-revoked', (mergedDues.history ?? []).some((o) => o.kind === 'exempt' && o.revoked_at), JSON.stringify(mergedDues))
   const ledger = await GET(`/api/admin/membership/users/${survivor.user.id}/ledger`, { token: admin.token })
   assertEq('merge/survivor-ledger-has-both-histories', 4, (ledger.json?.data ?? []).length, `entries: ${(ledger.json?.data ?? []).length}`)
 

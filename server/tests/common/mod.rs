@@ -94,6 +94,9 @@ pub const ROUTES: &[R] = &[
     R("GET", "/api/admin/membership/users/00000000-0000-4000-8000-000000000001/ledger", Guard::Admin), // membership::admin_user_ledger
     R("POST", "/api/admin/membership/users/00000000-0000-4000-8000-000000000001/next-due", Guard::Admin), // membership::admin_set_next_due
     R("PUT", "/api/admin/membership/users/00000000-0000-4000-8000-000000000001/plan", Guard::Admin), // membership::admin_set_user_plan
+    R("GET", "/api/admin/membership/users/00000000-0000-4000-8000-000000000001/dues-override", Guard::Admin), // membership::admin_get_dues_override
+    R("PUT", "/api/admin/membership/users/00000000-0000-4000-8000-000000000001/dues-override", Guard::Admin), // membership::admin_set_dues_override
+    R("DELETE", "/api/admin/membership/users/00000000-0000-4000-8000-000000000001/dues-override", Guard::Admin), // membership::admin_remove_dues_override
     R("GET", "/api/admin/membership/plans", Guard::Admin), // membership::admin_list_plans
     R("POST", "/api/admin/membership/plans", Guard::Admin), // membership::admin_create_plan
     R("PUT", "/api/admin/membership/plans/00000000-0000-4000-8000-000000000001", Guard::Admin), // membership::admin_update_plan

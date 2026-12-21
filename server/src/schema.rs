@@ -60,6 +60,21 @@ diesel::table! {
 }
 
 diesel::table! {
+    membership_dues_overrides (id) {
+        id -> Uuid,
+        user_id -> Uuid,
+        kind -> Text,
+        amount -> Nullable<Numeric>,
+        reason -> Text,
+        set_by -> Nullable<Uuid>,
+        ends_at -> Nullable<Timestamptz>,
+        revoked_at -> Nullable<Timestamptz>,
+        revoked_by -> Nullable<Uuid>,
+        created_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     membership_plans (id) {
         id -> Uuid,
         name -> Text,
@@ -1354,6 +1369,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     audit_event_types,
     audit_logs,
     groupsio_sync_runs,
+    membership_dues_overrides,
     membership_ledger,
     membership_plans,
     membership_sync_runs,

@@ -544,6 +544,11 @@ pub enum AuditEventType {
     MembershipPlanChanged,
     /// An admin moved a member onto a plan (#270). The payload names both.
     MembershipPlanAssigned,
+    /// An admin set a member's dues override (#272): another amount, or an
+    /// exemption. The payload carries the reason and what it replaced.
+    MembershipDuesOverrideSet,
+    /// An admin removed a member's dues override (#272).
+    MembershipDuesOverrideRemoved,
     /// A Stripe subscription was created for a member (checkout completed in
     /// subscription mode).
     SubscriptionStarted,
@@ -742,6 +747,8 @@ impl AuditEventType {
             Self::MembershipLastAdminProtected => "membership_last_admin_protected",
             Self::MembershipPlanChanged => "membership_plan_changed",
             Self::MembershipPlanAssigned => "membership_plan_assigned",
+            Self::MembershipDuesOverrideSet => "membership_dues_override_set",
+            Self::MembershipDuesOverrideRemoved => "membership_dues_override_removed",
             Self::SubscriptionStarted => "subscription_started",
             Self::SubscriptionCanceled => "subscription_canceled",
             Self::SubscriptionPaymentFailed => "subscription_payment_failed",
@@ -924,6 +931,8 @@ impl AuditEventType {
             MembershipLastAdminProtected,
             MembershipPlanChanged,
             MembershipPlanAssigned,
+            MembershipDuesOverrideSet,
+            MembershipDuesOverrideRemoved,
             SubscriptionStarted,
             SubscriptionCanceled,
             SubscriptionPaymentFailed,
@@ -1062,6 +1071,8 @@ impl AuditEventType {
             | MembershipLastAdminProtected
             | MembershipPlanChanged
             | MembershipPlanAssigned
+            | MembershipDuesOverrideSet
+            | MembershipDuesOverrideRemoved
             | SubscriptionStarted
             | SubscriptionCanceled
             | SubscriptionPaymentFailed => Category::Membership,
@@ -1144,6 +1155,8 @@ impl AuditEventType {
             | MembershipRevoked
             | MembershipPlanChanged
             | MembershipPlanAssigned
+            | MembershipDuesOverrideSet
+            | MembershipDuesOverrideRemoved
             | DeviceDeleted
             | MfaTotpDisabled
             | MfaWebauthnRemoved
