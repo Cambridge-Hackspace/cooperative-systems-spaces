@@ -47,12 +47,17 @@ const PAST = '2000-01-01T00:00:00Z'
 async function sinkReset() {
   await fetch(`${SINK}/_control/reset`, { method: 'POST' })
 }
-async function sinkPaidInvoice(customer, id, amountCents) {
+async function sinkPaidInvoice(customer, id, amountCents, price) {
   await fetch(`${SINK}/_control/paid-invoice`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ customer, id, amount_paid: amountCents, currency: 'usd' }),
+    body: JSON.stringify({ customer, id, amount_paid: amountCents, currency: 'usd', ...(price ? { price } : {}) }),
   })
+}
+// The checkout forms the server has posted to Stripe, oldest first (#273).
+async function sinkCheckouts() {
+  const res = await fetch(`${SINK}/_control/checkouts`)
+  return (await res.json()).checkouts ?? []
 }
 
 // --- signed Stripe webhooks -------------------------------------------------
@@ -690,10 +695,163 @@ await main(async () => {
   await reconcile(admin.token)
   await assertMembership('stripe/overrides/ended-exemption-lapses-unpaid', exempted, { role: 'historical', enrolled: false, balance: 0 })
 
-  // Both kinds of change are on the record. An audit write that the database
-  // refuses fails silently, so the record is read back rather than assumed.
   const auditOf = async (type) =>
     (await GET(`/api/admin/audit-logs?event_type=${type}&per_page=100`, { token: admin.token })).text
+  // ---- M. Stripe prices map to plans (#273) --------------------------------
+  const CONFIG_PRICE = 'price_e2e_membership' // [stripe].price_id in the stack config
+  const tag = admin.username
+  const pStudent = `price_student_${tag}`
+  const pStudentOld = `price_student_old_${tag}`
+  const pSupporter = `price_supporter_${tag}`
+  const pUnknown = `price_unknown_${tag}`
+  const setPrices = (planId, body) => PUT(`/api/admin/membership/plans/${planId}/prices`, { token: admin.token, body })
+  const mkPlan = async (body) => (await POST('/api/admin/membership/plans', { token: admin.token, body })).json?.data ?? {}
+  const lines = (price, quantity = 1) => ({ lines: { data: [{ price: { id: price }, quantity }] } })
+  const countOf = (text, needle) => text.split(needle).length - 1
+  const unresolved = async () => (await GET('/api/admin/audit-logs?event_type=membership_price_unresolved&per_page=100', { token: admin.token })).text
+  const linkCustomer = (m, cus, metadata) =>
+    webhook('checkout.session.completed', {
+      id: `cs_m_${m.username}`,
+      client_reference_id: m.user.id,
+      customer: cus,
+      subscription: `sub_m_${m.username}`,
+      mode: 'subscription',
+      ...(metadata ? { metadata } : {}),
+    })
+
+  // The default plan's checkout price is the configured one, with no row.
+  const dfltPrices = (await plans()).find((p) => p.is_default) ?? {}
+  assertEq('stripe/prices/default-sells-the-configured-price', CONFIG_PRICE, dfltPrices.checkout_price, JSON.stringify(dfltPrices))
+  ok('stripe/prices/default-lists-it-as-from-config', (dfltPrices.prices ?? []).some((p) => p.price_id === CONFIG_PRICE && p.is_checkout && p.from_config), JSON.stringify(dfltPrices.prices))
+
+  const student = await mkPlan({ name: `Student ${tag}`, due_amount: '6.00', due_period: 'monthly', lapsed_role: 'historical', offered: true })
+  const supporterPlan = await mkPlan({ name: `Backer ${tag}`, due_amount: '2.00', due_period: 'monthly', member_role: 'historical', lapsed_role: 'guest', offered: true })
+  const hidden = await mkPlan({ name: `Hidden ${tag}`, due_amount: '3.00', due_period: 'monthly', lapsed_role: 'historical', offered: false })
+  const priceless = await mkPlan({ name: `Priceless ${tag}`, due_amount: '3.00', due_period: 'monthly', lapsed_role: 'historical', offered: true })
+  assertEq('stripe/prices/a-new-plan-has-no-checkout-price', null, student.checkout_price, JSON.stringify(student))
+  const studentPriced = await setPrices(student.id, { prices: [pStudent, pStudentOld], checkout_price: pStudent })
+  assertEq('stripe/prices/set-accepted', 200, studentPriced.status, studentPriced.text.slice(0, 200))
+  assertEq('stripe/prices/checkout-price-reported', pStudent, studentPriced.json?.data?.checkout_price, studentPriced.text.slice(0, 300))
+  assertEq('stripe/prices/several-prices-one-plan', 2, (studentPriced.json?.data?.prices ?? []).length, studentPriced.text.slice(0, 300))
+  assertEq('stripe/prices/supporter-set-accepted', 200, (await setPrices(supporterPlan.id, { prices: [pSupporter], checkout_price: pSupporter })).status)
+  assertEq('stripe/prices/hidden-set-accepted', 200, (await setPrices(hidden.id, { prices: [`price_hidden_${tag}`], checkout_price: `price_hidden_${tag}` })).status)
+
+  // What a plan's prices may not be.
+  const refusePrices = async (name, planId, body, status) => {
+    const res = await setPrices(planId, body)
+    assertEq(`stripe/prices/refused/${name}`, status, res.status, res.text.slice(0, 200))
+  }
+  await refusePrices('a-price-another-plan-holds', supporterPlan.id, { prices: [pSupporter, pStudentOld] }, 409)
+  await refusePrices('the-configured-price-on-another-plan', student.id, { prices: [CONFIG_PRICE] }, 409)
+  await refusePrices('checkout-price-not-in-the-set', student.id, { prices: [pStudent], checkout_price: pStudentOld }, 400)
+  await refusePrices('a-price-listed-twice', student.id, { prices: [pStudent, pStudent] }, 400)
+  await refusePrices('default-checkout-price-set-here', dfltPrices.id, { prices: [`price_x_${tag}`], checkout_price: `price_x_${tag}` }, 400)
+  const afterRefusals = (await plans()).find((p) => p.id === student.id) ?? {}
+  assertEq('stripe/prices/refusals-left-the-set', 2, (afterRefusals.prices ?? []).length, JSON.stringify(afterRefusals.prices))
+  assertEq('stripe/prices/refusals-left-the-supporter-set', 1, ((await plans()).find((p) => p.id === supporterPlan.id)?.prices ?? []).length)
+
+  // Checkout takes a plan, and sells that plan's price.
+  const buyerA = await account('stripe13')
+  const buyerB = await account('stripe14')
+  const checkoutFor = (m, planId) => POST('/api/stripe/checkout', { token: m.token, body: { mode: 'subscription', ...(planId ? { plan_id: planId } : {}) } })
+  const lastCheckout = async () => (await sinkCheckouts()).at(-1) ?? {}
+  assertEq('stripe/prices/plan-checkout-accepted', 200, (await checkoutFor(buyerA, student.id)).status)
+  const soldA = await lastCheckout()
+  assertEq('stripe/prices/plan-checkout-sells-the-plans-price', pStudent, soldA['line_items[0][price]'], JSON.stringify(soldA))
+  assertEq('stripe/prices/plan-checkout-names-the-plan', student.id, soldA['metadata[plan_id]'], JSON.stringify(soldA))
+  assertEq('stripe/prices/default-checkout-accepted', 200, (await checkoutFor(buyerB, null)).status)
+  const soldB = await lastCheckout()
+  assertEq('stripe/prices/default-checkout-sells-the-configured-price', CONFIG_PRICE, soldB['line_items[0][price]'], JSON.stringify(soldB))
+  assertEq('stripe/prices/default-checkout-names-the-default-plan', dfltPrices.id, soldB['metadata[plan_id]'], JSON.stringify(soldB))
+  const soldSoFar = (await sinkCheckouts()).length
+  assertEq('stripe/prices/a-plan-not-offered-is-not-sold', 400, (await checkoutFor(buyerA, hidden.id)).status)
+  assertEq('stripe/prices/a-plan-with-no-price-is-not-sold', 400, (await checkoutFor(buyerA, priceless.id)).status)
+  assertEq('stripe/prices/an-unknown-plan-is-not-sold', 404, (await checkoutFor(buyerA, '00000000-0000-4000-8000-00000000dead')).status)
+  assertEq('stripe/prices/refused-checkouts-reached-stripe-not-at-all', soldSoFar, (await sinkCheckouts()).length)
+  // An admin may put a member on a plan that is not offered; they can then
+  // subscribe to their own plan.
+  await setPlan(buyerA.user.id, hidden.id)
+  assertEq('stripe/prices/own-unoffered-plan-is-sold', 200, (await checkoutFor(buyerA, null)).status)
+  assertEq('stripe/prices/own-plan-checkout-sells-its-price', `price_hidden_${tag}`, (await lastCheckout())['line_items[0][price]'])
+  await setPlan(buyerA.user.id, null)
+
+  // Two members, two plans: completion puts each on the plan it sold, and
+  // each is enrolled by that plan's dues.
+  const cusBuyA = `cus_m_${buyerA.username}`
+  const cusBuyB = `cus_m_${buyerB.username}`
+  await linkCustomer(buyerA, cusBuyA, { plan_id: student.id })
+  await linkCustomer(buyerB, cusBuyB, { plan_id: dfltPrices.id })
+  assertEq('stripe/prices/completion-puts-the-buyer-on-the-plan', `Student ${tag}`, (await view(buyerA.token)).plan_name)
+  assertEq('stripe/prices/the-other-buyer-is-on-the-default', 'CSS E2E Membership', (await view(buyerB.token)).plan_name)
+  await webhook('invoice.paid', { id: `in_m_a1_${tag}`, customer: cusBuyA, amount_paid: 600, ...lines(pStudent) })
+  await webhook('invoice.paid', { id: `in_m_b1_${tag}`, customer: cusBuyB, amount_paid: DUES_CENTS, ...lines(CONFIG_PRICE) })
+  await assertMembership('stripe/prices/plan-dues-enrol-the-plan-buyer', buyerA, { role: 'active', enrolled: true, balance: 0 })
+  await assertMembership('stripe/prices/default-dues-enrol-the-default-buyer', buyerB, { role: 'active', enrolled: true, balance: 0 })
+
+  // A member who changes price in Stripe is on that price's plan, with its
+  // tier, after the webhook. An older price of a plan means the same plan.
+  await webhook('customer.subscription.updated', { id: `sub_m_${buyerB.username}`, customer: cusBuyB, status: 'active', items: { data: [{ price: { id: pStudentOld }, quantity: 1 }] } })
+  assertEq('stripe/prices/subscription-change-moves-the-plan', `Student ${tag}`, (await view(buyerB.token)).plan_name)
+  await webhook('customer.subscription.updated', { id: `sub_m_${buyerB.username}`, customer: cusBuyB, status: 'active', items: { data: [{ price: { id: pSupporter }, quantity: 1 }] } })
+  assertEq('stripe/prices/a-second-change-moves-it-again', `Backer ${tag}`, (await view(buyerB.token)).plan_name)
+  await assertMembership('stripe/prices/and-brings-the-new-plans-tier', buyerB, { role: 'historical', enrolled: true, balance: 0 })
+  // A subscription that has ended says nothing about the plan.
+  await webhook('customer.subscription.updated', { id: `sub_m_${buyerB.username}`, customer: cusBuyB, status: 'canceled', items: { data: [{ price: { id: CONFIG_PRICE }, quantity: 1 }] } })
+  assertEq('stripe/prices/an-ended-subscription-moves-nobody', `Backer ${tag}`, (await view(buyerB.token)).plan_name)
+
+  // The same, by the poll alone: the webhook is withheld and the invoice
+  // exists only in Stripe.
+  await sinkPaidInvoice(cusBuyA, `in_m_a2_${tag}`, 200, pSupporter)
+  assertEq('stripe/prices/before-the-poll-still-on-the-old-plan', `Student ${tag}`, (await view(buyerA.token)).plan_name)
+  await reconcile(admin.token)
+  assertEq('stripe/prices/the-poll-alone-moves-the-plan', `Backer ${tag}`, (await view(buyerA.token)).plan_name)
+  await assertMembership('stripe/prices/the-poll-alone-brings-the-tier', buyerA, { role: 'historical', enrolled: true, balance: 2 })
+  // The poll lists that invoice again every cycle. It is in the ledger now,
+  // so it moves nobody: an admin's later decision stands.
+  await setPlan(buyerA.user.id, student.id)
+  await reconcile(admin.token)
+  assertEq('stripe/prices/a-relisted-invoice-moves-nobody-back', `Student ${tag}`, (await view(buyerA.token)).plan_name)
+
+  // A price no plan claims is never guessed: credited, plan untouched, and
+  // exactly one alert, however often the payment is seen.
+  const stranger = await account('stripe15')
+  const cusS = `cus_m_${stranger.username}`
+  await linkCustomer(stranger, cusS)
+  assertEq('stripe/prices/no-alert-before-the-payment', 0, countOf(await unresolved(), pUnknown))
+  const strangePaid = await webhook('invoice.paid', { id: `in_m_s1_${tag}`, customer: cusS, amount_paid: DUES_CENTS, ...lines(pUnknown) })
+  assertEq('stripe/prices/unknown-price-payment-accepted', 200, strangePaid.status)
+  await assertMembership('stripe/prices/unknown-price-is-still-credited', stranger, { role: 'active', enrolled: true, balance: 0 })
+  assertEq('stripe/prices/unknown-price-changes-no-plan', 'CSS E2E Membership', (await view(stranger.token)).plan_name)
+  assertEq('stripe/prices/unknown-price-raises-one-alert', 1, countOf(await unresolved(), pUnknown))
+  await webhook('invoice.paid', { id: `in_m_s1_${tag}`, customer: cusS, amount_paid: DUES_CENTS, ...lines(pUnknown) })
+  await sinkPaidInvoice(cusS, `in_m_s1_${tag}`, DUES_CENTS, pUnknown)
+  await reconcile(admin.token)
+  assertEq('stripe/prices/redelivery-and-poll-raise-no-second', 1, countOf(await unresolved(), pUnknown))
+  ok('stripe/prices/the-alert-names-the-customer', (await unresolved()).includes(cusS), 'no unresolved-price record names the customer')
+  const feed = await GET('/api/alerts?acknowledged=false&per_page=200', { token: admin.token })
+  ok('stripe/prices/it-is-in-the-alert-feed', feed.text.includes(pUnknown), 'the alert feed does not carry the unresolved price')
+
+  // A quantity other than one is not the plan's dues. Unresolved without an
+  // amount override; in order with one (a pay-what-you-choose subscriber).
+  const chooser = await account('stripe16')
+  const cusC = `cus_m_${chooser.username}`
+  await linkCustomer(chooser, cusC)
+  await webhook('customer.subscription.updated', { id: `sub_m_${chooser.username}`, customer: cusC, status: 'active', items: { data: [{ price: { id: pStudent }, quantity: 25 }] } })
+  assertEq('stripe/prices/quantity-without-an-override-raises-one-alert', 1, countOf(await unresolved(), cusC))
+  assertEq('stripe/prices/and-moves-no-plan', 'CSS E2E Membership', (await view(chooser.token)).plan_name)
+  await setOverride(chooser.user.id, { kind: 'amount', amount: '25.00', reason: 'pay what you choose' })
+  await webhook('customer.subscription.updated', { id: `sub_m_${chooser.username}`, customer: cusC, status: 'active', items: { data: [{ price: { id: pStudent }, quantity: 25 }] } })
+  assertEq('stripe/prices/quantity-with-an-override-raises-no-more', 1, countOf(await unresolved(), cusC))
+  assertEq('stripe/prices/and-is-on-the-prices-plan', `Student ${tag}`, (await view(chooser.token)).plan_name)
+
+  // An invoice that names no price says nothing about the plan, as before.
+  await webhook('invoice.paid', { id: `in_m_c1_${tag}`, customer: cusC, amount_paid: 2500 })
+  assertEq('stripe/prices/an-invoice-with-no-price-moves-nobody', `Student ${tag}`, (await view(chooser.token)).plan_name)
+  assertEq('stripe/prices/and-raises-nothing', 1, countOf(await unresolved(), cusC))
+  ok('stripe/prices/price-moves-are-audited-with-their-source', /"source":\s*"subscription"/.test(await auditOf('membership_plan_assigned')) && /"source":\s*"reconcile"/.test(await auditOf('membership_plan_assigned')), 'no plan assignment records a Stripe source')
+
+  // Both kinds of change are on the record. An audit write that the database
+  // refuses fails silently, so the record is read back rather than assumed.
   ok('stripe/plans/plan-changes-are-audited', (await auditOf('membership_plan_changed')).includes(plan.id), 'no membership_plan_changed record names the plan')
   ok('stripe/tiers/a-tier-edit-names-who-it-moved', (await auditOf('membership_plan_changed')).includes(supporter.user.id), 'no membership_plan_changed record names the supporter')
   ok('stripe/overrides/setting-one-is-audited', (await auditOf('membership_dues_override_set')).includes(exempted.user.id), 'no membership_dues_override_set record names the exempt member')

@@ -53,12 +53,19 @@ struct Invoice {
     id: String,
     amount_paid: i64,
     currency: String,
+    /// The price its one line is for, and how many (#273). An invoice with no
+    /// price lists no lines, as before.
+    price: Option<String>,
+    quantity: i64,
 }
 
 #[derive(Default)]
 struct Store {
     /// customer id -> its paid invoices.
     invoices: HashMap<String, Vec<Invoice>>,
+    /// Every checkout session form the server posted, oldest first, so a test
+    /// can see which price a checkout sold and for which plan (#273).
+    checkouts: Vec<HashMap<String, String>>,
 }
 
 #[derive(Clone)]
@@ -80,6 +87,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/v1/billing_portal/sessions", post(create_portal))
         .route("/v1/invoices", get(list_invoices))
         .route("/_control/paid-invoice", post(control_paid_invoice))
+        .route("/_control/checkouts", get(control_checkouts))
         .route("/_control/reset", post(control_reset))
         .with_state(state);
 
@@ -92,7 +100,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// Return a hosted-checkout URL. The server reads only `url`; the driver invents
 /// its own customer/subscription ids for the webhook it signs, so the exact ids
 /// here do not need to match anything.
-async fn create_checkout(State(st): State<AppState>) -> impl IntoResponse {
+async fn create_checkout(
+    State(st): State<AppState>,
+    axum::Form(form): axum::Form<HashMap<String, String>>,
+) -> impl IntoResponse {
+    st.store.lock().unwrap().checkouts.push(form);
     let n = st.seq.fetch_add(1, Ordering::SeqCst);
     let id = format!("cs_test_{n}");
     Json(json!({
@@ -126,12 +138,18 @@ async fn list_invoices(
         .map(|invs| {
             invs.iter()
                 .map(|i| {
+                    let lines: Vec<serde_json::Value> = i
+                        .price
+                        .iter()
+                        .map(|p| json!({ "price": { "id": p }, "quantity": i.quantity }))
+                        .collect();
                     json!({
                         "id": i.id,
                         "object": "invoice",
                         "amount_paid": i.amount_paid,
                         "currency": i.currency,
                         "status": "paid",
+                        "lines": { "object": "list", "data": lines },
                     })
                 })
                 .collect()
@@ -147,6 +165,14 @@ struct PaidInvoiceBody {
     amount_paid: i64,
     #[serde(default = "default_currency")]
     currency: String,
+    #[serde(default)]
+    price: Option<String>,
+    #[serde(default = "one")]
+    quantity: i64,
+}
+
+fn one() -> i64 {
+    1
 }
 
 fn default_currency() -> String {
@@ -166,12 +192,20 @@ async fn control_paid_invoice(
             id: body.id,
             amount_paid: body.amount_paid,
             currency: body.currency,
+            price: body.price,
+            quantity: body.quantity,
         });
     Json(json!({ "ok": true }))
 }
 
+/// GET /_control/checkouts -- the checkout forms received, oldest first.
+async fn control_checkouts(State(st): State<AppState>) -> impl IntoResponse {
+    Json(json!({ "checkouts": st.store.lock().unwrap().checkouts }))
+}
+
 async fn control_reset(State(st): State<AppState>) -> impl IntoResponse {
     let mut store = st.store.lock().unwrap();
+    store.checkouts.clear();
     store.invoices.clear();
     Json(json!({ "ok": true }))
 }

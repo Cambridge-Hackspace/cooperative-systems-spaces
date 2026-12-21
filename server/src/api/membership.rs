@@ -77,6 +77,7 @@ pub fn admin_routes() -> Router<AppState> {
             put(admin_update_plan).delete(admin_delete_plan),
         )
         .route("/plans/{id}/archive", post(admin_archive_plan))
+        .route("/plans/{id}/prices", put(admin_set_plan_prices))
 }
 
 /// A member's own view of their membership.
@@ -558,12 +559,27 @@ pub struct PlanView {
     /// Accounts put on this plan by name, enrolled or not. Always 0 for the
     /// default, which is where an account with no plan is.
     pub assigned: usize,
+    /// The Stripe prices that mean this plan (#273).
+    pub prices: Vec<PlanPriceView>,
+    /// The price a new checkout for this plan sells; `null` when it has none
+    /// and so cannot be subscribed to.
+    pub checkout_price: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PlanPriceView {
+    pub price_id: String,
+    pub is_checkout: bool,
+    /// `stripe.price_id` in the server configuration: the default plan's
+    /// checkout price, edited there.
+    pub from_config: bool,
 }
 
 fn plan_view(
     state: &AppState,
     plan: &MembershipPlan,
     population: &[(Option<Uuid>, bool)],
+    prices: &crate::membership_prices::PriceMap,
 ) -> PlanView {
     let terms = plan_terms(plan, &state.config_manager.get_config().membership);
     let on_plan = |p: &Option<Uuid>| match p {
@@ -589,7 +605,25 @@ fn plan_view(
             .iter()
             .filter(|(p, _)| *p == Some(plan.id))
             .count(),
+        prices: prices
+            .prices_of(plan.id)
+            .into_iter()
+            .map(|(price_id, is_checkout)| PlanPriceView {
+                from_config: plan.is_default && price_id == prices.config_price,
+                price_id,
+                is_checkout,
+            })
+            .collect(),
+        checkout_price: prices.checkout_price(plan.id),
     }
+}
+
+fn price_map(state: &AppState) -> Result<crate::membership_prices::PriceMap, ApiError> {
+    crate::membership::price_map(
+        &state.db,
+        &state.config_manager.get_config().stripe.price_id,
+    )
+    .map_err(ApiError::from)
 }
 
 fn one_plan_view(state: &AppState, plan: &MembershipPlan) -> Result<PlanView, ApiError> {
@@ -597,7 +631,7 @@ fn one_plan_view(state: &AppState, plan: &MembershipPlan) -> Result<PlanView, Ap
         .db
         .membership_plan_population()
         .map_err(ApiError::from)?;
-    Ok(plan_view(state, plan, &population))
+    Ok(plan_view(state, plan, &population, &price_map(state)?))
 }
 
 fn plan_audit(
@@ -675,10 +709,11 @@ async fn admin_list_plans(
         .db
         .membership_plan_population()
         .map_err(ApiError::from)?;
+    let prices = price_map(&state)?;
     Ok(Json(ApiResponse::success(
         plans
             .iter()
-            .map(|p| plan_view(&state, p, &population))
+            .map(|p| plan_view(&state, p, &population, &prices))
             .collect(),
     )))
 }
@@ -738,6 +773,57 @@ async fn admin_create_plan(
         .map_err(ApiError::from)?;
     let view = one_plan_view(&state, &plan)?;
     plan_audit(&state, admin.0.id, "created", &view, None);
+    Ok(Json(ApiResponse::success(view)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetPlanPricesRequest {
+    /// Every Stripe price that means this plan. Replaces the recorded set.
+    pub prices: Vec<String>,
+    /// The one of them a new checkout sells; left out, the plan cannot be
+    /// subscribed to. Not for the default plan, whose checkout price is
+    /// `stripe.price_id`.
+    pub checkout_price: Option<String>,
+}
+
+/// PUT /api/admin/membership/plans/{id}/prices -- say which Stripe prices
+/// mean this plan (#273).
+///
+/// A price belongs to at most one plan. Members already subscribed on a price
+/// are not moved by this: their plan follows at their next invoice or
+/// subscription change.
+async fn admin_set_plan_prices(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Path(plan_id): Path<Uuid>,
+    Json(req): Json<SetPlanPricesRequest>,
+) -> Result<Json<ApiResponse<PlanView>>, ApiError> {
+    require_enabled(&state)?;
+    let plan = find_plan(&state, plan_id)?;
+    let before = one_plan_view(&state, &plan)?;
+    let map = price_map(&state)?;
+    use crate::membership_prices::PricesError;
+    match crate::membership_prices::prices_error(
+        &map,
+        plan.id,
+        &req.prices,
+        req.checkout_price.as_deref(),
+    ) {
+        Some(PricesError::Taken(why)) => return Err(ApiError::Conflict(why)),
+        Some(PricesError::Invalid(why)) => return Err(ApiError::BadRequest(why)),
+        None => {}
+    }
+    let prices: Vec<String> = req.prices.iter().map(|p| p.trim().to_string()).collect();
+    state
+        .db
+        .replace_membership_plan_prices(
+            plan.id,
+            &prices,
+            req.checkout_price.as_deref().map(str::trim),
+        )
+        .map_err(ApiError::from)?;
+    let view = one_plan_view(&state, &plan)?;
+    plan_audit(&state, admin.0.id, "prices", &view, Some(&before));
     Ok(Json(ApiResponse::success(view)))
 }
 

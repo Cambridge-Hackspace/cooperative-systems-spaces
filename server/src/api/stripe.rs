@@ -63,6 +63,9 @@ pub enum CheckoutModeRequest {
 #[derive(Debug, Deserialize)]
 pub struct CheckoutRequest {
     pub mode: CheckoutModeRequest,
+    /// The plan to subscribe to (#273). Left out, the member's own plan.
+    #[serde(default)]
+    pub plan_id: Option<uuid::Uuid>,
 }
 
 #[derive(Debug, Serialize)]
@@ -82,7 +85,44 @@ async fn create_checkout(
     let client = StripeClient::new(state.config_manager.clone());
 
     let mode = match req.mode {
-        CheckoutModeRequest::Subscription => CheckoutMode::Subscription,
+        CheckoutModeRequest::Subscription => {
+            // #273: the subscription is to a plan, at that plan's checkout
+            // price. A member may subscribe to the plan they are already on
+            // (an admin may have put them on one that is not offered), or
+            // choose any plan that is offered.
+            let own = state
+                .db
+                .membership_plan_of(u.membership_plan_id)
+                .map_err(ApiError::from)?;
+            let plan = match req.plan_id {
+                Some(pid) if pid != own.id => {
+                    let plan = state
+                        .db
+                        .membership_plan(pid)
+                        .map_err(ApiError::from)?
+                        .ok_or_else(|| ApiError::NotFound("No such membership plan".to_string()))?;
+                    if !plan.offered || plan.archived_at.is_some() {
+                        return Err(ApiError::BadRequest(
+                            "This membership plan is not offered".to_string(),
+                        ));
+                    }
+                    plan
+                }
+                _ => own,
+            };
+            let price_id = crate::membership::price_map(&state.db, &cfg.stripe.price_id)
+                .map_err(ApiError::from)?
+                .checkout_price(plan.id)
+                .ok_or_else(|| {
+                    ApiError::BadRequest(
+                        "This membership plan has no Stripe price to subscribe to".to_string(),
+                    )
+                })?;
+            CheckoutMode::Subscription {
+                price_id,
+                plan_id: Some(plan.id.to_string()),
+            }
+        }
         CheckoutModeRequest::OneShot => {
             // One-shot buys `one_shot_periods` periods of the member's own
             // plan (#270): what they would be charged, not a global figure.
@@ -274,6 +314,25 @@ fn handle_checkout_completed(state: &AppState, obj: &serde_json::Value) -> Resul
             user.id,
             serde_json::json!({}),
         );
+        // #273: the session carries the plan it sold. The member is on it
+        // from here, before the first invoice says the same by its price.
+        let sold = obj
+            .get("metadata")
+            .and_then(|m| m.get("plan_id"))
+            .and_then(|v| v.as_str())
+            .and_then(|s| uuid::Uuid::parse_str(s).ok());
+        if let Some(plan_id) = sold {
+            if let Some(plan) = state.db.membership_plan(plan_id).map_err(ApiError::from)? {
+                service(state)?
+                    .move_to_plan(
+                        &user,
+                        &plan,
+                        "checkout",
+                        serde_json::json!({ "session": str_field(obj, "id") }),
+                    )
+                    .map_err(ApiError::from)?;
+            }
+        }
     }
 
     let mode = str_field(obj, "mode");
@@ -316,7 +375,8 @@ fn handle_invoice_paid(state: &AppState, obj: &serde_json::Value) -> Result<bool
     };
     let amount = obj.get("amount_paid").and_then(|v| v.as_i64()).unwrap_or(0);
     let reference = str_field(obj, "id");
-    service(state)?
+    let svc = service(state)?;
+    let posted = svc
         .record_credit(
             &user,
             LedgerEntryType::StripePayment,
@@ -326,6 +386,15 @@ fn handle_invoice_paid(state: &AppState, obj: &serde_json::Value) -> Result<bool
             None,
         )
         .map_err(ApiError::from)?;
+    // #273: the invoice's price says which plan was paid for. Only for an
+    // invoice new to the ledger, so a redelivery raises no second alert and
+    // an old invoice moves nobody back.
+    if posted {
+        if let Some((price, quantity)) = crate::membership_prices::invoice_price(obj) {
+            svc.apply_stripe_price(user.id, &customer, &price, quantity, "invoice")
+                .map_err(ApiError::from)?;
+        }
+    }
     Ok(true)
 }
 
@@ -361,20 +430,33 @@ fn handle_subscription_updated(
     };
     // Only customers the platform knows are updated; the row is keyed on the
     // customer, so the account lookup is a membership test, not a binding.
-    if state
+    let Some(user) = state
         .db
         .find_user_by_stripe_customer_id(&customer)
         .map_err(ApiError::from)?
-        .is_none()
-    {
+    else {
         return Ok(false);
-    }
+    };
     let sub = str_field(obj, "id");
     let status = str_field(obj, "status");
     state
         .db
         .set_stripe_subscription(&customer, sub.as_deref(), status.as_deref())
         .map_err(ApiError::from)?;
+    // #273: a member who switched price in the billing portal, or was moved
+    // in Stripe, is on that price's plan. A subscription that has ended says
+    // nothing about the plan they should be on.
+    let ended = matches!(
+        status.as_deref(),
+        Some("canceled") | Some("incomplete_expired") | Some("unpaid")
+    );
+    if !ended {
+        if let Some((price, quantity)) = crate::membership_prices::subscription_price(obj) {
+            service(state)?
+                .apply_stripe_price(user.id, &customer, &price, quantity, "subscription")
+                .map_err(ApiError::from)?;
+        }
+    }
     Ok(true)
 }
 

@@ -156,7 +156,9 @@ describe('the audit filter against the server enum', () => {
       // 116 -> 118: dues overrides (#272) added membership_dues_override_set
       // and membership_dues_override_removed. Billing-administration records
       // again, and unfiltered for the same reason.
-    ).toBe(118)
+      // 118 -> 119: #273 added membership_price_unresolved, a Warning the
+      // alert feed carries; unfiltered here like the other billing records.
+    ).toBe(119)
   })
 
   // Named separately because these are the ones that matter in an
