@@ -47,6 +47,7 @@ pub mod mail;
 pub mod membership;
 pub mod membership_dues;
 pub mod membership_plans;
+pub mod membership_prices;
 pub mod mfa;
 pub mod models;
 pub mod mqtt;

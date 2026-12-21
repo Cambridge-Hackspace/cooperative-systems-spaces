@@ -87,6 +87,20 @@ pub fn plan_role_transition(
     None
 }
 
+/// Every Stripe price the deployment knows and the plan each means (#273):
+/// the configured `stripe.price_id`, which is the default plan's, and the
+/// recorded rows.
+pub fn price_map(
+    db: &DatabaseManager,
+    config_price: &str,
+) -> Result<crate::membership_prices::PriceMap, DatabaseError> {
+    Ok(crate::membership_prices::PriceMap {
+        default_plan: db.default_membership_plan()?.id,
+        config_price: config_price.trim().to_string(),
+        rows: db.membership_plan_price_rows()?,
+    })
+}
+
 /// Advance an anniversary by one dues period, calendar-aware.
 ///
 /// Adding months clamps a too-large day to the target month's last day (chrono's
@@ -386,6 +400,103 @@ impl MembershipService {
         Ok(Some((from, to)))
     }
 
+    /// Every Stripe price the deployment knows and the plan each means (#273).
+    pub fn price_map(&self) -> Result<crate::membership_prices::PriceMap, DatabaseError> {
+        price_map(&self.db, &self.config.get_config().stripe.price_id)
+    }
+
+    /// Put a member on `target` because Stripe says so (#273): a checkout for
+    /// that plan completed, or their subscription is on one of its prices.
+    /// Their tier follows as for any change of plan, and the move is on the
+    /// record with where it came from. Returns whether anything changed.
+    pub fn move_to_plan(
+        &self,
+        user: &User,
+        target: &crate::models::MembershipPlan,
+        source: &str,
+        detail: serde_json::Value,
+    ) -> Result<bool, DatabaseError> {
+        let current = self.db.membership_plan_of(user.membership_plan_id)?;
+        if current.id == target.id {
+            return Ok(false);
+        }
+        // The default is stored as no plan, so there is one way to be on it.
+        let stored = (!target.is_default).then_some(target.id);
+        self.db.set_user_membership_plan(user.id, stored)?;
+        let cfg = self.config.get_config().membership;
+        let (from, to) = (plan_terms(&current, &cfg), plan_terms(target, &cfg));
+        let role = self.retier_for_plan(user, &from, &to)?;
+        self.audit(
+            AuditEventType::MembershipPlanAssigned,
+            Some(user.id),
+            serde_json::json!({
+                "from": { "plan_id": current.id, "name": from.name },
+                "to": { "plan_id": target.id, "name": to.name },
+                "role": role.map(|(from, to)| serde_json::json!({ "from": from, "to": to })),
+                "source": source,
+                "detail": detail,
+            }),
+        );
+        Ok(true)
+    }
+
+    /// Act on the price a member's subscription or paid invoice is for (#273):
+    /// move them to the plan that claims it, or, where it cannot be resolved,
+    /// leave their plan alone and raise an alert naming the customer and the
+    /// price. Never a guess. The caller has already credited the money.
+    pub fn apply_stripe_price(
+        &self,
+        uid: Uuid,
+        customer: &str,
+        price: &str,
+        quantity: i64,
+        source: &str,
+    ) -> Result<(), DatabaseError> {
+        use crate::membership_prices::{price_decision, PriceDecision};
+        let Some(user) = self.db.find_user_by_id(uid)? else {
+            return Ok(());
+        };
+        let map = self.price_map()?;
+        let current = self.db.membership_plan_of(user.membership_plan_id)?;
+        let now = Utc::now();
+        let has_amount_override = self
+            .live_override(uid)?
+            .is_some_and(|o| o.applies_at(now) && o.amount.is_some());
+        let detail = serde_json::json!({
+            "customer": customer,
+            "price": price,
+            "quantity": quantity,
+        });
+        match price_decision(&map, current.id, price, quantity, has_amount_override) {
+            PriceDecision::Keep => {}
+            PriceDecision::Move(plan_id) => match self.db.membership_plan(plan_id)? {
+                Some(target) => {
+                    self.move_to_plan(&user, &target, source, detail)?;
+                }
+                // The plan went between the lookup and here: nothing to move to.
+                None => warn!("membership: price {price} names a plan that no longer exists"),
+            },
+            PriceDecision::Unresolved(reason) => {
+                warn!(
+                    "membership: {source}: price {price} x{quantity} for customer {customer} \
+                     is unresolved ({reason}); plan left as it is"
+                );
+                self.audit(
+                    AuditEventType::MembershipPriceUnresolved,
+                    Some(uid),
+                    serde_json::json!({
+                        "customer": customer,
+                        "price": price,
+                        "quantity": quantity,
+                        "reason": reason,
+                        "source": source,
+                    }),
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Run one renewal cycle: the Stripe poll backbone, then the dues pass.
     /// Safe to call from the ticker or the admin "reconcile now" endpoint.
     pub async fn run_cycle(&self) -> MembershipCycleOutcome {
@@ -407,7 +518,10 @@ impl MembershipService {
                         let customer = link.customer_id.clone();
                         match stripe.list_paid_invoices(&customer).await {
                             Ok(invoices) => {
-                                for inv in invoices {
+                                // Oldest first (Stripe lists newest first), so
+                                // where several are new the latest price is the
+                                // one the member ends on (#273).
+                                for inv in invoices.into_iter().rev() {
                                     match self.record_credit(
                                         &user,
                                         LedgerEntryType::StripePayment,
@@ -422,6 +536,24 @@ impl MembershipService {
                                                 "membership: reconcile credited invoice {} for {}",
                                                 inv.id, user.email
                                             );
+                                            // Only for an invoice new to the
+                                            // ledger: the poll re-lists old ones
+                                            // every cycle, and an old price must
+                                            // not move anyone back (#273).
+                                            if let Some((price, qty)) = &inv.price {
+                                                if let Err(e) = self.apply_stripe_price(
+                                                    user.id,
+                                                    &customer,
+                                                    price,
+                                                    *qty,
+                                                    "reconcile",
+                                                ) {
+                                                    outcome.errors += 1;
+                                                    warn!(
+                                                        "membership: reconcile price failed: {e}"
+                                                    );
+                                                }
+                                            }
                                         }
                                         Ok(false) => {}
                                         Err(e) => {

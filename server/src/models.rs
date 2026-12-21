@@ -549,6 +549,11 @@ pub enum AuditEventType {
     MembershipDuesOverrideSet,
     /// An admin removed a member's dues override (#272).
     MembershipDuesOverrideRemoved,
+    /// A payment or subscription arrived on a Stripe price that could not be
+    /// resolved to the member's plan (#273): no plan claims the price, or the
+    /// quantity is not one and no amount override says what they owe. The
+    /// money was credited and the plan left alone; an admin has to decide.
+    MembershipPriceUnresolved,
     /// A Stripe subscription was created for a member (checkout completed in
     /// subscription mode).
     SubscriptionStarted,
@@ -749,6 +754,7 @@ impl AuditEventType {
             Self::MembershipPlanAssigned => "membership_plan_assigned",
             Self::MembershipDuesOverrideSet => "membership_dues_override_set",
             Self::MembershipDuesOverrideRemoved => "membership_dues_override_removed",
+            Self::MembershipPriceUnresolved => "membership_price_unresolved",
             Self::SubscriptionStarted => "subscription_started",
             Self::SubscriptionCanceled => "subscription_canceled",
             Self::SubscriptionPaymentFailed => "subscription_payment_failed",
@@ -933,6 +939,7 @@ impl AuditEventType {
             MembershipPlanAssigned,
             MembershipDuesOverrideSet,
             MembershipDuesOverrideRemoved,
+            MembershipPriceUnresolved,
             SubscriptionStarted,
             SubscriptionCanceled,
             SubscriptionPaymentFailed,
@@ -1073,6 +1080,7 @@ impl AuditEventType {
             | MembershipPlanAssigned
             | MembershipDuesOverrideSet
             | MembershipDuesOverrideRemoved
+            | MembershipPriceUnresolved
             | SubscriptionStarted
             | SubscriptionCanceled
             | SubscriptionPaymentFailed => Category::Membership,
@@ -1126,6 +1134,7 @@ impl AuditEventType {
             | RevokedCardPresented
             | EmailSendFailed
             | SubscriptionPaymentFailed
+            | MembershipPriceUnresolved
             | MembershipLastAdminProtected
             | ToolReleasedBySweep
             | ResourceSessionReleasedBySweep => Severity::Warning,

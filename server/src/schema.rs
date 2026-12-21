@@ -75,6 +75,15 @@ diesel::table! {
 }
 
 diesel::table! {
+    membership_plan_prices (price_id) {
+        price_id -> Text,
+        plan_id -> Uuid,
+        is_checkout -> Bool,
+        created_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     membership_plans (id) {
         id -> Uuid,
         name -> Text,
@@ -1371,6 +1380,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     groupsio_sync_runs,
     membership_dues_overrides,
     membership_ledger,
+    membership_plan_prices,
     membership_plans,
     membership_sync_runs,
     space_device_auth,

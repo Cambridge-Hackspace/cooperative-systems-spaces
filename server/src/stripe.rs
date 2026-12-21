@@ -35,10 +35,15 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const INVOICE_POLL_LIMIT: u32 = 10;
 
 /// What a Checkout Session should sell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckoutMode {
-    /// A recurring subscription using the configured `stripe.price_id`.
-    Subscription,
+    /// A recurring subscription to `price_id`, the checkout price of the plan
+    /// being bought (#273). `plan_id` rides on the session and the
+    /// subscription as metadata, so completion can say which plan was sold.
+    Subscription {
+        price_id: String,
+        plan_id: Option<String>,
+    },
     /// A single payment of `amount_cents` (minor units), priced inline so no
     /// second Stripe product is required.
     OneShot { amount_cents: i64 },
@@ -51,6 +56,9 @@ pub struct StripeInvoice {
     /// Amount paid, in minor units (e.g. cents).
     pub amount_paid: i64,
     pub currency: String,
+    /// The price and quantity the invoice was for, when its lines name one
+    /// (#273).
+    pub price: Option<(String, i64)>,
 }
 
 /// Errors from a Stripe API call.
@@ -72,7 +80,6 @@ pub enum StripeError {
 struct Settings {
     base_url: String,
     secret_key: String,
-    price_id: String,
     currency: String,
     plan_name: String,
     site_url: String,
@@ -109,7 +116,6 @@ impl StripeClient {
         Ok(Settings {
             base_url: c.stripe.base_url,
             secret_key: c.stripe.secret_key,
-            price_id: c.stripe.price_id,
             currency: c.stripe.currency,
             plan_name: c.membership.plan_name,
             site_url: c.site.site_url,
@@ -128,14 +134,14 @@ impl StripeClient {
         customer_id: Option<&str>,
     ) -> Result<String, StripeError> {
         let s = self.settings()?;
-        if let CheckoutMode::Subscription = mode {
-            if s.price_id.trim().is_empty() {
+        if let CheckoutMode::Subscription { price_id, .. } = &mode {
+            if price_id.trim().is_empty() {
                 return Err(StripeError::Configuration("price_id is empty".to_string()));
             }
         }
         let url = endpoint(&s.base_url, "v1/checkout/sessions");
-        let form = checkout_form(&s, mode, user_email, client_reference_id, customer_id);
         debug!("Stripe checkout session: mode={:?}", mode);
+        let form = checkout_form(&s, mode, user_email, client_reference_id, customer_id);
         let resp = self
             .send_retrying(|| self.http.post(&url).bearer_auth(&s.secret_key).form(&form))
             .await?;
@@ -177,6 +183,9 @@ impl StripeClient {
             .into_iter()
             .filter(|i| i.status.as_deref() == Some("paid") && !i.id.is_empty())
             .map(|i| StripeInvoice {
+                price: crate::membership_prices::invoice_price(
+                    &serde_json::json!({ "lines": i.lines }),
+                ),
                 id: i.id,
                 amount_paid: i.amount_paid,
                 currency: i.currency.unwrap_or_default(),
@@ -259,10 +268,14 @@ fn checkout_form(
 ) -> Vec<(String, String)> {
     let mut form: Vec<(String, String)> = Vec::new();
     match mode {
-        CheckoutMode::Subscription => {
+        CheckoutMode::Subscription { price_id, plan_id } => {
             form.push(("mode".into(), "subscription".into()));
-            form.push(("line_items[0][price]".into(), s.price_id.clone()));
+            form.push(("line_items[0][price]".into(), price_id));
             form.push(("line_items[0][quantity]".into(), "1".into()));
+            if let Some(plan) = plan_id {
+                form.push(("metadata[plan_id]".into(), plan.clone()));
+                form.push(("subscription_data[metadata][plan_id]".into(), plan));
+            }
         }
         CheckoutMode::OneShot { amount_cents } => {
             form.push(("mode".into(), "payment".into()));
@@ -342,6 +355,10 @@ struct RawInvoice {
     currency: Option<String>,
     #[serde(default)]
     status: Option<String>,
+    /// Kept as JSON: Stripe has spelled a line's price three ways, and
+    /// `membership_prices::invoice_price` reads them all.
+    #[serde(default)]
+    lines: serde_json::Value,
 }
 
 #[cfg(test)]
@@ -352,7 +369,6 @@ mod tests {
         Settings {
             base_url: "https://api.stripe.com".to_string(),
             secret_key: "sk_test".to_string(),
-            price_id: "price_123".to_string(),
             currency: "USD".to_string(),
             plan_name: "CHACK Membership".to_string(),
             site_url: "https://space.example.org/".to_string(),
@@ -376,10 +392,13 @@ mod tests {
     }
 
     #[test]
-    fn subscription_checkout_uses_the_configured_price() {
+    fn subscription_checkout_sells_the_price_it_is_given() {
         let form = checkout_form(
             &settings(),
-            CheckoutMode::Subscription,
+            CheckoutMode::Subscription {
+                price_id: "price_123".to_string(),
+                plan_id: Some("plan-7".to_string()),
+            },
             "m@example.org",
             "user-1",
             None,
@@ -387,6 +406,12 @@ mod tests {
         assert_eq!(get(&form, "mode"), Some("subscription"));
         assert_eq!(get(&form, "line_items[0][price]"), Some("price_123"));
         assert_eq!(get(&form, "line_items[0][quantity]"), Some("1"));
+        // #273: the plan rides on the session and on the subscription.
+        assert_eq!(get(&form, "metadata[plan_id]"), Some("plan-7"));
+        assert_eq!(
+            get(&form, "subscription_data[metadata][plan_id]"),
+            Some("plan-7")
+        );
         assert_eq!(get(&form, "client_reference_id"), Some("user-1"));
         // No stored customer: fall back to email, and never send price_data.
         assert_eq!(get(&form, "customer_email"), Some("m@example.org"));
@@ -426,7 +451,10 @@ mod tests {
     fn checkout_redirects_derive_from_the_site_url_without_a_double_slash() {
         let form = checkout_form(
             &settings(),
-            CheckoutMode::Subscription,
+            CheckoutMode::Subscription {
+                price_id: "price_123".to_string(),
+                plan_id: None,
+            },
             "m@example.org",
             "user-1",
             None,
@@ -439,6 +467,8 @@ mod tests {
             get(&form, "cancel_url"),
             Some("https://space.example.org/profile?checkout=cancel")
         );
+        // No plan named: no plan metadata is invented.
+        assert_eq!(get(&form, "metadata[plan_id]"), None);
     }
 
     #[test]

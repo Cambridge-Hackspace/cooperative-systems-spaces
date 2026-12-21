@@ -435,9 +435,11 @@ async fn the_offline_device_surface_is_exactly_this_narrow() {
     // /api/admin/membership/users/{id}/plan.
     // 262 = 259 + #272's three (all Admin): a member's dues override, read,
     // set and removed, under /api/admin/membership/users/{id}/dues-override.
-    assert_eq!(jwt_routes, 262, "JWT-authenticated routes");
+    // 263 = 262 + #273's one (Admin): a plan's Stripe prices, set under
+    // /api/admin/membership/plans/{id}/prices.
+    assert_eq!(jwt_routes, 263, "JWT-authenticated routes");
     assert_eq!(CREDS.iter().filter(|c| c.shape_only).count(), 3);
-    assert_eq!(asserted_pairs(), 262 * 7 + (27 + 6) * 3);
+    assert_eq!(asserted_pairs(), 263 * 7 + (27 + 6) * 3);
 
     // And the rows that are *not* asserted here have somewhere to be. They are
     // the live-database tier's: a device or session token can only be rejected

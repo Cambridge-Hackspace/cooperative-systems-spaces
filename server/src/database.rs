@@ -5261,6 +5261,49 @@ impl DatabaseManager {
             .map_err(DatabaseError::Diesel)
     }
 
+    // ----- Stripe prices of plans (#273) -----
+
+    /// Every recorded price as `(price id, plan id, is checkout)`. The
+    /// configured `stripe.price_id` is not a row: see `membership_prices`.
+    pub fn membership_plan_price_rows(
+        &self,
+    ) -> Result<Vec<(String, uuid::Uuid, bool)>, DatabaseError> {
+        use crate::schema::membership_plan_prices::dsl::*;
+        let mut conn = self.get_connection()?;
+        membership_plan_prices
+            .order(created_at.asc())
+            .select((price_id, plan_id, is_checkout))
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Replace a plan's recorded prices with `prices`, `checkout` marking the
+    /// one new checkouts sell. One transaction: the set is never half-written.
+    /// A price another plan holds is refused by the primary key.
+    pub fn replace_membership_plan_prices(
+        &self,
+        plan: uuid::Uuid,
+        prices: &[String],
+        checkout: Option<&str>,
+    ) -> Result<(), DatabaseError> {
+        use crate::schema::membership_plan_prices::dsl::*;
+        let mut conn = self.get_connection()?;
+        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            diesel::delete(membership_plan_prices.filter(plan_id.eq(plan))).execute(conn)?;
+            for p in prices {
+                diesel::insert_into(membership_plan_prices)
+                    .values((
+                        price_id.eq(p),
+                        plan_id.eq(plan),
+                        is_checkout.eq(checkout == Some(p.as_str())),
+                    ))
+                    .execute(conn)?;
+            }
+            Ok(())
+        })
+        .map_err(DatabaseError::Diesel)
+    }
+
     // ----- per-member dues overrides (#272) -----
 
     /// A member's override that has not been revoked, if any. It may have
