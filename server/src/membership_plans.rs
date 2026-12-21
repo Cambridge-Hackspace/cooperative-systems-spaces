@@ -1,4 +1,5 @@
-//! Membership plans (#270): what a plan's terms are, and what makes one valid.
+//! Membership plans (#270, #271): what a plan's terms are, what makes one
+//! valid, and what a change of plan does to a member's tier.
 //!
 //! Pure on purpose. Everything here takes the plan row and the configuration
 //! as arguments and touches no database, so the rules -- above all "the
@@ -53,6 +54,8 @@ pub struct PlanTerms {
     pub name: String,
     pub due: BigDecimal,
     pub period: MembershipPeriod,
+    /// The tier a paid-up member on this plan is raised to (#271).
+    pub member_role: String,
     pub lapsed_role: String,
     pub is_default: bool,
 }
@@ -83,6 +86,7 @@ pub fn plan_terms(plan: &MembershipPlan, cfg: &MembershipConfig) -> PlanTerms {
             name: cfg.plan_name.clone(),
             due,
             period: cfg.due_period,
+            member_role: cfg.member_role.clone(),
             lapsed_role: cfg.lapsed_role.clone(),
             is_default: true,
         };
@@ -99,6 +103,7 @@ pub fn plan_terms(plan: &MembershipPlan, cfg: &MembershipConfig) -> PlanTerms {
         name: plan.name.clone(),
         due: plan.due_amount.clone(),
         period,
+        member_role: plan.member_role.clone(),
         lapsed_role: plan.lapsed_role.clone(),
         is_default: false,
     }
@@ -106,18 +111,20 @@ pub fn plan_terms(plan: &MembershipPlan, cfg: &MembershipConfig) -> PlanTerms {
 
 /// Why a plan's fields are not acceptable, or `None` when they are (#270).
 ///
-/// `member_rank` is the tier rank of `membership.member_role`. The rules are
-/// the ones boot validation applies to `[membership]`, applied to a plan: dues
-/// are a positive amount of at most two decimal places (zero is an exemption,
-/// which is a per-member decision, not a plan), the period is one of the three,
-/// and the lapsed role is a tier strictly below the member role, so a lapse
-/// always takes something away.
+/// The rules are the ones boot validation applies to `[membership]`, applied
+/// to a plan: dues are a positive amount of at most two decimal places (zero
+/// is an exemption, which is a per-member decision, not a plan), the period is
+/// one of the three, and the lapsed role is a tier strictly below the plan's
+/// member role, so a lapse always takes something away.
+///
+/// The member role (#271) is a tier no higher than `active`: paying dues never
+/// makes anyone staff or an admin, whatever a plan is edited to say.
 pub fn plan_fields_error(
     name: &str,
     due_amount: &str,
     due_period: &str,
+    member_role: &str,
     lapsed_role: &str,
-    member_rank: usize,
 ) -> Option<String> {
     if name.trim().is_empty() {
         return Some("a plan needs a name".to_string());
@@ -149,6 +156,15 @@ pub fn plan_fields_error(
             "due_period {due_period:?} must be monthly, quarterly or yearly"
         ));
     }
+    let member_rank = match crate::models::role::tier_rank(member_role) {
+        None => return Some(format!("member_role {member_role:?} is not a tier role")),
+        Some(rank) if rank > BILLING_CEILING_RANK => {
+            return Some(format!(
+                "member_role {member_role:?} is above active; dues never grant staff or admin"
+            ))
+        }
+        Some(rank) => rank,
+    };
     match crate::models::role::tier_rank(lapsed_role) {
         None => Some(format!("lapsed_role {lapsed_role:?} is not a tier role")),
         Some(rank) if rank >= member_rank => Some(format!(
@@ -157,6 +173,34 @@ pub fn plan_fields_error(
         )),
         Some(_) => None,
     }
+}
+
+/// The highest tier rank a plan may grant: `active`'s, 3 on the ladder
+/// `models::role::TIERS` (guest, historical, active, staff, admin). Written
+/// as a number on purpose: a reordered ladder must not quietly move the
+/// ceiling, and the test below pins it to the name.
+const BILLING_CEILING_RANK: usize = 3;
+
+/// The tier to write when an enrolled member moves between plans, or when
+/// their plan's member role is edited (#271); `None` for no change.
+///
+/// Levels are effective RBAC levels. `old_member_level` is what the member's
+/// plan granted until now.
+///
+/// * Above what the old plan granted: someone raised them by hand (staff, an
+///   admin). The module did not give that and does not take it.
+/// * Otherwise their tier is the module's doing, and becomes the new plan's,
+///   up or down.
+pub fn plan_change_tier(
+    current_level: i16,
+    old_member_level: i16,
+    new_member_role: &str,
+    new_member_level: i16,
+) -> Option<String> {
+    if current_level > old_member_level || current_level == new_member_level {
+        return None;
+    }
+    Some(new_member_role.to_string())
 }
 
 #[cfg(test)]
@@ -177,6 +221,7 @@ mod tests {
             archived_at: None,
             created_at: DateTime::<Utc>::UNIX_EPOCH,
             updated_at: DateTime::<Utc>::UNIX_EPOCH,
+            member_role: "historical".to_string(),
         }
     }
 
@@ -186,6 +231,7 @@ mod tests {
             due_period: MembershipPeriod::Monthly,
             lapsed_role: "historical".to_string(),
             plan_name: "Full membership".to_string(),
+            member_role: "active".to_string(),
             ..MembershipConfig::default()
         }
     }
@@ -199,6 +245,7 @@ mod tests {
         assert_eq!(t.due, BigDecimal::from_str("75.00").unwrap());
         assert_eq!(t.period, MembershipPeriod::Monthly);
         assert_eq!(t.lapsed_role, "historical");
+        assert_eq!(t.member_role, "active");
         assert_eq!(t.name, "Full membership");
         assert!(t.is_default);
     }
@@ -210,32 +257,82 @@ mod tests {
         assert_eq!(t.due, BigDecimal::from_str("20.00").unwrap());
         assert_eq!(t.period, MembershipPeriod::Quarterly);
         assert_eq!(t.lapsed_role, "guest");
+        assert_eq!(t.member_role, "historical");
         assert_eq!(t.name, "Student");
         assert!(!t.is_default);
         assert_eq!(t.plan_id, Uuid::from_u128(7));
     }
 
-    // The member role is `active` (rank 3) throughout.
     #[test]
     fn a_well_formed_plan_is_accepted() {
         assert_eq!(
-            plan_fields_error("Student", "20.00", "yearly", "historical", 3),
+            plan_fields_error("Student", "20.00", "yearly", "active", "historical"),
             None
         );
         assert_eq!(
-            plan_fields_error("Student", "5", "monthly", "guest", 3),
+            plan_fields_error("Student", "5", "monthly", "active", "guest"),
             None
         );
+        // A supporter plan: less than a full membership, still above a lapse.
         assert_eq!(
-            plan_fields_error("Student", "0.01", "quarterly", "guest", 3),
+            plan_fields_error("Supporter", "0.01", "quarterly", "historical", "guest"),
             None
+        );
+    }
+
+    // #271. Dues never make anyone staff or an admin, and a plan's tier is a
+    // tier. The lapsed role is judged against the plan's own member role, not
+    // the configuration's.
+    #[test]
+    fn a_plan_never_grants_above_active() {
+        let why = |member: &str, lapsed: &str| {
+            plan_fields_error("S", "20.00", "monthly", member, lapsed)
+                .unwrap_or_else(|| panic!("accepted member {member:?} lapsed {lapsed:?}"))
+        };
+        assert!(why("staff", "historical").contains("above active"));
+        assert!(why("admin", "historical").contains("above active"));
+        assert!(why("member", "guest").contains("member_role"));
+        assert!(why("historical", "historical").contains("rank below"));
+        // Nothing ranks below guest, so no plan can grant it.
+        assert!(why("guest", "guest").contains("rank below"));
+        // The ceiling is `active` by name, not merely the number 3.
+        assert_eq!(
+            crate::models::role::tier_rank("active"),
+            Some(BILLING_CEILING_RANK)
+        );
+    }
+
+    // #271. Levels as seeded: guest 1, historical 2, active 3, staff 4.
+    #[test]
+    fn a_change_of_plan_moves_the_tier_the_module_gave_and_no_other() {
+        // Full (active) -> supporter (historical): lowered.
+        assert_eq!(
+            plan_change_tier(3, 3, "historical", 2),
+            Some("historical".to_string())
+        );
+        // Supporter -> full: raised.
+        assert_eq!(
+            plan_change_tier(2, 2, "active", 3),
+            Some("active".to_string())
+        );
+        // Staff on a full plan: raised by hand, left alone both ways.
+        assert_eq!(plan_change_tier(4, 3, "historical", 2), None);
+        assert_eq!(plan_change_tier(4, 2, "active", 3), None);
+        // Already where the new plan puts them: nothing to write.
+        assert_eq!(plan_change_tier(3, 3, "active", 3), None);
+        assert_eq!(plan_change_tier(3, 2, "active", 3), None);
+        // Below the old plan's tier (lowered by hand): the next renewal would
+        // raise them anyway, so the change does.
+        assert_eq!(
+            plan_change_tier(1, 3, "historical", 2),
+            Some("historical".to_string())
         );
     }
 
     #[test]
     fn a_plan_is_refused_for_each_thing_wrong_with_it() {
         let bad = |name: &str, due: &str, period: &str, lapsed: &str| {
-            plan_fields_error(name, due, period, lapsed, 3)
+            plan_fields_error(name, due, period, "active", lapsed)
                 .unwrap_or_else(|| panic!("accepted {name:?} {due:?} {period:?} {lapsed:?}"))
         };
         assert!(bad("  ", "20.00", "monthly", "historical").contains("name"));

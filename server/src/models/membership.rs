@@ -168,6 +168,9 @@ pub struct MembershipPlan {
     pub archived_at: Option<DateTime<Utc>>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// The tier a paid-up member is raised to (#271). Appended by a later
+    /// migration, so it is last here as it is in the table.
+    pub member_role: String,
 }
 
 /// A plan to create. Never the default: there is one, and the migration made it.
@@ -181,6 +184,7 @@ pub struct NewMembershipPlan {
     pub due_period: String,
     pub lapsed_role: String,
     pub offered: bool,
+    pub member_role: String,
 }
 
 /// The fields of a plan an edit may change; `None` leaves one as it is.
@@ -194,4 +198,5 @@ pub struct UpdateMembershipPlan {
     pub due_period: Option<String>,
     pub lapsed_role: Option<String>,
     pub offered: Option<bool>,
+    pub member_role: Option<String>,
 }
