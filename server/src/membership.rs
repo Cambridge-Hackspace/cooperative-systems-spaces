@@ -172,10 +172,6 @@ impl MembershipService {
         self.config.get_config().membership.currency
     }
 
-    fn member_role(&self) -> String {
-        self.config.get_config().membership.member_role
-    }
-
     /// Post a credit and, if it starts a membership, deduct the first period and
     /// grant the role. Idempotent on `reference`: a redelivered Stripe event
     /// posts nothing a second time (checked here and enforced by the ledger's
@@ -257,16 +253,16 @@ impl MembershipService {
         Ok(())
     }
 
-    /// Apply the role state machine for one user at a known entitlement. The
-    /// role a lapse drops to is the plan's; the role a payment grants is still
-    /// the one `[membership]` names.
+    /// Apply the role state machine for one user at a known entitlement. Both
+    /// the role a payment grants and the role a lapse drops to are the plan's
+    /// (#271).
     fn apply_role(
         &self,
         user: &User,
         entitled: bool,
         terms: &PlanTerms,
     ) -> Result<(), DatabaseError> {
-        let member_role = self.member_role();
+        let member_role = terms.member_role.clone();
         let lapsed_role = terms.lapsed_role.clone();
         // Ranks come from the effective role graph, not the retired enum. The
         // current role is the user's highest tier; levels resolve the config
@@ -315,6 +311,42 @@ impl MembershipService {
             );
         }
         Ok(())
+    }
+
+    /// Move an enrolled member's tier from what `old` granted to what `new`
+    /// grants (#271): a change of plan, or an edit to their plan's member role.
+    ///
+    /// Returns the `(from, to)` role names when a role was written, for the
+    /// caller's audit record. Someone not enrolled holds nothing a plan gave,
+    /// so nothing moves; someone above the old plan's tier was raised by hand
+    /// and is left alone (`plan_change_tier`). An admin is always above it, so
+    /// the last-admin guard has nothing to do here.
+    pub fn retier_for_plan(
+        &self,
+        user: &User,
+        old: &PlanTerms,
+        new: &PlanTerms,
+    ) -> Result<Option<(String, String)>, DatabaseError> {
+        if user.membership_next_due_at.is_none() {
+            return Ok(None);
+        }
+        let graph = self.db.rbac();
+        let old_level = graph.level_of_name(&old.member_role).unwrap_or(0);
+        let new_level = graph.level_of_name(&new.member_role).unwrap_or(0);
+        let current_level = self.db.user_effective_level(user.id)?;
+        let Some(to) = crate::membership_plans::plan_change_tier(
+            current_level,
+            old_level,
+            &new.member_role,
+            new_level,
+        ) else {
+            return Ok(None);
+        };
+        let from = self.db.user_primary_role(user.id)?;
+        self.db.set_user_primary_role(user.id, &to)?;
+        // A tier change moves the member in or out of role-based allow-lists.
+        self.door_service.republish_all();
+        Ok(Some((from, to)))
     }
 
     /// Run one renewal cycle: the Stripe poll backbone, then the dues pass.

@@ -306,6 +306,8 @@ pub struct PlanView {
     pub due_amount: String,
     /// "monthly", "quarterly" or "yearly".
     pub due_period: String,
+    /// The tier a paid-up member on this plan holds (#271).
+    pub member_role: String,
     pub lapsed_role: String,
     pub offered: bool,
     /// The plan `[membership]` describes. Its terms are edited there.
@@ -334,6 +336,7 @@ fn plan_view(
         description: plan.description.clone(),
         due_amount: terms.due.with_scale(2).to_string(),
         due_period: crate::membership_plans::period_as_str(terms.period).to_string(),
+        member_role: terms.member_role,
         lapsed_role: terms.lapsed_role,
         offered: plan.offered,
         is_default: plan.is_default,
@@ -364,6 +367,18 @@ fn plan_audit(
     plan: &PlanView,
     before: Option<&PlanView>,
 ) {
+    plan_audit_with(state, admin, action, plan, before, &[]);
+}
+
+/// As `plan_audit`, naming the members whose tier the edit moved (#271).
+fn plan_audit_with(
+    state: &AppState,
+    admin: Uuid,
+    action: &str,
+    plan: &PlanView,
+    before: Option<&PlanView>,
+    retiered: &[Uuid],
+) {
     let log = NewAuditLog {
         event_type: AuditEventType::MembershipPlanChanged.as_str().to_string(),
         user_id: None,
@@ -373,6 +388,7 @@ fn plan_audit(
             "plan_id": plan.id,
             "plan": plan,
             "before": before,
+            "members_retiered": retiered,
         }),
         ip_address: None,
         user_agent: None,
@@ -380,15 +396,6 @@ fn plan_audit(
     if let Err(e) = state.db.create_audit_log(&log) {
         tracing::error!("Failed to write membership plan audit: {e}");
     }
-}
-
-/// The tier rank of `membership.member_role`, which a plan's lapsed role must
-/// rank below. Boot validation has already required it to be a tier.
-fn member_rank(state: &AppState) -> Result<usize, ApiError> {
-    let role = state.config_manager.get_config().membership.member_role;
-    crate::models::role::tier_rank(&role).ok_or_else(|| {
-        ApiError::InternalServerError(format!("membership.member_role {role:?} is not a tier"))
-    })
 }
 
 fn find_plan(state: &AppState, plan_id: Uuid) -> Result<MembershipPlan, ApiError> {
@@ -445,7 +452,10 @@ pub struct CreatePlanRequest {
     pub due_amount: String,
     /// "monthly", "quarterly" or "yearly".
     pub due_period: String,
-    /// Tier role a member drops to on lapse; below the member role.
+    /// Tier role a paid-up member holds: historical or active, never higher.
+    /// Left out, it is the configured `membership.member_role`.
+    pub member_role: Option<String>,
+    /// Tier role a member drops to on lapse; below the plan's member role.
     pub lapsed_role: String,
     #[serde(default)]
     pub offered: bool,
@@ -458,12 +468,16 @@ async fn admin_create_plan(
     Json(req): Json<CreatePlanRequest>,
 ) -> Result<Json<ApiResponse<PlanView>>, ApiError> {
     require_enabled(&state)?;
+    let member_role = req
+        .member_role
+        .clone()
+        .unwrap_or_else(|| state.config_manager.get_config().membership.member_role);
     if let Some(why) = plan_fields_error(
         &req.name,
         &req.due_amount,
         &req.due_period,
+        &member_role,
         &req.lapsed_role,
-        member_rank(&state)?,
     ) {
         return Err(ApiError::BadRequest(why));
     }
@@ -479,6 +493,7 @@ async fn admin_create_plan(
             due_period: req.due_period,
             lapsed_role: req.lapsed_role,
             offered: req.offered,
+            member_role,
         })
         .map_err(ApiError::from)?;
     let view = one_plan_view(&state, &plan)?;
@@ -495,6 +510,7 @@ pub struct UpdatePlanRequest {
     pub due_period: Option<String>,
     pub lapsed_role: Option<String>,
     pub offered: Option<bool>,
+    pub member_role: Option<String>,
 }
 
 /// PUT /api/admin/membership/plans/{id} -- edit a plan.
@@ -517,10 +533,11 @@ async fn admin_update_plan(
             || req.description.is_some()
             || req.due_amount.is_some()
             || req.due_period.is_some()
+            || req.member_role.is_some()
             || req.lapsed_role.is_some())
     {
         return Err(ApiError::BadRequest(
-            "The default plan's name, dues, period and lapsed role are set in the server \
+            "The default plan's name, dues, period and roles are set in the server \
              configuration ([membership]); only whether it is offered can be changed here"
                 .to_string(),
         ));
@@ -541,7 +558,11 @@ async fn admin_update_plan(
             .lapsed_role
             .clone()
             .unwrap_or_else(|| plan.lapsed_role.clone());
-        if let Some(why) = plan_fields_error(&name, &due, &period, &lapsed, member_rank(&state)?) {
+        let member = req
+            .member_role
+            .clone()
+            .unwrap_or_else(|| plan.member_role.clone());
+        if let Some(why) = plan_fields_error(&name, &due, &period, &member, &lapsed) {
             return Err(ApiError::BadRequest(why));
         }
         if req.name.is_some() {
@@ -563,14 +584,46 @@ async fn admin_update_plan(
         due_period: req.due_period,
         lapsed_role: req.lapsed_role,
         offered: req.offered,
+        member_role: req.member_role,
     };
     let updated = state
         .db
         .update_membership_plan(plan_id, &changes)
         .map_err(ApiError::from)?
         .ok_or_else(|| ApiError::NotFound("No such membership plan".to_string()))?;
+
+    // A plan's tier is what its enrolled members hold, so an edit to it moves
+    // them now (#271): waiting for a renewal would never lower anyone, since a
+    // renewal only raises.
+    let cfg = state.config_manager.get_config().membership;
+    let (old_terms, new_terms) = (plan_terms(&plan, &cfg), plan_terms(&updated, &cfg));
+    let mut retiered = Vec::new();
+    if old_terms.member_role != new_terms.member_role {
+        let svc = service(&state)?;
+        let enrolled = state.db.enrolled_users().map_err(ApiError::from)?;
+        for user in enrolled
+            .iter()
+            .filter(|u| u.membership_plan_id == Some(plan.id))
+        {
+            if svc
+                .retier_for_plan(user, &old_terms, &new_terms)
+                .map_err(ApiError::from)?
+                .is_some()
+            {
+                retiered.push(user.id);
+            }
+        }
+    }
+
     let view = one_plan_view(&state, &updated)?;
-    plan_audit(&state, admin.0.id, "updated", &view, Some(&before));
+    plan_audit_with(
+        &state,
+        admin.0.id,
+        "updated",
+        &view,
+        Some(&before),
+        &retiered,
+    );
     Ok(Json(ApiResponse::success(view)))
 }
 
@@ -693,14 +746,20 @@ async fn admin_set_user_plan(
         .set_user_membership_plan(user_id, stored)
         .map_err(ApiError::from)?;
 
+    // An enrolled member's tier follows them to the new plan (#271).
     let cfg = state.config_manager.get_config().membership;
+    let (from_terms, to_terms) = (plan_terms(&current, &cfg), plan_terms(&target, &cfg));
+    let role_change = service(&state)?
+        .retier_for_plan(&user, &from_terms, &to_terms)
+        .map_err(ApiError::from)?;
     let log = NewAuditLog {
         event_type: AuditEventType::MembershipPlanAssigned.as_str().to_string(),
         user_id: Some(user.id),
         actor_id: Some(admin.0.id),
         event_data: serde_json::json!({
-            "from": { "plan_id": current.id, "name": plan_terms(&current, &cfg).name },
-            "to": { "plan_id": target.id, "name": plan_terms(&target, &cfg).name },
+            "from": { "plan_id": current.id, "name": from_terms.name },
+            "to": { "plan_id": target.id, "name": to_terms.name },
+            "role": role_change.map(|(from, to)| serde_json::json!({ "from": from, "to": to })),
         }),
         ip_address: None,
         user_agent: None,

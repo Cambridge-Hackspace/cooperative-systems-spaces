@@ -90,11 +90,7 @@ const BUDGET: &[(&str, usize)] = &[
     // module is enabled but was not wired at boot, a server inconsistency the
     // caller cannot fix. Not a laundered DatabaseError (those use
     // `ApiError::from`, which preserves 404/409).
-    // 1 -> 2 (#270): `member_rank()`, for a `membership.member_role` that is
-    // not a tier role. A configuration fault boot validation already refuses,
-    // so reaching it means the server is running on a config it should not
-    // have accepted; no caller can fix that and no database error is involved.
-    ("membership.rs", 2),
+    ("membership.rs", 1),
     ("mfa.rs", 8),
     // #225: none of the four is a database error -- every database error in
     // the file goes through `ApiError::from` (or `OauthError`, which does the

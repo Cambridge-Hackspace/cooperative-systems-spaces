@@ -388,6 +388,12 @@ await main(async () => {
   await refuse('negative-dues', { ...good, due_amount: '-1.00' }, 400)
   await refuse('unknown-period', { ...good, due_period: 'weekly' }, 400)
   await refuse('lapse-that-takes-nothing-away', { ...good, lapsed_role: 'active' }, 400)
+  // #271: dues never grant staff or admin, a plan's tier is a tier, and the
+  // lapsed role is judged against the plan's own tier.
+  await refuse('tier-above-active', { ...good, member_role: 'staff' }, 400)
+  await refuse('tier-that-is-admin', { ...good, member_role: 'admin' }, 400)
+  await refuse('tier-that-is-no-tier', { ...good, member_role: 'member' }, 400)
+  await refuse('lapse-to-the-plans-own-tier', { ...good, member_role: 'historical', lapsed_role: 'historical' }, 400)
   await refuse('same-name-in-another-case', { ...good, name: planName.toUpperCase() }, 409)
   await refuse('the-default-plans-name', { ...good, name: 'css e2e membership' }, 409)
   assertEq('stripe/plans/refusals-created-nothing', listed, (await plans()).length)
@@ -517,10 +523,81 @@ await main(async () => {
   assertEq('stripe/plans/empty-plan-is-deleted', 200, delFree.status, delFree.text.slice(0, 200))
   ok('stripe/plans/deleted-plan-is-gone', !(await plans()).some((p) => p.id === plan.id))
 
+  // ---- K. a plan names the tier it grants (#271) ---------------------------
+  // A plan that says nothing grants the configured member role.
+  assertEq('stripe/tiers/unnamed-tier-is-the-configured-one', 'active', plan.member_role, JSON.stringify(plan))
+  assertEq('stripe/tiers/default-tier-is-the-configured-one', 'active', dflt.member_role, JSON.stringify(dflt))
+  const tierDefault = await PUT(`/api/admin/membership/plans/${dflt.id}`, { token: admin.token, body: { member_role: 'historical' } })
+  assertEq('stripe/tiers/default-tier-not-editable-here', 400, tierDefault.status, tierDefault.text.slice(0, 200))
+
+  const supporter = await account('stripe7')
+  const bystander = await account('stripe8')
+  const raisedByHand = await account('stripe9')
+  const supCreated = await POST('/api/admin/membership/plans', {
+    token: admin.token,
+    body: { name: `Supporter ${supporter.username}`, due_amount: '2.00', due_period: 'monthly', member_role: 'historical', lapsed_role: 'guest' },
+  })
+  assertEq('stripe/tiers/supporter-plan-accepted', 200, supCreated.status, supCreated.text.slice(0, 200))
+  const sup = supCreated.json?.data ?? {}
+  assertEq('stripe/tiers/supporter-plan-reports-its-tier', 'historical', sup.member_role, JSON.stringify(sup))
+
+  // Someone not enrolled holds nothing a plan gave: putting them on one moves
+  // no role. (Precondition first: they start as a guest.)
+  await assertMembership('stripe/tiers/bystander-starts-a-guest', bystander, { role: 'guest', enrolled: false, balance: 0 })
+  await setPlan(bystander.user.id, sup.id)
+  await assertMembership('stripe/tiers/assignment-alone-grants-nothing', bystander, { role: 'guest', enrolled: false, balance: 0 })
+
+  // Paying the supporter dues grants the supporter tier, not a full membership.
+  await setPlan(supporter.user.id, sup.id)
+  await cash(supporter.user.id, '2.00', admin.token)
+  await assertMembership('stripe/tiers/supporter-dues-grant-the-plans-tier', supporter, { role: 'historical', enrolled: true, balance: 0 })
+
+  // An enrolled member's tier follows them between plans, both ways, at once.
+  const up = await setPlan(supporter.user.id, null)
+  assertEq('stripe/tiers/move-up-accepted', 200, up.status, up.text.slice(0, 200))
+  await assertMembership('stripe/tiers/move-to-a-full-plan-raises-now', supporter, { role: 'active', enrolled: true, balance: 0 })
+  await setPlan(supporter.user.id, sup.id)
+  await assertMembership('stripe/tiers/move-back-lowers-now', supporter, { role: 'historical', enrolled: true, balance: 0 })
+
+  // A tier given by hand above the plan's is not the plan's to move.
+  await setPlan(raisedByHand.user.id, sup.id)
+  await cash(raisedByHand.user.id, '2.00', admin.token)
+  const madeStaff = await PUT(`/api/admin/users/${raisedByHand.user.id}/role`, { token: admin.token, body: { role: 'staff' } })
+  assertEq('stripe/tiers/hand-raise-accepted', 200, madeStaff.status, madeStaff.text.slice(0, 200))
+  await setPlan(raisedByHand.user.id, null)
+  await assertMembership('stripe/tiers/plan-change-leaves-a-hand-raised-tier', raisedByHand, { role: 'staff', enrolled: true, balance: 0 })
+  await setPlan(raisedByHand.user.id, sup.id)
+  await assertMembership('stripe/tiers/and-does-not-lower-it-either', raisedByHand, { role: 'staff', enrolled: true, balance: 0 })
+
+  // Editing the plan's tier moves its enrolled members now, and only them.
+  const promoted = await PUT(`/api/admin/membership/plans/${sup.id}`, { token: admin.token, body: { member_role: 'active', lapsed_role: 'historical' } })
+  assertEq('stripe/tiers/tier-edit-accepted', 200, promoted.status, promoted.text.slice(0, 200))
+  await assertMembership('stripe/tiers/tier-edit-raises-the-enrolled-member', supporter, { role: 'active', enrolled: true, balance: 0 })
+  await assertMembership('stripe/tiers/tier-edit-leaves-the-unenrolled-alone', bystander, { role: 'guest', enrolled: false, balance: 0 })
+  await assertMembership('stripe/tiers/tier-edit-leaves-the-hand-raised-alone', raisedByHand, { role: 'staff', enrolled: true, balance: 0 })
+  const demoted = await PUT(`/api/admin/membership/plans/${sup.id}`, { token: admin.token, body: { member_role: 'historical', lapsed_role: 'guest' } })
+  assertEq('stripe/tiers/tier-edit-back-accepted', 200, demoted.status, demoted.text.slice(0, 200))
+  await assertMembership('stripe/tiers/tier-edit-lowers-the-enrolled-member', supporter, { role: 'historical', enrolled: true, balance: 0 })
+  const badEdit = await PUT(`/api/admin/membership/plans/${sup.id}`, { token: admin.token, body: { member_role: 'staff' } })
+  assertEq('stripe/tiers/tier-edit-above-active-refused', 400, badEdit.status, badEdit.text.slice(0, 200))
+  const lapseAbove = await PUT(`/api/admin/membership/plans/${sup.id}`, { token: admin.token, body: { lapsed_role: 'historical' } })
+  assertEq('stripe/tiers/lapse-edit-to-the-plans-tier-refused', 400, lapseAbove.status, lapseAbove.text.slice(0, 200))
+  await assertMembership('stripe/tiers/refused-edits-moved-nobody', supporter, { role: 'historical', enrolled: true, balance: 0 })
+
+  // A renewal keeps the plan's tier, and a lapse drops below it.
+  await cash(supporter.user.id, '2.00', admin.token)
+  await setNextDue(supporter.user.id, yesterday, admin.token)
+  await reconcile(admin.token)
+  await assertMembership('stripe/tiers/renewal-keeps-the-plans-tier', supporter, { role: 'historical', enrolled: true, balance: 0 })
+  await setNextDue(supporter.user.id, yesterday, admin.token)
+  await reconcile(admin.token)
+  await assertMembership('stripe/tiers/lapse-drops-below-the-plans-tier', supporter, { role: 'guest', enrolled: false, balance: 0 })
+
   // Both kinds of change are on the record. An audit write that the database
   // refuses fails silently, so the record is read back rather than assumed.
   const auditOf = async (type) =>
     (await GET(`/api/admin/audit-logs?event_type=${type}&per_page=100`, { token: admin.token })).text
   ok('stripe/plans/plan-changes-are-audited', (await auditOf('membership_plan_changed')).includes(plan.id), 'no membership_plan_changed record names the plan')
+  ok('stripe/tiers/a-tier-edit-names-who-it-moved', (await auditOf('membership_plan_changed')).includes(supporter.user.id), 'no membership_plan_changed record names the supporter')
   ok('stripe/plans/assignments-are-audited', (await auditOf('membership_plan_assigned')).includes(planMember.user.id), 'no membership_plan_assigned record names the member')
 })
