@@ -34,6 +34,7 @@ use uuid::Uuid;
 use crate::config::{ConfigManager, MembershipPeriod};
 use crate::database::{DatabaseError, DatabaseManager};
 use crate::doors::DoorService;
+pub use crate::membership_plans::{plan_fields_error, plan_terms, PlanTerms};
 use crate::models::{
     AuditEventType, LedgerEntryType, NewAuditLog, NewMembershipLedgerEntry, NewMembershipSyncRun,
     User,
@@ -156,19 +157,11 @@ impl MembershipService {
         self.config.get_config().membership.enabled
     }
 
-    /// Configured dues amount. Boot validation guarantees this parses to a
-    /// positive decimal when the module is enabled; a parse failure here would
-    /// only be reachable with the module disabled, where it is never consulted.
-    fn due_amount(&self) -> BigDecimal {
-        let raw = self.config.get_config().membership.due_amount;
-        BigDecimal::from_str(raw.trim()).unwrap_or_else(|_| {
-            warn!("membership.due_amount ({raw:?}) did not parse; treating as 0");
-            BigDecimal::from(0)
-        })
-    }
-
-    fn period(&self) -> MembershipPeriod {
-        self.config.get_config().membership.due_period
+    /// The terms of the plan this user is on (#270): their own plan's, or the
+    /// default plan's when they have none.
+    pub fn terms_for(&self, user: &User) -> Result<PlanTerms, DatabaseError> {
+        let plan = self.db.membership_plan_of(user.membership_plan_id)?;
+        Ok(plan_terms(&plan, &self.config.get_config().membership))
     }
 
     fn grace_days(&self) -> i64 {
@@ -179,9 +172,8 @@ impl MembershipService {
         self.config.get_config().membership.currency
     }
 
-    fn roles(&self) -> (String, String) {
-        let c = self.config.get_config();
-        (c.membership.member_role, c.membership.lapsed_role)
+    fn member_role(&self) -> String {
+        self.config.get_config().membership.member_role
     }
 
     /// Post a credit and, if it starts a membership, deduct the first period and
@@ -237,14 +229,14 @@ impl MembershipService {
         if user.membership_next_due_at.is_some() {
             return Ok(()); // already enrolled; credit accumulates
         }
-        let due = self.due_amount();
-        if self.db.user_balance(uid)? >= due {
+        let terms = self.terms_for(&user)?;
+        if self.db.user_balance(uid)? >= terms.due {
             // Start membership: consume the first period, anchor the anniversary
             // to now, grant the role.
-            self.post_dues(uid, &due)?;
-            let next = advance_period(Utc::now(), self.period());
+            self.post_dues(uid, &terms.due)?;
+            let next = advance_period(Utc::now(), terms.period);
             self.db.set_membership_next_due(uid, Some(next))?;
-            self.apply_role(&user, true)?;
+            self.apply_role(&user, true, &terms)?;
         }
         Ok(())
     }
@@ -265,9 +257,17 @@ impl MembershipService {
         Ok(())
     }
 
-    /// Apply the role state machine for one user at a known entitlement.
-    fn apply_role(&self, user: &User, entitled: bool) -> Result<(), DatabaseError> {
-        let (member_role, lapsed_role) = self.roles();
+    /// Apply the role state machine for one user at a known entitlement. The
+    /// role a lapse drops to is the plan's; the role a payment grants is still
+    /// the one `[membership]` names.
+    fn apply_role(
+        &self,
+        user: &User,
+        entitled: bool,
+        terms: &PlanTerms,
+    ) -> Result<(), DatabaseError> {
+        let member_role = self.member_role();
+        let lapsed_role = terms.lapsed_role.clone();
         // Ranks come from the effective role graph, not the retired enum. The
         // current role is the user's highest tier; levels resolve the config
         // role names to the same scale as `user_effective_level`.
@@ -412,13 +412,15 @@ impl MembershipService {
         user: &User,
         outcome: &mut MembershipCycleOutcome,
     ) -> Result<(), DatabaseError> {
-        let due = self.due_amount();
         let grace = self.grace_days();
         let now = Utc::now();
         // Re-read the user so `next_due` reflects the poll's writes this pass.
         let Some(mut user) = self.db.find_user_by_id(user.id)? else {
             return Ok(());
         };
+        // The member's own plan: its dues, its period, its lapsed role.
+        let terms = self.terms_for(&user)?;
+        let due = terms.due.clone();
 
         let mut guard = 0;
         while let Some(next_due) = user.membership_next_due_at {
@@ -433,15 +435,15 @@ impl MembershipService {
             }
             if self.db.user_balance(user.id)? >= due {
                 self.post_dues(user.id, &due)?;
-                let next = advance_period(next_due, self.period());
+                let next = advance_period(next_due, terms.period);
                 self.db.set_membership_next_due(user.id, Some(next))?;
                 outcome.dues_charged += 1;
-                self.apply_role(&user, true)?;
+                self.apply_role(&user, true, &terms)?;
                 user.membership_next_due_at = Some(next);
             } else {
                 // Cannot cover: end the membership (no debt), downgrade.
                 self.db.set_membership_next_due(user.id, None)?;
-                self.apply_role(&user, false)?;
+                self.apply_role(&user, false, &terms)?;
                 outcome.lapsed += 1;
                 user.membership_next_due_at = None;
             }

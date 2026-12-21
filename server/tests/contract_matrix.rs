@@ -429,9 +429,13 @@ async fn the_offline_device_surface_is_exactly_this_narrow() {
     // visits, and running the retention sweep now.
     // 253 = 250 + #256 part 4b's three: a member's own pass, read, issued
     // and revoked (Auth).
-    assert_eq!(jwt_routes, 253, "JWT-authenticated routes");
+    // 259 = 253 + #270's six membership-plan routes (all Admin): the plans
+    // list, create, change, delete and archive under
+    // /api/admin/membership/plans, and a member's plan under
+    // /api/admin/membership/users/{id}/plan.
+    assert_eq!(jwt_routes, 259, "JWT-authenticated routes");
     assert_eq!(CREDS.iter().filter(|c| c.shape_only).count(), 3);
-    assert_eq!(asserted_pairs(), 253 * 7 + (27 + 6) * 3);
+    assert_eq!(asserted_pairs(), 259 * 7 + (27 + 6) * 3);
 
     // And the rows that are *not* asserted here have somewhere to be. They are
     // the live-database tier's: a device or session token can only be rejected

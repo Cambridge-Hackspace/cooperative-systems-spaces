@@ -51,6 +51,21 @@ await main(async () => {
   const survivorBefore = await view(survivor.token)
   assertEq('merge/fixture-survivor-balance', '15.00', survivorBefore.balance, JSON.stringify(survivorBefore))
 
+  // #270: a membership plan travels with the dues clock it belongs to. Both
+  // accounts are enrolled (on the default plan, at 10.00); the absorbed one is
+  // then moved to a plan of its own, so the two disagree about the plan.
+  const DEFAULT_PLAN = 'CSS E2E Membership' // [membership].plan_name in the stack config
+  const planName = `Merge plan ${RUN_TAG}`
+  const madePlan = await POST('/api/admin/membership/plans', {
+    token: admin.token,
+    body: { name: planName, due_amount: '4.00', due_period: 'monthly', lapsed_role: 'historical' },
+  })
+  assertEq('merge/fixture-plan-created', 200, madePlan.status, madePlan.text.slice(0, 200))
+  const planId = madePlan.json?.data?.id
+  const onPlan = (id) => PUT(`/api/admin/membership/users/${id}/plan`, { token: admin.token, body: { plan_id: planId } })
+  assertEq('merge/fixture-absorbed-on-the-plan', 200, (await onPlan(absorbed.user.id)).status)
+  assertEq('merge/fixture-absorbed-sees-the-plan', planName, (await view(absorbed.token)).plan_name)
+
   const staff = await PUT(`/api/admin/users/${absorbed.user.id}/role`, { token: admin.token, body: { role: 'staff' } })
   assertEq('merge/fixture-absorbed-is-staff', 200, staff.status, staff.text.slice(0, 200))
 
@@ -83,11 +98,27 @@ await main(async () => {
   // Not for a non-admin.
   const reportPeer = await GET('/api/admin/users/duplicates', { token: survivor.token })
   assertEq('merge/duplicates-report-is-admin-only', 403, reportPeer.status)
+  // #270: only the absorbed account of this pair is enrolled, and it is on
+  // the plan. The survivor adopts its renewal date -- and so must adopt the
+  // plan that date belongs to, or it would be charged the default's dues on
+  // a clock that was paid for at the plan's.
+  assertEq('merge/dup-fixture-absorbed-on-the-plan', 200, (await onPlan(dupBId)).status)
+  const dupPay = await POST('/api/admin/membership/payments', {
+    token: admin.token,
+    body: { user_id: dupBId, amount: '4.00', description: 'merge fixture, plan dues' },
+  })
+  assertEq('merge/dup-fixture-absorbed-enrolled', 200, dupPay.status, dupPay.text.slice(0, 200))
   // Merge the pair through the same preview/ack path, then it must be gone.
   const dupPreview = await POST(`/api/admin/users/${dupAId}/merge/preview`, { token: admin.token, body: { absorbed_id: dupBId } })
   const dupCodes = (dupPreview.json?.data?.warnings ?? []).map((w) => w.code)
   const dupMerge = await POST(`/api/admin/users/${dupAId}/merge`, { token: admin.token, body: { absorbed_id: dupBId, acknowledged: dupCodes } })
   assertEq('merge/dup-pair-merged', 200, dupMerge.status, dupMerge.text.slice(0, 200))
+  ok('merge/dup-preview-says-the-clock-is-adopted', dupCodes.includes('next_due_adopted'), `warnings: ${dupCodes.join(', ')}`)
+  ok('merge/dup-preview-has-no-plan-conflict', !dupCodes.includes('plan_mismatch'), `warnings: ${dupCodes.join(', ')}`)
+  const dupSurvivor = await login(`e2e_dupa_${RUN_TAG}`)
+  const dupView = await view(dupSurvivor.json?.data?.token)
+  ok('merge/adopted-clock-is-running', dupView.enrolled === true, JSON.stringify(dupView))
+  assertEq('merge/adopted-clock-brings-its-plan', planName, dupView.plan_name, JSON.stringify(dupView))
   const reportAfter = await GET('/api/admin/users/duplicates', { token: admin.token })
   ok(
     'merge/duplicates-report-pair-gone-after-merge',
@@ -111,6 +142,7 @@ await main(async () => {
     codes.includes('absorbed_logged_in_more_recently'),
     `the absorbed account signed in after the survivor; warnings: ${codes.join(', ')}`
   )
+  ok('merge/preview-warns-the-plans-differ', codes.includes('plan_mismatch'), `warnings: ${codes.join(', ')}`)
   ok('merge/preview-counts-the-ledger', (plan.moves?.['membership_ledger.user_id'] ?? 0) >= 2, JSON.stringify(plan.moves))
   assertEq('merge/preview-counts-the-card', 1, plan.moves?.['user_cards.user_id'], JSON.stringify(plan.moves))
   assertEq('merge/preview-counts-both-addresses', 2, plan.moves?.['user_emails.user_id'], JSON.stringify(plan.moves))
@@ -165,6 +197,8 @@ await main(async () => {
 
   const balance = await view(token)
   assertEq('merge/survivor-balance-is-the-sum', '30.00', balance.balance, JSON.stringify(balance))
+  // #270: both were enrolled, so the survivor keeps its own clock and its own plan.
+  assertEq('merge/survivor-keeps-its-own-plan', DEFAULT_PLAN, balance.plan_name, JSON.stringify(balance))
   const ledger = await GET(`/api/admin/membership/users/${survivor.user.id}/ledger`, { token: admin.token })
   assertEq('merge/survivor-ledger-has-both-histories', 4, (ledger.json?.data ?? []).length, `entries: ${(ledger.json?.data ?? []).length}`)
 

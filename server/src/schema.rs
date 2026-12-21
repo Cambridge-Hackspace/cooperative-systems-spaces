@@ -60,6 +60,22 @@ diesel::table! {
 }
 
 diesel::table! {
+    membership_plans (id) {
+        id -> Uuid,
+        name -> Text,
+        description -> Text,
+        due_amount -> Numeric,
+        due_period -> Text,
+        lapsed_role -> Text,
+        offered -> Bool,
+        is_default -> Bool,
+        archived_at -> Nullable<Timestamptz>,
+        created_at -> Timestamptz,
+        updated_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
     membership_sync_runs (id) {
         id -> Uuid,
         started_at -> Timestamptz,
@@ -544,6 +560,7 @@ diesel::table! {
         mailing_list_opt_out_at -> Nullable<Timestamptz>,
         membership_next_due_at -> Nullable<Timestamptz>,
         token_version -> Int4,
+        membership_plan_id -> Nullable<Uuid>,
     }
 }
 
@@ -1337,6 +1354,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     audit_logs,
     groupsio_sync_runs,
     membership_ledger,
+    membership_plans,
     membership_sync_runs,
     space_device_auth,
     space_device_auth_requests,

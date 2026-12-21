@@ -150,7 +150,10 @@ describe('the audit filter against the server enum', () => {
       // 112 -> 114: #226 added member_notified and notification_kinds_declared.
       // Delivery records, like the mail and billing ones, and unfiltered
       // deliberately.
-    ).toBe(114)
+      // 114 -> 116: membership plans (#270) added membership_plan_changed and
+      // membership_plan_assigned. Billing-administration records, like the
+      // rate-tier set (#34), and unfiltered for the same reason.
+    ).toBe(116)
   })
 
   // Named separately because these are the ones that matter in an
