@@ -23,6 +23,15 @@
 //!     is what keeps a grant revoked in CS:S revoked -- revoking deletes the
 //!     row, so "absent" alone cannot tell revoked from never-imported. Without
 //!     `--baseline` every staged grant is offered (the first migration).
+//!   * **CS:S wins on roles too** — a member's tier is offered once. The
+//!     account the loader creates gets the tier the extract gives it; an
+//!     account the baseline already carried is never touched again, so a
+//!     member whose membership lapsed in CS:S is not handed their old tier
+//!     back by the next sync; and an account that was there before ToolPass
+//!     listed it is raised to the staged tier, never lowered. See `role_offer`.
+//!   * **Deleted in CS:S stays deleted** — a member the baseline carried who
+//!     has no account now was removed in CS:S. They are not created again and
+//!     nothing of theirs is loaded; the counts report how many (`left_deleted`).
 //!   * **No Stripe** — plain Diesel inserts (no `StripeClient`), and it takes
 //!     only a `--database-url`, never the app config, so it cannot read or use a
 //!     Stripe key. Membership/Stripe columns on `users` are left NULL.
@@ -142,10 +151,13 @@ struct SSession {
     reported_seconds: Option<BigDecimal>,
 }
 
-/// The (member, tool) pairs an earlier extract already carried, as ToolPass
-/// ids. Read from `--baseline`; empty when none is given.
+/// What an earlier extract already carried, as ToolPass ids: the members, and
+/// the (member, tool) pairs. Read from `--baseline`; empty when none is given.
 #[derive(Default)]
 struct Baseline {
+    /// Members the earlier extract carried. Their role has been offered once
+    /// and is CS:S's since: see `role_offer`.
+    users: HashSet<String>,
     waivers: HashSet<(String, String)>,
     assignments: HashSet<(String, String)>,
 }
@@ -363,6 +375,13 @@ fn read_baseline(path: &str) -> Result<Baseline, Box<dyn Error>> {
     let sq =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let mut b = Baseline::default();
+    {
+        let mut st = sq.prepare("SELECT tp_id FROM stg_users")?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            b.users.insert(r.get(0)?);
+        }
+    }
     for (table, into) in [
         ("stg_waivers", &mut b.waivers),
         ("stg_tier_assignments", &mut b.assignments),
@@ -379,6 +398,12 @@ fn read_baseline(path: &str) -> Result<Baseline, Box<dyn Error>> {
 #[derive(Default, Debug)]
 struct Counts {
     users: usize,
+    /// Tier roles written: one per member created, and one per existing
+    /// account raised because ToolPass newly lists it. Zero on a re-run.
+    roles: usize,
+    /// Members the baseline carried who have no account now: deleted in CS:S,
+    /// and left that way, with everything of theirs.
+    left_deleted: usize,
     tools: usize,
     cards: usize,
     tiers: usize,
@@ -386,6 +411,87 @@ struct Counts {
     waivers: usize,
     ledger: usize,
     sessions: usize,
+}
+
+/// What to do about one member's tier role.
+#[derive(Debug, PartialEq, Eq)]
+enum RoleOffer {
+    /// Leave the account's roles exactly as they are.
+    Leave,
+    /// Make the staged tier the account's one tier.
+    Set,
+}
+
+/// Whether the staged tier is written for a member: CS:S wins.
+///
+/// A role is offered once. The loader used to add the staged tier to every
+/// member on every run, beside whatever they held -- so a member whose
+/// membership lapsed in CS:S (active -> historical) was handed `active` back by
+/// the next sync, because ToolPass still listed them as a member.
+///
+/// * An account the loader has just created gets the staged tier: it has none.
+///   (That is only ever a member new to ToolPass: one the baseline carried
+///   who has no account was deleted in CS:S, and is not created again.)
+/// * An account that was already there, for a member the baseline carried, is
+///   left alone. Its tier was offered by an earlier load and has been CS:S's to
+///   change ever since.
+/// * An account that was already there, for a member NEW to ToolPass (someone
+///   who registered in CS:S first), is raised to the staged tier if that
+///   outranks every tier it holds, and never lowered.
+///
+/// `staged_rank` and `held_rank` are ranks on the tier ladder (guest 1 ..
+/// admin 5); `held_rank` is the highest tier the account holds, 0 for none.
+fn role_offer(created: bool, in_baseline: bool, staged_rank: usize, held_rank: usize) -> RoleOffer {
+    if created {
+        return RoleOffer::Set;
+    }
+    if in_baseline {
+        return RoleOffer::Leave;
+    }
+    if staged_rank > held_rank {
+        RoleOffer::Set
+    } else {
+        RoleOffer::Leave
+    }
+}
+
+/// The highest tier an account holds, as a rank on the ladder; 0 for none.
+fn held_tier_rank(
+    conn: &mut PgConnection,
+    role_id: &HashMap<String, Uuid>,
+    uid: Uuid,
+) -> Result<usize, diesel::result::Error> {
+    let held: Vec<Uuid> = user_roles::table
+        .filter(user_roles::user_id.eq(uid))
+        .select(user_roles::role_id)
+        .load(conn)?;
+    Ok(role::TIERS
+        .iter()
+        .filter(|name| role_id.get(**name).is_some_and(|id| held.contains(id)))
+        .filter_map(|name| role::tier_rank(name))
+        .max()
+        .unwrap_or(0))
+}
+
+/// Make `role_name` the account's one tier: its other tier roles go, its
+/// non-tier roles stay. The same shape as the server's `set_user_primary_role`.
+fn set_tier_role(
+    conn: &mut PgConnection,
+    role_id: &HashMap<String, Uuid>,
+    uid: Uuid,
+    role_name: &str,
+) -> Result<(), diesel::result::Error> {
+    let tier_ids: Vec<Uuid> = role::TIERS
+        .iter()
+        .filter_map(|name| role_id.get(*name).copied())
+        .collect();
+    diesel::delete(
+        user_roles::table
+            .filter(user_roles::user_id.eq(uid))
+            .filter(user_roles::role_id.eq_any(&tier_ids)),
+    )
+    .execute(conn)?;
+    assign_tier_role(conn, role_id, uid, role_name)
 }
 
 /// Assign a user's primary tier by writing straight into `user_roles` (the
@@ -466,8 +572,19 @@ fn load(
             .select(user_emails::user_id)
             .first(conn)
             .optional()?;
+        let known = baseline.users.contains(&u.tp);
+        let created = held.is_none();
         let id: Uuid = match held {
             Some(id) => id,
+            // Deleted in CS:S stays deleted. The baseline carried this member,
+            // so an earlier load created their account; there is none now, so
+            // someone removed it. They are not put in `user_id`, and every
+            // later phase skips rows whose member is not there -- so none of
+            // their cards, grants, ledger or sessions come back either.
+            None if known => {
+                c.left_deleted += 1;
+                continue;
+            }
             None => {
                 let hash = PasswordHashUtil::hash(&Uuid::new_v4().to_string())
                     .map_err(|e| diesel::result::Error::QueryBuilderError(Box::new(e)))?;
@@ -484,7 +601,17 @@ fn load(
                 id
             }
         };
-        assign_tier_role(conn, &role_id, id, &u.role)?;
+        // The tier: offered once, then CS:S's (see `role_offer`).
+        let staged_rank = role::tier_rank(&u.role).unwrap_or(0);
+        let held_rank = if created {
+            0
+        } else {
+            held_tier_rank(conn, &role_id, id)?
+        };
+        if role_offer(created, known, staged_rank, held_rank) == RoleOffer::Set {
+            set_tier_role(conn, &role_id, id, &u.role)?;
+            c.roles += 1;
+        }
         user_id.insert(u.tp.clone(), id);
     }
 
@@ -781,6 +908,36 @@ mod tests {
         assert_eq!(role_of("something-else"), role::GUEST);
     }
 
+    // The tier ladder: guest 1, historical 2, active 3, staff 4, admin 5.
+    #[test]
+    fn a_created_account_always_gets_its_staged_tier() {
+        // It holds nothing, so there is nothing of CS:S's to respect.
+        assert_eq!(role_offer(true, false, 3, 0), RoleOffer::Set);
+        assert_eq!(role_offer(true, false, 1, 0), RoleOffer::Set);
+    }
+
+    #[test]
+    fn a_member_the_baseline_carried_keeps_whatever_css_says() {
+        // Lapsed in CS:S (historical, 2) while ToolPass still says member
+        // (active, 3): the defect this rule exists for.
+        assert_eq!(role_offer(false, true, 3, 2), RoleOffer::Leave);
+        // Stripped of every tier in CS:S: still not handed one back.
+        assert_eq!(role_offer(false, true, 3, 0), RoleOffer::Leave);
+        // Promoted in CS:S: obviously left alone.
+        assert_eq!(role_offer(false, true, 3, 4), RoleOffer::Leave);
+    }
+
+    #[test]
+    fn an_account_new_to_toolpass_is_raised_and_never_lowered() {
+        // Registered in CS:S as a guest, now a ToolPass member.
+        assert_eq!(role_offer(false, false, 3, 1), RoleOffer::Set);
+        assert_eq!(role_offer(false, false, 3, 0), RoleOffer::Set);
+        // Already at the staged tier, or above it.
+        assert_eq!(role_offer(false, false, 3, 3), RoleOffer::Leave);
+        assert_eq!(role_offer(false, false, 2, 3), RoleOffer::Leave);
+        assert_eq!(role_offer(false, false, 3, 5), RoleOffer::Leave);
+    }
+
     #[test]
     fn card_status_defaults_to_disabled_not_active() {
         assert_eq!(card_status_of("active"), CardStatus::Active);
@@ -847,7 +1004,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some(path) => {
             let b = read_baseline(&path).map_err(|e| format!("--baseline {path}: {e}"))?;
             eprintln!(
-                "baseline: {} grant(s) and {} tier assignment(s) already offered by {path}",
+                "baseline: {} member(s), {} grant(s) and {} tier assignment(s) already offered by {path}",
+                b.users.len(),
                 b.waivers.len(),
                 b.assignments.len(),
             );

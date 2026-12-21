@@ -486,13 +486,19 @@ the pure mapping functions (a role name, a card status, a money string) and
 nothing else, because everything interesting it does is a database write. It runs
 in its own scratch database on the stack's cluster — `scratch_db_create`, the
 second and last psql invocation in the suite, bounded to DROP/CREATE DATABASE on
-a `css_e2e_*` name so the no-backdoors rule stays in force — and it runs **five
+a `css_e2e_*` name so the no-backdoors rule stays in force — and it runs **eight
 times over two extracts**, because a sequence is the only oracle that can tell a
 per-row upsert from a phase-level skip: the first extract into an empty database;
 the cutover extract as a dry run, which must count the new rows and write none of
 them; the cutover extract for real; the cutover extract again, which must
-change nothing; and the cutover extract into a second empty database with the
-first as its `--baseline`. The last three also hold the loader to "CS:S wins" on
+change nothing; into a second database, the first extract and then the cutover
+extract with itself as its `--baseline`, so that whatever the database lacks of it
+reads as removed in CS:S — a revoked grant, a deleted member — and none of it comes
+back; and, in a third, the first extract and then the cutover
+extract behind it, which is the path a nightly sync takes. That last pair holds the
+loader to "CS:S wins" on roles: the cutover extract swaps two members' roles, and
+behind the baseline neither moves, so a member whose membership lapsed in CS:S is
+not handed their old tier back by the next sync. Loads three to five also hold the loader to "CS:S wins" on
 grants and tier assignments: one that exists is never overwritten, and one the
 baseline already carried is never offered again, which is what keeps a grant
 revoked in CS:S revoked. Every total is asserted from both sides — against the loader's
