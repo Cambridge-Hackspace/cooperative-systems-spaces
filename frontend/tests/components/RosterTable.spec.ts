@@ -379,6 +379,67 @@ describe('the states of the table', () => {
   })
 })
 
+describe('the search box (#281)', () => {
+  // It used to call the same unfiltered GET on every keystroke and render the
+  // list as received, so typing a member's username still showed all 135 rows
+  // and "No users match your search criteria." could never be why it was empty.
+  const roster = () => [
+    user({ id: 'u1', username: 'ada', full_name: 'Ada Lovelace', email: 'ada@example.invalid' }),
+    user({ id: 'u2', username: 'grace', full_name: 'Grace Hopper', email: 'gh@navy.invalid' }),
+    user({ id: 'u3', username: 'alan', full_name: 'Alan Turing', email: 'alan@example.invalid' }),
+  ]
+  const usernames = (w: Awaited<ReturnType<typeof mountRoster>>['wrapper']) =>
+    w.findAll('tbody tr').map((r) => r.find('.text-sm.opacity-50').text().replace(/^@/, ''))
+  const search = async (w: Awaited<ReturnType<typeof mountRoster>>['wrapper'], q: string) => {
+    await w.find('input[placeholder^="Search by name"]').setValue(q)
+    await flushPromises()
+  }
+
+  it('narrows by username, by name and by email, ignoring case', async () => {
+    const { wrapper } = await mountRoster(UserRole.Admin, roster())
+    expect(usernames(wrapper)).toEqual(['ada', 'grace', 'alan'])
+
+    await search(wrapper, 'grace')
+    expect(usernames(wrapper), 'by username').toEqual(['grace'])
+
+    await search(wrapper, 'TURING')
+    expect(usernames(wrapper), 'by full name, case-insensitive').toEqual(['alan'])
+
+    await search(wrapper, 'navy.invalid')
+    expect(usernames(wrapper), 'by email').toEqual(['grace'])
+
+    await search(wrapper, '  a  ')
+    expect(usernames(wrapper), 'surrounding spaces are ignored').toEqual(['ada', 'grace', 'alan'])
+  })
+
+  it('says nothing matched, and the clear button brings everyone back', async () => {
+    const { wrapper } = await mountRoster(UserRole.Admin, roster())
+    await search(wrapper, 'nobody-by-this-name')
+    expect(wrapper.find('table').exists()).toBe(false)
+    expect(wrapper.text()).toContain('No users match your search criteria.')
+
+    await wrapper.find('.input-group button').trigger('click')
+    await flushPromises()
+    expect(usernames(wrapper)).toEqual(['ada', 'grace', 'alan'])
+  })
+
+  it('filters what it already has instead of refetching the whole roster per keystroke', async () => {
+    const { wrapper } = await mountRoster(UserRole.Admin, roster())
+    await search(wrapper, 'ada')
+    await search(wrapper, '')
+    await search(wrapper, 'grace')
+    await wrapper.find('.input-group button').trigger('click')
+    await flushPromises()
+    expect(getAllUsers).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the total at the whole roster while a search is narrowing it', async () => {
+    const { wrapper } = await mountRoster(UserRole.Admin, roster())
+    await search(wrapper, 'ada')
+    expect(wrapper.find('.stat-value').text()).toBe('3')
+  })
+})
+
 describe('status changes', () => {
   it('calls deactivate for an active user and activate for an inactive one', async () => {
     updateUserRole.mockResolvedValue({ success: true, data: user() })

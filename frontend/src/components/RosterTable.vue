@@ -12,7 +12,6 @@
             type="text"
             placeholder="Search by name, username, or email..."
             class="input input-bordered w-full sm:w-80"
-            @input="debouncedSearch"
           />
           <button v-if="searchQuery" class="btn btn-square" @click="clearSearch">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -68,7 +67,7 @@
     </div>
 
     <!-- Users Table -->
-    <div v-else-if="users.length > 0" class="card bg-base-100 shadow-xl">
+    <div v-else-if="visibleUsers.length > 0" class="card bg-base-100 shadow-xl">
       <div class="overflow-x-auto">
         <table class="table table-zebra">
           <thead>
@@ -83,7 +82,7 @@
             </tr>
           </thead>
           <tbody>
-            <tr v-for="user in users" :key="user.id">
+            <tr v-for="user in visibleUsers" :key="user.id">
               <!-- User Info -->
               <td>
                 <div class="flex items-center space-x-3">
@@ -402,7 +401,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { rbacApi, userApi } from '@/utils/api'
 import type { User, UserRole, RbacRole, AssignedUserRole, MergeOutcome } from '@/types'
@@ -549,21 +548,19 @@ const fetchUsers = async () => {
   }
 }
 
-const debouncedSearch = (() => {
-  let timeout: ReturnType<typeof setTimeout>
-  return () => {
-    clearTimeout(timeout)
-    timeout = setTimeout(() => {
-      currentPage.value = 1
-      void fetchUsers()
-    }, 300)
-  }
-})()
+// #281: the roster arrives whole (GET /admin/roster takes no query), so the
+// search narrows it here. It used to refetch the same unfiltered list on every
+// keystroke and render `users` as received, so the box never filtered anything.
+const visibleUsers = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase()
+  if (!q) return users.value
+  return users.value.filter((u) =>
+    [u.full_name, u.username, u.email].some((field) => (field ?? '').toLowerCase().includes(q))
+  )
+})
 
 const clearSearch = () => {
   searchQuery.value = ''
-  currentPage.value = 1
-  void fetchUsers()
 }
 
 const goToPage = (page: number) => {
@@ -747,14 +744,6 @@ const handleClickOutside = (event: Event) => {
 
 onMounted(() => {
   document.addEventListener('click', handleClickOutside)
-})
-
-// Watch for search query changes
-watch(searchQuery, () => {
-  if (!searchQuery.value) {
-    currentPage.value = 1
-    void fetchUsers()
-  }
 })
 
 // `<script setup>` exposes nothing to a template ref by default, so
