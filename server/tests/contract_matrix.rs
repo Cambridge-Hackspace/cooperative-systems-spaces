@@ -442,9 +442,11 @@ async fn the_offline_device_surface_is_exactly_this_narrow() {
     // 267 = 264 + #271's three (all Admin): a resource's access rules, listed,
     // added and removed under /api/admin/resources/{id}/rules -- any resource,
     // a tool's as much as a door's.
-    assert_eq!(jwt_routes, 267, "JWT-authenticated routes");
+    // 268 = 267 + #271 part 2's one (Admin): a plan's extra roles, set under
+    // /api/admin/membership/plans/{id}/roles.
+    assert_eq!(jwt_routes, 268, "JWT-authenticated routes");
     assert_eq!(CREDS.iter().filter(|c| c.shape_only).count(), 3);
-    assert_eq!(asserted_pairs(), 267 * 7 + (27 + 6) * 3);
+    assert_eq!(asserted_pairs(), 268 * 7 + (27 + 6) * 3);
 
     // And the rows that are *not* asserted here have somewhere to be. They are
     // the live-database tier's: a device or session token can only be rejected

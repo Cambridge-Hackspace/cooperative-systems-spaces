@@ -304,25 +304,6 @@ impl DatabaseManager {
         crate::rbac::roles_for_user(&mut conn, user_id).map_err(DatabaseError::Diesel)
     }
 
-    /// A user's assigned roles as `(id, name)`, ordered by name -- for the roster
-    /// UI to show which roles a user holds. Two single-table reads (the RBAC
-    /// tables are not registered for cross-table queries).
-    pub fn user_assigned_roles(
-        &self,
-        user_id: uuid::Uuid,
-    ) -> Result<Vec<(uuid::Uuid, String)>, DatabaseError> {
-        use crate::schema::roles;
-        let mut conn = self.get_connection()?;
-        let ids = crate::rbac::roles_for_user(&mut conn, user_id).map_err(DatabaseError::Diesel)?;
-        let mut out: Vec<(uuid::Uuid, String)> = roles::table
-            .filter(roles::id.eq_any(&ids))
-            .select((roles::id, roles::name))
-            .load(&mut conn)
-            .map_err(DatabaseError::Diesel)?;
-        out.sort_by(|a, b| a.1.cmp(&b.1));
-        Ok(out)
-    }
-
     /// The permission catalog keys (for validating grants).
     pub fn permission_keys(&self) -> Result<Vec<String>, DatabaseError> {
         use crate::schema::permissions;
@@ -477,26 +458,223 @@ impl DatabaseManager {
                 user_roles::role_id.eq(role_id),
             ))
             .on_conflict((user_roles::user_id, user_roles::role_id))
-            .do_nothing()
+            // Held already, perhaps through a plan (#271): it is now also held
+            // by hand, so a lapse will not take it.
+            .do_update()
+            .set(user_roles::by_hand.eq(true))
             .execute(&mut conn)
             .map_err(DatabaseError::Diesel)?;
         Ok(())
     }
 
-    /// Remove a role assignment from a user. Returns the number of rows removed.
+    /// Take back a role an administrator gave (#271). Only the hand-given
+    /// half goes: a role the member's plan also grants stays while the plan
+    /// grants it, and one the plan alone grants is not the administrator's to
+    /// remove here.
     pub fn unassign_user_role(
         &self,
         user_id: uuid::Uuid,
         role_id: uuid::Uuid,
-    ) -> Result<usize, DatabaseError> {
+    ) -> Result<Unassigned, DatabaseError> {
         use crate::schema::user_roles;
         let mut conn = self.get_connection()?;
-        diesel::delete(
-            user_roles::table
+        conn.transaction::<Unassigned, diesel::result::Error, _>(|conn| {
+            let row = user_roles::table
                 .filter(user_roles::user_id.eq(user_id))
-                .filter(user_roles::role_id.eq(role_id)),
-        )
-        .execute(&mut conn)
+                .filter(user_roles::role_id.eq(role_id))
+                .select((user_roles::by_hand, user_roles::by_plan))
+                .for_update()
+                .first::<(bool, bool)>(conn)
+                .optional()?;
+            let target = user_roles::table
+                .filter(user_roles::user_id.eq(user_id))
+                .filter(user_roles::role_id.eq(role_id));
+            Ok(match row {
+                None => Unassigned::NotHeld,
+                Some((false, _)) => Unassigned::OnlyByPlan,
+                Some((true, true)) => {
+                    diesel::update(target)
+                        .set(user_roles::by_hand.eq(false))
+                        .execute(conn)?;
+                    Unassigned::StillByPlan
+                }
+                Some((true, false)) => {
+                    diesel::delete(target).execute(conn)?;
+                    Unassigned::Removed
+                }
+            })
+        })
+        .map_err(DatabaseError::Diesel)
+    }
+
+    /// Each role a user holds with where it came from (#271): `(role id,
+    /// name, by_hand, by_plan)`, by name.
+    pub fn user_role_sources(
+        &self,
+        user_id: uuid::Uuid,
+    ) -> Result<Vec<(uuid::Uuid, String, bool, bool)>, DatabaseError> {
+        use crate::schema::{roles, user_roles};
+        let mut conn = self.get_connection()?;
+        let held: Vec<(uuid::Uuid, bool, bool)> = user_roles::table
+            .filter(user_roles::user_id.eq(user_id))
+            .select((
+                user_roles::role_id,
+                user_roles::by_hand,
+                user_roles::by_plan,
+            ))
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)?;
+        let ids: Vec<uuid::Uuid> = held.iter().map(|(id, _, _)| *id).collect();
+        let names: std::collections::HashMap<uuid::Uuid, String> = roles::table
+            .filter(roles::id.eq_any(&ids))
+            .select((roles::id, roles::name))
+            .load::<(uuid::Uuid, String)>(&mut conn)
+            .map_err(DatabaseError::Diesel)?
+            .into_iter()
+            .collect();
+        let mut out: Vec<(uuid::Uuid, String, bool, bool)> = held
+            .into_iter()
+            .filter_map(|(id, hand, plan)| names.get(&id).map(|n| (id, n.clone(), hand, plan)))
+            .collect();
+        out.sort_by(|a, b| a.1.cmp(&b.1));
+        Ok(out)
+    }
+
+    /// The roles a user's plan has granted them (#271).
+    pub fn plan_granted_roles(
+        &self,
+        user_id: uuid::Uuid,
+    ) -> Result<Vec<uuid::Uuid>, DatabaseError> {
+        use crate::schema::user_roles;
+        let mut conn = self.get_connection()?;
+        user_roles::table
+            .filter(user_roles::user_id.eq(user_id))
+            .filter(user_roles::by_plan.eq(true))
+            .select(user_roles::role_id)
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Everyone holding a role their plan granted (#271), so the cycle can
+    /// take it back from a member who is no longer enrolled.
+    pub fn users_with_plan_roles(&self) -> Result<Vec<uuid::Uuid>, DatabaseError> {
+        use crate::schema::user_roles;
+        let mut conn = self.get_connection()?;
+        user_roles::table
+            .filter(user_roles::by_plan.eq(true))
+            .select(user_roles::user_id)
+            .distinct()
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Record that a plan granted `role_id` (#271). A role the member already
+    /// held by hand keeps that too.
+    pub fn grant_plan_role(
+        &self,
+        user_id: uuid::Uuid,
+        role_id: uuid::Uuid,
+    ) -> Result<(), DatabaseError> {
+        use crate::schema::user_roles;
+        let mut conn = self.get_connection()?;
+        diesel::insert_into(user_roles::table)
+            .values((
+                user_roles::user_id.eq(user_id),
+                user_roles::role_id.eq(role_id),
+                user_roles::by_hand.eq(false),
+                user_roles::by_plan.eq(true),
+            ))
+            .on_conflict((user_roles::user_id, user_roles::role_id))
+            .do_update()
+            .set(user_roles::by_plan.eq(true))
+            .execute(&mut conn)
+            .map_err(DatabaseError::Diesel)?;
+        Ok(())
+    }
+
+    /// Take back what a plan granted (#271): the role goes unless it was also
+    /// given by hand, in which case only the plan's mark goes.
+    pub fn revoke_plan_role(
+        &self,
+        user_id: uuid::Uuid,
+        role_id: uuid::Uuid,
+    ) -> Result<(), DatabaseError> {
+        use crate::schema::user_roles;
+        let mut conn = self.get_connection()?;
+        conn.transaction::<(), diesel::result::Error, _>(|conn| {
+            let target = user_roles::table
+                .filter(user_roles::user_id.eq(user_id))
+                .filter(user_roles::role_id.eq(role_id));
+            diesel::delete(target.filter(user_roles::by_hand.eq(false))).execute(conn)?;
+            diesel::update(target)
+                .set(user_roles::by_plan.eq(false))
+                .execute(conn)?;
+            Ok(())
+        })
+        .map_err(DatabaseError::Diesel)
+    }
+
+    /// The extra roles each plan grants (#271): plan id to `(role id, name)`,
+    /// by name. A plan with none is absent.
+    pub fn membership_plan_roles(
+        &self,
+    ) -> Result<std::collections::HashMap<uuid::Uuid, Vec<(uuid::Uuid, String)>>, DatabaseError>
+    {
+        use crate::schema::{membership_plan_roles, roles};
+        let mut conn = self.get_connection()?;
+        let rows: Vec<(uuid::Uuid, uuid::Uuid)> = membership_plan_roles::table
+            .select((
+                membership_plan_roles::plan_id,
+                membership_plan_roles::role_id,
+            ))
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)?;
+        let ids: Vec<uuid::Uuid> = rows.iter().map(|(_, r)| *r).collect();
+        let names: std::collections::HashMap<uuid::Uuid, String> = roles::table
+            .filter(roles::id.eq_any(&ids))
+            .select((roles::id, roles::name))
+            .load::<(uuid::Uuid, String)>(&mut conn)
+            .map_err(DatabaseError::Diesel)?
+            .into_iter()
+            .collect();
+        let mut out: std::collections::HashMap<uuid::Uuid, Vec<(uuid::Uuid, String)>> =
+            std::collections::HashMap::new();
+        for (plan, role) in rows {
+            if let Some(name) = names.get(&role) {
+                out.entry(plan).or_default().push((role, name.clone()));
+            }
+        }
+        for v in out.values_mut() {
+            v.sort_by(|a, b| a.1.cmp(&b.1));
+        }
+        Ok(out)
+    }
+
+    /// Replace the extra roles `plan_id` grants (#271). Members gain or lose
+    /// them at the next cycle.
+    pub fn replace_membership_plan_roles(
+        &self,
+        plan_id: uuid::Uuid,
+        role_ids: &[uuid::Uuid],
+    ) -> Result<(), DatabaseError> {
+        use crate::schema::membership_plan_roles;
+        let mut conn = self.get_connection()?;
+        conn.transaction::<(), diesel::result::Error, _>(|conn| {
+            diesel::delete(
+                membership_plan_roles::table.filter(membership_plan_roles::plan_id.eq(plan_id)),
+            )
+            .execute(conn)?;
+            for role in role_ids {
+                diesel::insert_into(membership_plan_roles::table)
+                    .values((
+                        membership_plan_roles::plan_id.eq(plan_id),
+                        membership_plan_roles::role_id.eq(role),
+                    ))
+                    .on_conflict_do_nothing()
+                    .execute(conn)?;
+            }
+            Ok(())
+        })
         .map_err(DatabaseError::Diesel)
     }
 
@@ -743,6 +921,19 @@ fn sync_user_roles_to(
             .execute(conn)?;
     }
     Ok(())
+}
+
+/// What taking back a hand-given role did (#271).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unassigned {
+    /// It was held by hand only, and is gone.
+    Removed,
+    /// The hand-given half went; the member's plan still grants it.
+    StillByPlan,
+    /// Only the member's plan grants it: nothing to take back by hand.
+    OnlyByPlan,
+    /// The user does not hold it.
+    NotHeld,
 }
 
 /// User-related database operations

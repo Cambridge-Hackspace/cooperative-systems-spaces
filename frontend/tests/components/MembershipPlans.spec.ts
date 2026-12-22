@@ -20,8 +20,10 @@ const api = vi.hoisted(() => ({
   archivePlan: vi.fn(),
   deletePlan: vi.fn(),
   setPlanPrices: vi.fn(),
+  setPlanRoles: vi.fn(),
 }))
-vi.mock('@/utils/api', () => ({ membershipAdminApi: api }))
+const rbac = vi.hoisted(() => ({ config: vi.fn() }))
+vi.mock('@/utils/api', () => ({ membershipAdminApi: api, rbacApi: rbac }))
 
 import MembershipPlans from '@/components/MembershipPlans.vue'
 
@@ -47,6 +49,7 @@ function plan(over: Record<string, unknown> = {}) {
     overridden: 5,
     prices: [{ price_id: 'price_student', is_checkout: true, from_config: false }],
     checkout_price: 'price_student',
+    extra_roles: [] as string[],
     ...over,
   }
 }
@@ -73,6 +76,16 @@ beforeEach(() => {
   api.setPlanPrices.mockReturnValue(ok(plan()))
   api.archivePlan.mockReturnValue(ok(plan({ archived: true })))
   api.deletePlan.mockReturnValue(ok(undefined))
+  api.setPlanRoles.mockReturnValue(ok(plan()))
+  // The catalog holds the tiers and two other roles; only the others may be
+  // a plan's extra roles.
+  rbac.config.mockReturnValue(
+    ok({
+      roles: ['guest', 'historical', 'active', 'staff', 'admin', 'wood-shop', 'storage'].map(
+        (name) => ({ id: `r-${name}`, name })
+      ),
+    })
+  )
 })
 
 async function mounted() {
@@ -163,8 +176,9 @@ describe('MembershipPlans', () => {
     const [planId, body] = api.updatePlan.mock.calls[0] as [string, { due_amount: string }]
     expect(planId).toBe('p-student')
     expect(body.due_amount).toBe('9.00')
-    // The prices were not edited, so they are not rewritten.
+    // The prices were not edited, so they are not rewritten; nor the roles.
     expect(api.setPlanPrices).not.toHaveBeenCalled()
+    expect(api.setPlanRoles).not.toHaveBeenCalled()
   })
 
   it('warns that a tier change moves members at once', async () => {
@@ -232,5 +246,79 @@ describe('MembershipPlans', () => {
     await flushPromises()
     expect(w.find('[role="alert"]').text()).toContain('greater than zero')
     expect(api.setPlanPrices).not.toHaveBeenCalled()
+  })
+
+  describe('extra roles (#271)', () => {
+    it('shows the roles a plan grants beside its tier', async () => {
+      api.listPlans.mockReturnValue(ok([dflt(), plan({ extra_roles: ['storage', 'wood-shop'] })]))
+      const w = await mounted()
+      expect(w.find('[data-plan-id="p-student"] .plan-extra-roles').text()).toBe(
+        'plus storage, wood-shop'
+      )
+      expect(w.find('[data-plan-id="p-default"] .plan-extra-roles').exists()).toBe(false)
+    })
+
+    it('offers every role but the tiers', async () => {
+      const w = await mounted()
+      await w.find('[data-plan-id="p-student"] .edit-plan').trigger('click')
+      const offered = w.findAll('.plan-extra-role').map((c) => c.attributes('data-role'))
+      expect(offered).toEqual(['storage', 'wood-shop'])
+    })
+
+    it('says a role change reaches members at the next cycle, then saves the roles', async () => {
+      const w = await mounted()
+      await w.find('[data-plan-id="p-student"] .edit-plan').trigger('click')
+      await w.find('.plan-extra-role[data-role="wood-shop"]').setValue(true)
+      const warning = w.find('[data-testid="plan-affects"]')
+      expect(warning.text()).toContain('3 enrolled members')
+      expect(warning.text()).toContain('their extra roles, at the next cycle')
+
+      await w.find('.save-plan').trigger('click')
+      await flushPromises()
+      expect(api.setPlanRoles).not.toHaveBeenCalled()
+      await w.find('.save-plan').trigger('click')
+      await flushPromises()
+      expect(api.setPlanRoles).toHaveBeenCalledWith('p-student', ['wood-shop'])
+      expect(api.setPlanPrices).not.toHaveBeenCalled()
+    })
+
+    it('takes a role off a plan', async () => {
+      api.listPlans.mockReturnValue(ok([dflt(), plan({ enrolled: 0, extra_roles: ['storage'] })]))
+      const w = await mounted()
+      await w.find('[data-plan-id="p-student"] .edit-plan').trigger('click')
+      const box = w.find('.plan-extra-role[data-role="storage"]')
+      expect((box.element as HTMLInputElement).checked).toBe(true)
+      await box.setValue(false)
+      await w.find('.save-plan').trigger('click')
+      await flushPromises()
+      expect(api.setPlanRoles).toHaveBeenCalledWith('p-student', [])
+    })
+
+    it('lets the default plan name roles, which are not in the configuration', async () => {
+      const w = await mounted()
+      await w.find('[data-plan-id="p-default"] .edit-plan').trigger('click')
+      await w.find('.plan-extra-role[data-role="storage"]').setValue(true)
+      expect(w.find('[data-testid="plan-affects"]').text()).toContain('40 enrolled members')
+      await w.find('.save-plan').trigger('click')
+      await w.find('.save-plan').trigger('click')
+      await flushPromises()
+      expect(api.updatePlan).toHaveBeenCalledWith('p-default', { offered: true })
+      expect(api.setPlanRoles).toHaveBeenCalledWith('p-default', ['storage'])
+    })
+
+    it('says so when the plan saved but its roles did not', async () => {
+      api.setPlanRoles.mockReturnValue(
+        fail('"keyholder" carries staff.access which active does not')
+      )
+      api.listPlans.mockReturnValue(ok([dflt(), plan({ enrolled: 0 })]))
+      const w = await mounted()
+      await w.find('[data-plan-id="p-student"] .edit-plan').trigger('click')
+      await w.find('.plan-extra-role[data-role="storage"]').setValue(true)
+      await w.find('.save-plan').trigger('click')
+      await flushPromises()
+      const alert = w.find('[role="alert"]')
+      expect(alert.text()).toContain('was saved, but its extra roles were not')
+      expect(alert.text()).toContain('staff.access')
+    })
   })
 })

@@ -115,12 +115,20 @@ const WRITERS: &[Writer] = &[
     Writer {
         name: "assign_user_role",
         exempt: Some(
-            "An idempotent role grant: `on_conflict do_nothing`, so the count is \
-                      1 (assigned) or 0 (already held), and both are success. The \
-                      handler validates the user and role exist first, so a zero \
-                      here is not a missing target -- it is a duplicate grant, \
-                      which is the intended no-op. Unassign, by contrast, returns \
-                      the count and 404s on zero.",
+            "An idempotent role grant: an upsert that marks the role as given \
+                      by hand (#271), so the count is 1 whether the row is new or \
+                      already held, and nothing can branch on it. The handler \
+                      validates the user and role exist first. Unassign, by \
+                      contrast, reports what it did and 404s on a role not held.",
+        ),
+    },
+    Writer {
+        name: "grant_plan_role",
+        exempt: Some(
+            "The plan's grant (#271): the same upsert, marking the role as the \
+                      plan's, so the count is always 1. Its caller has just \
+                      computed that the plan should grant this role; there is no \
+                      missing target for a zero to report.",
         ),
     },
     // Every other writer that used to be here has been fixed: each reads the row

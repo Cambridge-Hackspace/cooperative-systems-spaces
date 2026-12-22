@@ -865,6 +865,8 @@ export interface MembershipPlan {
   overridden: number
   prices: MembershipPlanPrice[]
   checkout_price: string | null
+  /** Roles an enrolled member holds besides the tier (#271), by name. */
+  extra_roles: string[]
 }
 export interface MembershipPlanFields {
   name: string
@@ -928,6 +930,9 @@ export const membershipAdminApi = withErrorGuard({
       prices,
       checkout_price: checkoutPrice,
     })
+  },
+  setPlanRoles(planId: string, roles: string[]) {
+    return apiClient.put<MembershipPlan>(`/admin/membership/plans/${planId}/roles`, { roles })
   },
   memberDues(userId: string) {
     return apiClient.get<MemberDues>(`/admin/membership/users/${userId}/dues-override`)

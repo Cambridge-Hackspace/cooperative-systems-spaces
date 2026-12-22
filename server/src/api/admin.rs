@@ -116,6 +116,10 @@ pub struct AssignRoleRequest {
 pub struct AssignedRole {
     pub id: Uuid,
     pub name: String,
+    /// An administrator gave it (#271).
+    pub by_hand: bool,
+    /// The member's plan grants it; it goes when the plan stops (#271).
+    pub by_plan: bool,
 }
 
 /// `GET /api/admin/users/{user_id}/roles` — the roles a user currently holds.
@@ -131,10 +135,15 @@ async fn list_user_roles(
         .ok_or_else(|| ApiError::NotFound("user not found".to_string()))?;
     let roles = state
         .db
-        .user_assigned_roles(user_id)
+        .user_role_sources(user_id)
         .map_err(ApiError::from)?
         .into_iter()
-        .map(|(id, name)| AssignedRole { id, name })
+        .map(|(id, name, by_hand, by_plan)| AssignedRole {
+            id,
+            name,
+            by_hand,
+            by_plan,
+        })
         .collect();
     Ok(Json(ApiResponse::success(roles)))
 }
@@ -212,15 +221,29 @@ async fn unassign_user_role(
         }
     }
 
-    let removed = state
+    use crate::database::Unassigned;
+    let still_held_by_plan = match state
         .db
         .unassign_user_role(user_id, role_id)
-        .map_err(ApiError::from)?;
-    if removed == 0 {
-        return Err(ApiError::NotFound(
-            "the user does not hold that role".to_string(),
-        ));
-    }
+        .map_err(ApiError::from)?
+    {
+        Unassigned::NotHeld => {
+            return Err(ApiError::NotFound(
+                "the user does not hold that role".to_string(),
+            ))
+        }
+        // #271: the module takes back what it gave, and an administrator
+        // takes back what they gave. This one is the plan's.
+        Unassigned::OnlyByPlan => {
+            return Err(ApiError::Conflict(
+                "that role comes with the member's plan; it goes when the plan stops \
+                 granting it or the membership lapses"
+                    .to_string(),
+            ))
+        }
+        Unassigned::StillByPlan => true,
+        Unassigned::Removed => false,
+    };
 
     if let Err(e) = state
         .audit_logger
@@ -228,7 +251,7 @@ async fn unassign_user_role(
             crate::models::AuditEventType::UserRoleUnassigned,
             Some(user_id),
             Some(admin_user.0.id),
-            serde_json::json!({ "role_id": role_id }),
+            serde_json::json!({ "role_id": role_id, "still_held_by_plan": still_held_by_plan }),
             None,
             None,
         )

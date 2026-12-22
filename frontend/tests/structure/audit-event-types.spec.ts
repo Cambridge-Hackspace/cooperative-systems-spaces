@@ -158,7 +158,10 @@ describe('the audit filter against the server enum', () => {
       // again, and unfiltered for the same reason.
       // 118 -> 119: #273 added membership_price_unresolved, a Warning the
       // alert feed carries; unfiltered here like the other billing records.
-    ).toBe(119)
+      // 119 -> 122: #271 added membership_plan_roles_granted,
+      // membership_plan_roles_removed and membership_plan_role_refused.
+      // Billing records again, and unfiltered for the same reason.
+    ).toBe(122)
   })
 
   // Named separately because these are the ones that matter in an

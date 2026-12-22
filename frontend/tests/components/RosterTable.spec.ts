@@ -574,7 +574,7 @@ describe('the multi-role editor', () => {
     // The user currently holds an extra "staff" role.
     mocks.listUserRoles.mockResolvedValue({
       success: true,
-      data: [{ id: 'r-staff', name: 'staff' }],
+      data: [{ id: 'r-staff', name: 'staff', by_hand: true, by_plan: false }],
     })
     mocks.unassignUserRole.mockResolvedValue({ success: true })
 
@@ -594,6 +594,32 @@ describe('the multi-role editor', () => {
     await chipRemove.trigger('click')
     await flushPromises()
     expect(mocks.unassignUserRole).toHaveBeenCalledWith('other', 'r-staff')
+  })
+
+  it('marks a role the plan grants, and offers to remove only what was given by hand (#271)', async () => {
+    rbacConfig.mockResolvedValue({ success: true, data: { roles: [], permissions: [] } })
+    mocks.listUserRoles.mockResolvedValue({
+      success: true,
+      data: [
+        { id: 'r-wood', name: 'wood-shop', by_hand: false, by_plan: true },
+        { id: 'r-store', name: 'storage', by_hand: true, by_plan: true },
+        { id: 'r-key', name: 'keyholder', by_hand: true, by_plan: false },
+      ],
+    })
+    const { wrapper } = await mountRoster(UserRole.Admin, [user({ id: 'other' })])
+    await wrapper.find('button[title="Manage roles"]').trigger('click')
+    await flushPromises()
+
+    const chip = (role: string) => wrapper.find(`[data-role="${role}"]`)
+    // The plan's alone: marked, and no remove button, since the plan takes it back.
+    expect(chip('wood-shop').find('.role-by-plan').exists()).toBe(true)
+    expect(chip('wood-shop').find('button').exists()).toBe(false)
+    // Both: marked, and removable, which takes back only the hand-given half.
+    expect(chip('storage').find('.role-by-plan').exists()).toBe(true)
+    expect(chip('storage').find('button').exists()).toBe(true)
+    // By hand alone: unmarked and removable.
+    expect(chip('keyholder').find('.role-by-plan').exists()).toBe(false)
+    expect(chip('keyholder').find('button').exists()).toBe(true)
   })
 
   it('does not open the manage panel on mount, so the role editor still offers exactly five roles', async () => {

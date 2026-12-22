@@ -438,6 +438,9 @@ async fn main() -> Result<(), anyhow::Error> {
         );
 
         let interval_secs = app_config.membership.accrual_interval_secs.max(1);
+        // The first tick is immediate, so a cycle runs at boot, and with it
+        // the plan-role check (#271): a plan naming a role above `active` is
+        // reported and that role is refused, and taken back where it was.
         let cycle = svc.clone();
         let daemon_shutdown = shutdown.clone();
         tokio::spawn(async move {

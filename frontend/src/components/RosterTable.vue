@@ -171,9 +171,18 @@
                       v-for="ar in assignedRoles"
                       :key="ar.id"
                       class="badge badge-outline badge-sm gap-1"
+                      :data-role="ar.name"
                     >
                       {{ ar.name }}
+                      <span
+                        v-if="ar.by_plan"
+                        class="opacity-60 role-by-plan"
+                        title="Granted by their membership plan; it goes when the plan stops granting it"
+                      >
+                        (plan)
+                      </span>
                       <button
+                        v-if="ar.by_hand"
                         class="btn btn-ghost btn-xs px-1"
                         :disabled="roleActionBusy"
                         title="Remove this role"

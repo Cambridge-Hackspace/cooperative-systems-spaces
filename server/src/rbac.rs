@@ -96,6 +96,15 @@ impl RoleGraph {
     /// place of the legacy `UserRole::rank()`. For a single-role user this equals
     /// their `effective_level`; kept name-keyed so callers holding a role name
     /// (not a user id) need no database round-trip.
+    /// The name of the role `id` (#271, for audit records); `None` for an id
+    /// the graph does not know.
+    pub fn name_of(&self, id: Uuid) -> Option<String> {
+        self.by_name
+            .iter()
+            .find(|(_, v)| **v == id)
+            .map(|(name, _)| name.clone())
+    }
+
     pub fn level_of_name(&self, name: &str) -> Option<i16> {
         self.by_name
             .get(name)

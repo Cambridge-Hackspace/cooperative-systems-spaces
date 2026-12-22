@@ -850,6 +850,10 @@ export interface RbacConfig {
 export interface AssignedUserRole {
   id: string
   name: string
+  /** An administrator gave it (#271). */
+  by_hand: boolean
+  /** The member's plan grants it; it goes when the plan stops (#271). */
+  by_plan: boolean
 }
 
 export interface CreateRoleRequest {

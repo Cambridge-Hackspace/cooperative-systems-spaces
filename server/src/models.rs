@@ -554,6 +554,12 @@ pub enum AuditEventType {
     /// quantity is not one and no amount override says what they owe. The
     /// money was credited and the plan left alone; an admin has to decide.
     MembershipPriceUnresolved,
+    /// A member's plan granted them roles (#271).
+    MembershipPlanRolesGranted,
+    /// Roles a member's plan had granted were taken back (#271).
+    MembershipPlanRolesRemoved,
+    /// A plan names an extra role above `active`; it is not granted (#271).
+    MembershipPlanRoleRefused,
     /// A Stripe subscription was created for a member (checkout completed in
     /// subscription mode).
     SubscriptionStarted,
@@ -755,6 +761,9 @@ impl AuditEventType {
             Self::MembershipDuesOverrideSet => "membership_dues_override_set",
             Self::MembershipDuesOverrideRemoved => "membership_dues_override_removed",
             Self::MembershipPriceUnresolved => "membership_price_unresolved",
+            Self::MembershipPlanRolesGranted => "membership_plan_roles_granted",
+            Self::MembershipPlanRolesRemoved => "membership_plan_roles_removed",
+            Self::MembershipPlanRoleRefused => "membership_plan_role_refused",
             Self::SubscriptionStarted => "subscription_started",
             Self::SubscriptionCanceled => "subscription_canceled",
             Self::SubscriptionPaymentFailed => "subscription_payment_failed",
@@ -940,6 +949,9 @@ impl AuditEventType {
             MembershipDuesOverrideSet,
             MembershipDuesOverrideRemoved,
             MembershipPriceUnresolved,
+            MembershipPlanRolesGranted,
+            MembershipPlanRolesRemoved,
+            MembershipPlanRoleRefused,
             SubscriptionStarted,
             SubscriptionCanceled,
             SubscriptionPaymentFailed,
@@ -1081,6 +1093,9 @@ impl AuditEventType {
             | MembershipDuesOverrideSet
             | MembershipDuesOverrideRemoved
             | MembershipPriceUnresolved
+            | MembershipPlanRolesGranted
+            | MembershipPlanRolesRemoved
+            | MembershipPlanRoleRefused
             | SubscriptionStarted
             | SubscriptionCanceled
             | SubscriptionPaymentFailed => Category::Membership,
@@ -1135,6 +1150,7 @@ impl AuditEventType {
             | EmailSendFailed
             | SubscriptionPaymentFailed
             | MembershipPriceUnresolved
+            | MembershipPlanRoleRefused
             | MembershipLastAdminProtected
             | ToolReleasedBySweep
             | ResourceSessionReleasedBySweep => Severity::Warning,
@@ -1154,6 +1170,8 @@ impl AuditEventType {
             | UserRoleChange
             | UserRoleAssigned
             | UserRoleUnassigned
+            | MembershipPlanRolesGranted
+            | MembershipPlanRolesRemoved
             | RolePermissionsChanged
             | RoleInheritanceChanged
             | UserDeactivation

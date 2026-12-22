@@ -361,7 +361,129 @@ impl MembershipService {
                 serde_json::json!({ "from": current_role, "to": new_role }),
             );
         }
+        // The plan's extra roles follow the same event: granted on a start or
+        // renewal, taken back on a lapse (#271).
+        let grants = self.plan_grants(false)?;
+        self.sync_plan_roles(user.id, &grants)?;
         Ok(())
+    }
+
+    /// The extra roles each plan may grant now (#271): plan id to role ids,
+    /// every role past [`extra_role_error`]. A role a plan names that fails it
+    /// is left out, so it is never granted and is taken back where it was.
+    /// With `report`, each one is logged and audited as a warning; the cycle
+    /// and boot report, the per-member paths do not, so one bad plan raises
+    /// one alert a day rather than one per member.
+    pub fn plan_grants(
+        &self,
+        report: bool,
+    ) -> Result<std::collections::HashMap<Uuid, Vec<Uuid>>, DatabaseError> {
+        let graph = self.db.rbac();
+        let mut out = std::collections::HashMap::new();
+        for (plan, roles) in self.db.membership_plan_roles()? {
+            let mut ok = Vec::new();
+            for (role_id, name) in roles {
+                match crate::membership_plans::extra_role_error(&graph, &name) {
+                    None => ok.push(role_id),
+                    Some(why) if report => {
+                        warn!("membership: plan {plan} names role {name:?}, refused: {why}");
+                        self.audit(
+                            AuditEventType::MembershipPlanRoleRefused,
+                            None,
+                            serde_json::json!({ "plan_id": plan, "role": name, "reason": why }),
+                        );
+                    }
+                    Some(_) => {}
+                }
+            }
+            out.insert(plan, ok);
+        }
+        Ok(out)
+    }
+
+    /// Make the roles a member's plan has granted them what it grants now
+    /// (#271): the plan's extra roles while they are enrolled, none while
+    /// they are not. Only what the plan granted is taken back; a role also
+    /// given by hand stays. Returns whether anything changed.
+    pub fn sync_plan_roles(
+        &self,
+        uid: Uuid,
+        grants: &std::collections::HashMap<Uuid, Vec<Uuid>>,
+    ) -> Result<bool, DatabaseError> {
+        let Some(user) = self.db.find_user_by_id(uid)? else {
+            return Ok(false);
+        };
+        let desired: Vec<Uuid> = if user.membership_next_due_at.is_some() {
+            let plan = self.db.membership_plan_of(user.membership_plan_id)?;
+            grants.get(&plan.id).cloned().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let held = self.db.plan_granted_roles(uid)?;
+        let (grant, remove) = crate::membership_plans::plan_role_changes(&desired, &held);
+        if grant.is_empty() && remove.is_empty() {
+            return Ok(false);
+        }
+        for role in &grant {
+            self.db.grant_plan_role(uid, *role)?;
+        }
+        for role in &remove {
+            self.db.revoke_plan_role(uid, *role)?;
+        }
+        // A role change moves the member in or out of has_role rules.
+        self.door_service.republish_all();
+        let names = |ids: &[Uuid]| -> Vec<String> {
+            let graph = self.db.rbac();
+            ids.iter()
+                .map(|id| graph.name_of(*id).unwrap_or_else(|| id.to_string()))
+                .collect()
+        };
+        if !grant.is_empty() {
+            self.audit(
+                AuditEventType::MembershipPlanRolesGranted,
+                Some(uid),
+                serde_json::json!({ "roles": names(&grant), "plan_id": user.membership_plan_id }),
+            );
+        }
+        if !remove.is_empty() {
+            self.audit(
+                AuditEventType::MembershipPlanRolesRemoved,
+                Some(uid),
+                serde_json::json!({
+                    "roles": names(&remove),
+                    "plan_id": user.membership_plan_id,
+                    "enrolled": user.membership_next_due_at.is_some(),
+                }),
+            );
+        }
+        Ok(true)
+    }
+
+    /// Bring every member's plan-granted roles in line (#271): the enrolled,
+    /// and anyone still holding a role a plan granted. This is how an edit to
+    /// a plan's roles reaches its members, and how a role that has become too
+    /// powerful is taken back. Returns `(members changed, errors)`.
+    pub fn reconcile_plan_roles(&self) -> Result<(usize, usize), DatabaseError> {
+        let grants = self.plan_grants(true)?;
+        let mut users: std::collections::BTreeSet<Uuid> = self
+            .db
+            .enrolled_users()?
+            .into_iter()
+            .map(|u| u.id)
+            .collect();
+        users.extend(self.db.users_with_plan_roles()?);
+        let (mut changed, mut errors) = (0, 0);
+        for uid in users {
+            match self.sync_plan_roles(uid, &grants) {
+                Ok(true) => changed += 1,
+                Ok(false) => {}
+                Err(e) => {
+                    errors += 1;
+                    warn!("membership: plan roles for {uid} failed: {e}");
+                }
+            }
+        }
+        Ok((changed, errors))
     }
 
     /// Move an enrolled member's tier from what `old` granted to what `new`
@@ -378,6 +500,11 @@ impl MembershipService {
         old: &PlanTerms,
         new: &PlanTerms,
     ) -> Result<Option<(String, String)>, DatabaseError> {
+        // The old plan's extra roles go and the new plan's come (#271), now,
+        // as the tier does. Every change of plan comes through here, after
+        // the new plan is stored, which is what the sync reads.
+        let grants = self.plan_grants(false)?;
+        self.sync_plan_roles(user.id, &grants)?;
         if user.membership_next_due_at.is_none() {
             return Ok(None);
         }
@@ -596,6 +723,17 @@ impl MembershipService {
             if let Err(e) = self.settle_renewal(&user, &mut outcome) {
                 outcome.errors += 1;
                 warn!("membership: renewal for {} failed: {e}", user.email);
+            }
+        }
+
+        // 3. Plan roles (#271): after the dues pass, so a lapse this cycle has
+        //    already happened; this is also where an edit to a plan's roles
+        //    reaches its members.
+        match self.reconcile_plan_roles() {
+            Ok((_, errors)) => outcome.errors += errors,
+            Err(e) => {
+                outcome.errors += 1;
+                warn!("membership: plan roles pass failed: {e}");
             }
         }
 
