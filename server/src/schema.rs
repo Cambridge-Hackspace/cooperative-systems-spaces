@@ -234,6 +234,7 @@ diesel::table! {
         sign_in_app -> Nullable<Uuid>,
         second_factor -> Text,
         require_signed -> Bool,
+        default_effect -> Text,
     }
 }
 

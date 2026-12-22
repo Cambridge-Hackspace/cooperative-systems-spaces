@@ -33,6 +33,8 @@ const mocks = vi.hoisted(() => ({
   qrUrl: vi.fn(),
   addRule: vi.fn(),
   removeRule: vi.fn(),
+  listRules: vi.fn(),
+  rbacConfig: vi.fn(),
   listPlaces: vi.fn(),
   listSchedules: vi.fn(),
   listBindings: vi.fn(),
@@ -54,9 +56,15 @@ vi.mock('@/utils/api', () => ({
     republish: mocks.republish,
     events: mocks.events,
     qrUrl: mocks.qrUrl,
+  },
+  // #271: the rules tab is ResourceRules, which edits any resource's rules
+  // through the resource routes, and names roles from the RBAC catalog.
+  resourcesApi: {
+    listRules: mocks.listRules,
     addRule: mocks.addRule,
     removeRule: mocks.removeRule,
   },
+  rbacApi: { config: mocks.rbacConfig },
   toolModulesApi: {
     listModules: mocks.listBindings,
     createModule: mocks.createBinding,
@@ -194,6 +202,17 @@ beforeEach(() => {
   mocks.qrUrl.mockResolvedValue({ success: true, data: { url: 'https://css.test/d/abc' } })
   mocks.addRule.mockResolvedValue({ success: true })
   mocks.removeRule.mockResolvedValue({ success: true })
+  mocks.listRules.mockResolvedValue({ success: true, data: [] })
+  mocks.rbacConfig.mockResolvedValue({
+    success: true,
+    data: {
+      roles: [
+        { id: 'ro-a', name: 'active', level: 3 },
+        { id: 'ro-w', name: 'wood-shop', level: 0 },
+      ],
+      permissions: [],
+    },
+  })
   mocks.toDataURL.mockResolvedValue('data:image/png;base64,QR')
   confirmResult = true
   vi.stubGlobal(
@@ -362,14 +381,46 @@ describe('creating a door', () => {
 })
 
 describe('the rule editor', () => {
-  it('offers four kinds, including open_access', async () => {
+  it('offers five kinds, including has_role and open_access', async () => {
     const w = await page([door()])
     await openDetail(w)
     const kinds = w
       .findAll('select')[0]
       .findAll('option')
       .map((o) => o.attributes('value'))
-    expect(kinds).toEqual(['role', 'user', 'card', 'open_access'])
+    expect(kinds).toEqual(['role', 'has_role', 'user', 'card', 'open_access'])
+  })
+
+  // #271: "holds this role" names a role from the catalog -- any role a member
+  // can be given, including one an administrator made -- not a tier.
+  it('offers every catalog role for a has_role rule and posts the one picked', async () => {
+    const w = await page([door()])
+    await openDetail(w)
+    await w.findAll('select')[0].setValue('has_role')
+    await nextTick()
+    const roleSelect = w.find('[data-testid="has-role-value"]')
+    expect(roleSelect.findAll('option').map((o) => o.attributes('value'))).toEqual([
+      '',
+      'active',
+      'wood-shop',
+    ])
+    await roleSelect.setValue('wood-shop')
+    await buttonNamed(w, 'Add rule').trigger('click')
+    await flushPromises()
+
+    expect(mocks.addRule.mock.calls[0][0]).toBe('d1')
+    expect(addedRule()).toMatchObject({ kind: 'has_role', value: 'wood-shop', effect: 'allow' })
+  })
+
+  it('names a has_role rule by its kind in the list', async () => {
+    mocks.listRules.mockResolvedValue({
+      success: true,
+      data: [rule({ kind: 'has_role', value: 'wood-shop' })],
+    })
+    const w = await page([door()])
+    await openDetail(w)
+    const row = w.findAll('tbody tr').find((r) => r.text().includes('wood-shop'))
+    expect(row?.text()).toContain('Holds role')
   })
 
   // Recorded as a decision rather than a defect: `UserRole` has five members
@@ -506,21 +557,22 @@ describe('the rule editor', () => {
     expect(buttonNamed(w, 'Add rule').attributes('disabled')).toBeDefined()
   })
 
-  it('re-reads the door after adding, and resets the value for a role rule', async () => {
+  it('re-reads the rules after adding, and resets the value for a role rule', async () => {
     const w = await page([door()])
     await openDetail(w)
-    mocks.getDoor.mockClear()
+    mocks.listRules.mockClear()
     await buttonNamed(w, 'Add rule').trigger('click')
     await flushPromises()
 
-    expect(mocks.getDoor).toHaveBeenCalledTimes(1)
+    expect(mocks.listRules).toHaveBeenCalledTimes(1)
+    expect(mocks.listRules).toHaveBeenCalledWith('d1')
     expect(w.find('.alert-success').text()).toContain('Rule added')
   })
 
   it('names the user behind a user rule rather than showing its id', async () => {
-    mocks.getDoor.mockResolvedValue({
+    mocks.listRules.mockResolvedValue({
       success: true,
-      data: detail({ rules: [rule({ kind: 'user', value: 'u1' })] }),
+      data: [rule({ kind: 'user', value: 'u1' })],
     })
     const w = await page([door()])
     await openDetail(w)
@@ -530,7 +582,7 @@ describe('the rule editor', () => {
 
   it('asks before removing a rule', async () => {
     confirmResult = false
-    mocks.getDoor.mockResolvedValue({ success: true, data: detail({ rules: [rule()] }) })
+    mocks.listRules.mockResolvedValue({ success: true, data: [rule()] })
     const w = await page([door()])
     await openDetail(w)
     await buttonNamed(w, 'Remove').trigger('click')

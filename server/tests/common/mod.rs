@@ -280,6 +280,9 @@ pub const ROUTES: &[R] = &[
     // #182: the resource-shaped device path; one path for a badge at any resource.
     R("GET", "/api/admin/resources", Guard::Admin), // resources::list_resources (#228)
     R("PATCH", "/api/admin/resources/00000000-0000-4000-8000-000000000001", Guard::Admin), // resources::update_resource
+    R("GET", "/api/admin/resources/00000000-0000-4000-8000-000000000001/rules", Guard::Admin), // resources::list_rules (#271)
+    R("POST", "/api/admin/resources/00000000-0000-4000-8000-000000000001/rules", Guard::Admin), // resources::add_rule (#271)
+    R("DELETE", "/api/admin/resources/00000000-0000-4000-8000-000000000001/rules/00000000-0000-4000-8000-000000000001", Guard::Admin), // resources::remove_rule (#271)
     R("GET", "/api/admin/resources/sessions", Guard::Admin), // resources::list_open_sessions
     R("GET", "/api/admin/oauth/clients", Guard::Auth), // oidc::list_clients (#225): AuthUser + oauth.clients.manage in the handler
     R("POST", "/api/admin/oauth/clients", Guard::Auth), // oidc::create_client

@@ -35,21 +35,57 @@ fn uuid(s: &str) -> Uuid {
 
 /// The seeded role graph (name -> level), matching the RBAC seed migration, so
 /// door role-rule expansion resolves "this tier or higher" the same way the
-/// server does. Only levels matter here; permissions/inheritance are irrelevant
-/// to `level_of_name`.
+/// server does -- plus the vectors' own non-tier roles for `has_role` (#271):
+/// `wood-shop`, `wood-shop-lead` (which inherits `wood-shop`) and `suspended`,
+/// at level 0 as a role an administrator adds is.
+const VECTOR_ROLES: [(&str, i16); 8] = [
+    ("guest", 1),
+    ("historical", 2),
+    ("active", 3),
+    ("staff", 4),
+    ("admin", 5),
+    ("wood-shop", 0),
+    ("wood-shop-lead", 0),
+    ("suspended", 0),
+];
+
+fn role_uuid(name: &str) -> Uuid {
+    let i = VECTOR_ROLES
+        .iter()
+        .position(|(n, _)| *n == name)
+        .unwrap_or_else(|| panic!("the vectors name a role the graph lacks: {name}"));
+    Uuid::from_u128(i as u128 + 1)
+}
+
 fn seed_graph() -> css_server::rbac::RoleGraph {
-    let rows: Vec<(Uuid, String, i16)> = [
-        ("guest", 1),
-        ("historical", 2),
-        ("active", 3),
-        ("staff", 4),
-        ("admin", 5),
-    ]
-    .iter()
-    .enumerate()
-    .map(|(i, (name, level))| (Uuid::from_u128(i as u128 + 1), name.to_string(), *level))
-    .collect();
-    css_server::rbac::RoleGraph::from_rows(&rows, &[], &[])
+    let rows: Vec<(Uuid, String, i16)> = VECTOR_ROLES
+        .iter()
+        .map(|(name, level)| (role_uuid(name), name.to_string(), *level))
+        .collect();
+    let inherits = [(role_uuid("wood-shop-lead"), role_uuid("wood-shop"))];
+    css_server::rbac::RoleGraph::from_rows(&rows, &[], &inherits)
+}
+
+/// The roles a vector user was given: their tier `role` and any `roles`.
+fn roles_of(u: &Value) -> Vec<Uuid> {
+    let mut out = vec![role_uuid(u["role"].as_str().expect("role"))];
+    if let Some(extra) = u["roles"].as_array() {
+        out.extend(
+            extra
+                .iter()
+                .map(|r| role_uuid(r.as_str().expect("role name"))),
+        );
+    }
+    out
+}
+
+/// A case's `default_effect`; absent means restricted, as every door was.
+fn default_of(case: &Value) -> css_server::access_engine::DefaultEffect {
+    match case["default_effect"].as_str() {
+        None | Some("restricted") => css_server::access_engine::DefaultEffect::Restricted,
+        Some("open") => css_server::access_engine::DefaultEffect::Open,
+        Some(other) => panic!("default_effect must be open|restricted, got {other}"),
+    }
 }
 
 fn rule_from(v: &Value) -> AccessRule {
@@ -150,22 +186,15 @@ fn every_case_compiles_to_the_declared_card_sets() {
             .map(schedule_from)
             .collect();
 
-        // Effective tier level per active user, resolved from the vector's role
-        // string against the seed (the User struct no longer carries a role).
+        // The roles each active user was given, resolved against the vector
+        // graph (the User struct no longer carries a role).
         let graph = seed_graph();
-        let user_levels: std::collections::HashMap<Uuid, i16> = case["users"]
+        let user_roles: std::collections::HashMap<Uuid, Vec<Uuid>> = case["users"]
             .as_array()
             .expect("users")
             .iter()
             .filter(|u| u["is_active"].as_bool().unwrap_or(false))
-            .map(|u| {
-                (
-                    uuid(u["id"].as_str().expect("user id")),
-                    graph
-                        .level_of_name(u["role"].as_str().expect("role"))
-                        .unwrap_or(0),
-                )
-            })
+            .map(|u| (uuid(u["id"].as_str().expect("user id")), roles_of(u)))
             .collect();
 
         let (allow, deny) = expand_rules_at(
@@ -175,7 +204,8 @@ fn every_case_compiles_to_the_declared_card_sets() {
             tz,
             now,
             &graph,
-            &user_levels,
+            &user_roles,
+            default_of(case),
         );
         let hold = open_access_hold_until_at(&rules, &schedules, tz, now);
 
@@ -225,6 +255,9 @@ fn the_vector_file_was_actually_read() {
         "open access holds the door",
         "deny open-access rule is inert",
         "banned card stays out even during open access",
+        "has_role rule admits exactly who holds the role",
+        "has_role rule naming an unknown role admits nobody",
+        "open resource admits every active member unless a deny matches",
     ] {
         assert!(
             names.iter().any(|n| n.contains(needle)),
@@ -243,7 +276,7 @@ fn may_reproduces_the_per_principal_door_decision() {
     // grant); the interesting variation is per-user role level, user/card match,
     // and the inactive-member divergence (compiled into the card set, but denied
     // to the user in person).
-    use css_server::access_engine::{may, Action, DefaultEffect, Principal, ResourcePolicy};
+    use css_server::access_engine::{may, Action, Principal, ResourcePolicy};
 
     let doc = vectors();
     let cases = doc["cases"].as_array().expect("cases");
@@ -293,9 +326,8 @@ fn may_reproduces_the_per_principal_door_decision() {
                 .iter()
                 .find(|u| u["id"].as_str() == Some(pid))
                 .unwrap_or_else(|| panic!("decision names user {pid} not in case {name}"));
-            let level = graph
-                .level_of_name(u["role"].as_str().expect("role"))
-                .unwrap_or(0);
+            let roles = roles_of(u);
+            let level = graph.effective_level(&roles);
             let card_digests: BTreeSet<String> = u["cards"]
                 .as_array()
                 .map(|a| {
@@ -308,15 +340,16 @@ fn may_reproduces_the_per_principal_door_decision() {
             let principal = Principal {
                 user_id: Some(uuid(pid)),
                 level,
+                roles,
                 card_digests,
                 is_active: u["is_active"].as_bool().unwrap_or(false),
             };
-            // These are all door cases: a door is Restricted and carries no
-            // resource-level schedule (its schedules live on the rules).
+            // A resource's default is the case's (restricted unless it says
+            // open); its schedules live on the rules (#271).
             let policy = ResourcePolicy {
                 locked_out: false,
                 unavailable: None,
-                default_effect: DefaultEffect::Restricted,
+                default_effect: default_of(case),
                 schedule_id: None,
                 training_ok: None,
                 metered_ok: None,

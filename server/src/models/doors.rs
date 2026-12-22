@@ -68,7 +68,13 @@ pub struct UpdateDoor {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DoorRuleKind {
+    /// "This role's level or higher" (the tier hierarchy).
     Role,
+    /// "Holds this role", directly or through a role that inherits it (#271).
+    /// Levels say nothing here: a member given "wood shop" matches a has_role
+    /// "wood shop" rule, and an admin who was never given it does not.
+    #[serde(rename = "has_role")]
+    HasRole,
     User,
     Card,
     /// Holds the door's strike unlocked (no card required) whenever the rule's
@@ -84,6 +90,7 @@ impl DoorRuleKind {
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Role => "role",
+            Self::HasRole => "has_role",
             Self::User => "user",
             Self::Card => "card",
             Self::OpenAccess => "open_access",
@@ -92,6 +99,7 @@ impl DoorRuleKind {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "role" => Some(Self::Role),
+            "has_role" => Some(Self::HasRole),
             "user" => Some(Self::User),
             "card" => Some(Self::Card),
             "open_access" => Some(Self::OpenAccess),

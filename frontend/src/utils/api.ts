@@ -721,6 +721,16 @@ export const resourcesApi = withErrorGuard({
   stop(id: string) {
     return apiClient.post<import('@/types').SessionEnded>(`/admin/resources/${id}/stop`)
   },
+  /** #271: the access rules on any resource -- a door's or a tool's. */
+  listRules(id: string) {
+    return apiClient.get<import('@/types').DoorAccessRule[]>(`/admin/resources/${id}/rules`)
+  },
+  addRule(id: string, body: import('@/types').AddDoorRuleRequest) {
+    return apiClient.post<import('@/types').DoorAccessRule>(`/admin/resources/${id}/rules`, body)
+  },
+  removeRule(id: string, ruleId: string) {
+    return apiClient.delete<void>(`/admin/resources/${id}/rules/${ruleId}`)
+  },
 })
 
 export const powerApi = withErrorGuard({

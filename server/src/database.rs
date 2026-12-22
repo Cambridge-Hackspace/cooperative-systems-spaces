@@ -91,6 +91,10 @@ pub struct DatabaseManager {
     /// restart. Defaults to an empty graph, which grants nothing -- so a manager
     /// that was never loaded denies rather than silently permits.
     rbac_graph: std::sync::Arc<std::sync::RwLock<std::sync::Arc<crate::rbac::RoleGraph>>>,
+    /// The live configuration, for the site timezone a schedule-gated access
+    /// rule is read in (#271: a tool now runs its rules here, as a door does in
+    /// `DoorService`). Set once at startup; see [`site_tz`].
+    config: std::sync::OnceLock<std::sync::Arc<crate::config::ConfigManager>>,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -137,6 +141,7 @@ impl DatabaseManager {
             pool,
             webhook_tx: std::sync::OnceLock::new(),
             groupsio_tx: std::sync::OnceLock::new(),
+            config: std::sync::OnceLock::new(),
             rbac_graph: std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
                 crate::rbac::RoleGraph::default(),
             ))),
@@ -188,6 +193,7 @@ impl DatabaseManager {
             pool,
             webhook_tx: std::sync::OnceLock::new(),
             groupsio_tx: std::sync::OnceLock::new(),
+            config: std::sync::OnceLock::new(),
             rbac_graph: std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
                 crate::rbac::RoleGraph::default(),
             ))),
@@ -539,6 +545,22 @@ impl DatabaseManager {
 
     /// Register the channel the webhook dispatcher listens on. Called once at
     /// startup after the dispatcher is created. Subsequent calls are ignored.
+    /// Give the manager the live configuration. Called once at startup;
+    /// subsequent calls are ignored.
+    pub fn set_config_manager(&self, config: std::sync::Arc<crate::config::ConfigManager>) {
+        let _ = self.config.set(config);
+    }
+
+    /// The site timezone, read from the live configuration each time (the
+    /// configuration can be reloaded). UTC only where no configuration was ever
+    /// given -- a manager built for a test.
+    pub fn site_tz(&self) -> chrono_tz::Tz {
+        match self.config.get() {
+            Some(c) => crate::schedules::resolve_tz(&c.get_config().site.timezone),
+            None => chrono_tz::UTC,
+        }
+    }
+
     pub fn set_webhook_sender(
         &self,
         tx: tokio::sync::mpsc::UnboundedSender<crate::models::AuditLog>,
@@ -778,6 +800,21 @@ impl DatabaseManager {
         &self,
         user_ids: &[uuid::Uuid],
     ) -> Result<std::collections::HashMap<uuid::Uuid, i16>, DatabaseError> {
+        let graph = self.rbac();
+        Ok(self
+            .roles_by_user(user_ids)?
+            .into_iter()
+            .map(|(uid, ids)| (uid, graph.effective_level(&ids)))
+            .collect())
+    }
+
+    /// The roles each user was given (`user_roles`, before inheritance), in one
+    /// pass. Users absent from the result hold no roles. Rule expansion needs
+    /// the roles themselves, not only their level, to answer `has_role` (#271).
+    pub fn roles_by_user(
+        &self,
+        user_ids: &[uuid::Uuid],
+    ) -> Result<std::collections::HashMap<uuid::Uuid, Vec<uuid::Uuid>>, DatabaseError> {
         use crate::schema::user_roles;
         let mut conn = self.get_connection()?;
         let rows: Vec<(uuid::Uuid, uuid::Uuid)> = user_roles::table
@@ -790,11 +827,26 @@ impl DatabaseManager {
         for (uid, rid) in rows {
             by_user.entry(uid).or_default().push(rid);
         }
-        let graph = self.rbac();
-        Ok(by_user
-            .into_iter()
-            .map(|(uid, ids)| (uid, graph.effective_level(&ids)))
-            .collect())
+        Ok(by_user)
+    }
+
+    /// What `resource_id` does when no allow rule matches (#271). A resource
+    /// with no row is restricted: an unknown resource must not open.
+    pub fn resource_default_effect(
+        &self,
+        resource_id: uuid::Uuid,
+    ) -> Result<crate::access_engine::DefaultEffect, DatabaseError> {
+        use crate::schema::resources;
+        let mut conn = self.get_connection()?;
+        let value: Option<String> = resources::table
+            .find(resource_id)
+            .select(resources::default_effect)
+            .first(&mut conn)
+            .optional()
+            .map_err(DatabaseError::Diesel)?;
+        Ok(value
+            .map(|v| crate::access_engine::DefaultEffect::from_column(&v))
+            .unwrap_or(crate::access_engine::DefaultEffect::Restricted))
     }
 
     /// Set a user's single tier role (guest/historical/active/staff/admin),
@@ -2031,32 +2083,65 @@ impl DatabaseManager {
             false
         };
 
+        // #271: a tool is a resource like a door, so its access rules apply
+        // here exactly as they do to a door. Until now this path handed the
+        // engine no rules and a hard-coded "open", so a rule on a tool did
+        // nothing. The default comes from the resource (every tool open until
+        // an administrator restricts it, which is what the backfill set).
+        let rules = self.list_rules_for_door(tool_id)?;
+        let default_effect = self.resource_default_effect(tool_id)?;
         let policy = crate::access_engine::ResourcePolicy {
             locked_out,
             unavailable: None,
-            default_effect: crate::access_engine::DefaultEffect::Open,
-            // The online tool path does not schedule-gate today; #101 preserves
-            // that here (the schedule-asymmetry change is a separate, flag-gated
-            // step). Only the edge sync builder gates tools on a schedule.
+            default_effect,
+            // The online tool path does not schedule-gate the resource itself
+            // today; #101 preserves that here. A schedule on a RULE is honoured
+            // (it was never reached before #271 because no rule was).
             schedule_id: None,
             training_ok: Some(training_ok),
             metered_ok: None,
         };
+        let graph = self.rbac();
+        let roles = self
+            .roles_by_user(&[user_id])?
+            .remove(&user_id)
+            .unwrap_or_default();
+        // A kind=card rule stores a card wire-digest. First-class cards carry
+        // theirs; a legacy card that lives only in the profile is digested with
+        // the card key, which this layer does not hold, so it cannot match a
+        // card rule on a tool (it never could: tools read no rules before).
+        let card_digests = {
+            use crate::schema::user_cards;
+            let mut conn = self.get_connection()?;
+            user_cards::table
+                .filter(user_cards::status.eq(crate::models::CardStatus::Active))
+                .filter(user_cards::user_id.eq(user_id))
+                .select(user_cards::code_wire_digest)
+                .load::<Option<Vec<u8>>>(&mut conn)
+                .map_err(DatabaseError::Diesel)?
+                .into_iter()
+                .flatten()
+                .map(hex::encode)
+                .collect()
+        };
         let principal = crate::access_engine::Principal {
             user_id: Some(user_id),
-            level: 0,
-            card_digests: std::collections::BTreeSet::new(),
+            level: graph.effective_level(&roles),
+            roles,
+            card_digests,
             is_active: true,
         };
-        // No rules and no schedule for a tool decision, so the graph and tz are
-        // never consulted; an empty graph and UTC keep the call total.
-        let graph = crate::rbac::RoleGraph::from_rows(&[], &[], &[]);
+        let schedules = if rules.iter().any(|r| r.schedule_id.is_some()) {
+            self.list_schedules()?
+        } else {
+            Vec::new()
+        };
         let decision = crate::access_engine::may(
             &principal,
             &policy,
-            &[],
-            &[],
-            chrono_tz::UTC,
+            &rules,
+            &schedules,
+            self.site_tz(),
             chrono::Utc::now(),
             &graph,
             crate::access_engine::Action::Use,
@@ -3439,6 +3524,26 @@ impl DatabaseManager {
         diesel::update(resources::table.find(resource_id))
             .set((
                 resources::require_signed.eq(require),
+                resources::updated_at.eq(chrono::Utc::now()),
+            ))
+            .returning(crate::models::Resource::as_returning())
+            .get_result(&mut conn)
+            .optional()
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Set what a resource does when no allow rule matches (#271).
+    pub fn update_resource_default_effect(
+        &self,
+        resource_id: uuid::Uuid,
+        effect: &str,
+    ) -> Result<Option<crate::models::Resource>, DatabaseError> {
+        use crate::schema::resources;
+
+        let mut conn = self.get_connection()?;
+        diesel::update(resources::table.find(resource_id))
+            .set((
+                resources::default_effect.eq(effect),
                 resources::updated_at.eq(chrono::Utc::now()),
             ))
             .returning(crate::models::Resource::as_returning())

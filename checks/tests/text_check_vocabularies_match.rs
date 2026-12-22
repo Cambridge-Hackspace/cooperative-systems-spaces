@@ -127,7 +127,7 @@ fn quoted(s: &str, q: char) -> BTreeSet<String> {
 /// not all belong to one model: `usage_basis` is a property of a tool, not of a
 /// binding, and putting it in `tool_modules.rs` to satisfy this table would be
 /// the test deciding where production code lives.
-const VOCABULARIES: [(&str, &str, &str, &str); 17] = [
+const VOCABULARIES: [(&str, &str, &str, &str); 18] = [
     // Widened with `edge` by the door-coordinator fold, via a named constraint.
     (
         MODULES,
@@ -181,6 +181,14 @@ const VOCABULARIES: [(&str, &str, &str, &str); 17] = [
         "session_profile",
         "session_profile",
         "ADD COLUMN session_profile",
+    ),
+    // #271: what a resource does when no allow rule matches -- a property of
+    // the resource, whatever its kind.
+    (
+        RESOURCES,
+        "default_effect",
+        "default_effect",
+        "ADD COLUMN default_effect",
     ),
     // #190: who ended a resource session -- a device's stop, the sweep, an
     // administrator.

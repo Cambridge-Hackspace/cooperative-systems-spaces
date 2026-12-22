@@ -89,6 +89,9 @@ impl Decision {
 pub struct Principal {
     pub user_id: Option<Uuid>,
     pub level: i16,
+    /// The roles the principal was given (`user_roles`), before inheritance;
+    /// `RoleGraph::holds_role` expands them for a `has_role` rule (#271).
+    pub roles: Vec<Uuid>,
     pub card_digests: BTreeSet<String>,
     pub is_active: bool,
 }
@@ -96,11 +99,24 @@ pub struct Principal {
 /// What "no matching rule" means for a resource.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DefaultEffect {
-    /// No matching rule -> allowed. A tool: open to all, subject to training.
-    /// (`user_is_authorized_for_tool`'s "not access controlled -> true".)
+    /// No matching rule -> allowed, subject to training. Every tool until an
+    /// administrator restricts it.
     Open,
-    /// No matching rule -> denied. A door. (`evaluate`'s "No matching access rule".)
+    /// No matching rule -> denied. Every door until an administrator opens it.
     Restricted,
+}
+
+impl DefaultEffect {
+    /// From `resources.default_effect` (#271). The column is CHECKed to the two
+    /// values; anything else is read as `Restricted`, because an unreadable
+    /// default must not open a resource.
+    pub fn from_column(value: &str) -> Self {
+        if value == crate::models::default_effect::OPEN {
+            DefaultEffect::Open
+        } else {
+            DefaultEffect::Restricted
+        }
+    }
 }
 
 /// A resource's policy, materialized by the caller.
@@ -183,6 +199,7 @@ pub fn may(
                 Some(required) => principal.level >= required,
                 None => false,
             },
+            DoorRuleKind::HasRole => graph.holds_role(&principal.roles, &rule.value),
             // Open access is a door-level held-unlock latch, never a per-principal
             // grant -- matches `evaluate` (OpenAccess => false). The latch is
             // compiled separately by `open_access_hold_until_at`.
@@ -284,6 +301,7 @@ mod tests {
         Principal {
             user_id: Some(Uuid::from_u128(100)),
             level,
+            roles: Vec::new(),
             card_digests: BTreeSet::new(),
             is_active: true,
         }
@@ -487,5 +505,21 @@ mod tests {
             ),
             Decision::Deny(DenyReason::NoMatch)
         );
+    }
+
+    // #271: the default is read from a column CHECKed to two values; anything
+    // else must not open a resource.
+    #[test]
+    fn an_unreadable_default_is_restricted() {
+        assert_eq!(DefaultEffect::from_column("open"), DefaultEffect::Open);
+        assert_eq!(
+            DefaultEffect::from_column("restricted"),
+            DefaultEffect::Restricted
+        );
+        assert_eq!(
+            DefaultEffect::from_column("Open"),
+            DefaultEffect::Restricted
+        );
+        assert_eq!(DefaultEffect::from_column(""), DefaultEffect::Restricted);
     }
 }

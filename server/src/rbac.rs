@@ -139,6 +139,16 @@ impl RoleGraph {
     }
 
     /// Union of own permissions across the inheritance closure of the given roles.
+    /// Whether `roles` include the role named `name`, directly or through
+    /// inheritance (#271, rule kind `has_role`). An unknown name is held by
+    /// nobody.
+    pub fn holds_role(&self, roles: &[Uuid], name: &str) -> bool {
+        match self.by_name.get(name) {
+            Some(id) => self.closure(roles).contains(id),
+            None => false,
+        }
+    }
+
     pub fn effective_permissions(&self, roles: &[Uuid]) -> HashSet<String> {
         let mut out = HashSet::new();
         for r in self.closure(roles) {
@@ -300,5 +310,53 @@ mod tests {
         let mut bad = g.clone();
         bad.inherits.entry(unknown).or_default().push(admin);
         assert!(bad.has_cycle(), "a back-edge must be detected as a cycle");
+    }
+
+    // #271: `has_role` asks whether the role is held, directly or through
+    // inheritance -- not whether the holder's level reaches it.
+    #[test]
+    fn holds_role_follows_inheritance_and_ignores_level() {
+        let (g, [_, newbie, member, _, admin]) = ladder();
+        assert!(
+            g.holds_role(&[member], "member"),
+            "a role is held by who was given it"
+        );
+        assert!(
+            g.holds_role(&[member], "newbie"),
+            "and through what it inherits"
+        );
+        assert!(
+            g.holds_role(&[admin], "member"),
+            "admin inherits member down the ladder"
+        );
+        assert!(
+            !g.holds_role(&[newbie], "member"),
+            "inheritance runs one way"
+        );
+        assert!(!g.holds_role(&[], "newbie"), "no roles, nothing held");
+    }
+
+    #[test]
+    fn holds_role_is_not_a_level_test() {
+        // A side role at level 0 that nothing inherits: an admin, the highest
+        // level, does not hold it; a newbie given it does.
+        let (newbie, admin, wood) = (uid(1), uid(4), uid(9));
+        let g = RoleGraph::from_rows(
+            &[
+                (newbie, "newbie".into(), 1),
+                (admin, "admin".into(), 4),
+                (wood, "wood-shop".into(), 0),
+            ],
+            &[],
+            &[],
+        );
+        assert!(!g.holds_role(&[admin], "wood-shop"));
+        assert!(g.holds_role(&[newbie, wood], "wood-shop"));
+    }
+
+    #[test]
+    fn an_unknown_role_is_held_by_nobody() {
+        let (g, ids) = ladder();
+        assert!(!g.holds_role(&ids, "no-such-role"));
     }
 }
