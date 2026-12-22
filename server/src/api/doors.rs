@@ -20,8 +20,7 @@ use crate::auth::{AdminUser, AuthUser};
 use crate::doors::AccessDecision;
 use crate::models::{
     AccessRule, AuditEventType, Door, DoorAccessEvent, DoorAccessMethod, DoorRuleEffect,
-    DoorRuleKind, NewAccessRule, NewAuditLog, NewDoor, NewDoorAccessEvent, NewDoorCheckin,
-    UpdateDoor,
+    DoorRuleKind, NewAuditLog, NewDoor, NewDoorAccessEvent, NewDoorCheckin, UpdateDoor,
 };
 use crate::AppState;
 
@@ -238,21 +237,7 @@ fn audit(state: &AppState, event: AuditEventType, actor: Option<Uuid>, data: ser
 }
 
 fn maybe_publish_state(state: &AppState, door: &Door) {
-    if !state.config_manager.get_config().door.enabled {
-        return;
-    }
-    // #101: the coordinator is an `edge` binding rather than a column, so it is
-    // looked up. A door with none is normal (nothing to publish to), which is why
-    // that case is silent and only a lookup failure warns.
-    match state.db.door_edge_device(door.id) {
-        Ok(Some(device_id)) => {
-            if let Err(e) = state.door_service.publish_state(device_id) {
-                tracing::warn!("Failed to republish doors/state for {}: {}", device_id, e);
-            }
-        }
-        Ok(None) => {}
-        Err(e) => tracing::warn!("Failed to resolve the edge binding for {}: {}", door.id, e),
-    }
+    maybe_publish_door(state, door.id);
 }
 
 // ---------------------------------------------------------------------------
@@ -682,106 +667,50 @@ async fn list_events(
     Ok(Json(ApiResponse::success(events)))
 }
 
+// #271: a door is a resource, and so is a tool. The rules live on the
+// resource and are edited through `/api/admin/resources/{id}/rules` for either;
+// these door routes remain for the door page and older clients and run the
+// very same code.
 async fn list_rules(
-    State(state): State<AppState>,
-    _admin: AdminUser,
-    Path(id): Path<Uuid>,
+    state: State<AppState>,
+    admin: AdminUser,
+    path: Path<Uuid>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let rules = state.db.list_rules_for_door(id)?;
-    Ok(Json(ApiResponse::success(rules)))
+    crate::api::resources::list_rules(state, admin, path).await
 }
 
 async fn add_rule(
-    State(state): State<AppState>,
+    state: State<AppState>,
     admin: AdminUser,
-    Path(id): Path<Uuid>,
-    Json(req): Json<AddRuleRequest>,
+    path: Path<Uuid>,
+    req: Json<AddRuleRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let door = state.db.get_door(id)?;
-    // Open Access carries no `value` (the strike is held open for everyone while
-    // its window is active), but it *requires* a schedule: an unscheduled
-    // open-access rule would hold the door unlocked forever -- defeating access
-    // control and leaving no window end to push to the edge as `hold_unlock_until`.
-    let value = match req.kind {
-        DoorRuleKind::OpenAccess => {
-            if req.schedule_id.is_none() {
-                return Err(ApiError::BadRequest(
-                    "open_access rules require a schedule".to_string(),
-                ));
-            }
-            String::new()
-        }
-        DoorRuleKind::Card => {
-            // #120 (#122/H3): store the card's wire-digest, never the plaintext
-            // code. Write-only, like a sealed card (#108): an admin sets a code
-            // and the system keeps only its digest, so the rules table at rest
-            // no longer holds an enumerable card store. Requires the card cipher.
-            let raw = req.value.trim();
-            if raw.is_empty() {
-                return Err(ApiError::BadRequest("value is required".to_string()));
-            }
-            let cipher = state.card_cipher.as_deref().ok_or_else(|| {
-                ApiError::Conflict(
-                    "card rules require card encryption keys to be configured".to_string(),
-                )
-            })?;
-            hex::encode(cipher.wire_digest(raw).map_err(|e| {
-                ApiError::ValidationError(format!("could not process card value: {e}"))
-            })?)
-        }
-        _ => {
-            if req.value.trim().is_empty() {
-                return Err(ApiError::BadRequest("value is required".to_string()));
-            }
-            req.value
-        }
-    };
-    let rule = state.db.insert_door_rule(&NewAccessRule {
-        resource_id: id,
-        kind: req.kind.as_str().to_string(),
-        value,
-        effect: req.effect.as_str().to_string(),
-        schedule_id: req.schedule_id,
-    })?;
-    audit(
-        &state,
-        AuditEventType::DoorRuleAdded,
-        Some(admin.0.id),
-        serde_json::json!({
-            "door_id": id,
-            "rule_id": rule.id,
-            "kind": rule.kind,
-            "value": rule.value,
-            "effect": rule.effect,
-        }),
-    );
-    maybe_publish_state(&state, &door);
-    Ok((StatusCode::CREATED, Json(ApiResponse::success(rule))))
+    crate::api::resources::add_rule(state, admin, path, req).await
 }
 
 async fn remove_rule(
-    State(state): State<AppState>,
+    state: State<AppState>,
     admin: AdminUser,
-    Path((id, rule_id)): Path<(Uuid, Uuid)>,
+    path: Path<(Uuid, Uuid)>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let door = state.db.get_door(id)?;
-    let deleted = state.db.delete_door_rule(id, rule_id)?;
-    if deleted == 0 {
-        return Err(ApiError::NotFound("Rule not found".to_string()));
+    crate::api::resources::remove_rule(state, admin, path).await
+}
+
+/// Push a door's compiled state to its edge, if it has one and doors are on.
+/// After anything that changes who the door opens for.
+pub(crate) fn maybe_publish_door(state: &AppState, door_id: Uuid) {
+    if !state.config_manager.get_config().door.enabled {
+        return;
     }
-    audit(
-        &state,
-        AuditEventType::DoorRuleRemoved,
-        Some(admin.0.id),
-        serde_json::json!({ "door_id": id, "rule_id": rule_id }),
-    );
-    maybe_publish_state(&state, &door);
-    Ok(Json(ApiResponse::<()> {
-        success: true,
-        data: None,
-        message: Some("Rule removed".to_string()),
-        error: None,
-    }))
+    match state.db.door_edge_device(door_id) {
+        Ok(Some(device_id)) => {
+            if let Err(e) = state.door_service.publish_state(device_id) {
+                tracing::warn!("Failed to republish doors/state for {}: {}", device_id, e);
+            }
+        }
+        Ok(None) => {}
+        Err(e) => tracing::warn!("Failed to resolve the edge binding for {}: {}", door_id, e),
+    }
 }
 
 #[cfg(test)]

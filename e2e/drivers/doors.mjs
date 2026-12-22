@@ -28,6 +28,12 @@
 //      successful check-ins.
 //   8. every decision, granted and denied, is recorded as a door access event
 //      with its reason -- the audit trail is part of the behaviour.
+//   9. (#271) a has_role rule admits exactly who holds the role and refuses a
+//      member of the same level who does not; a role nobody can hold is
+//      refused when the rule is written. On a TOOL, through the resource
+//      routes: a new tool is open, a deny rule on it is honoured (the tool path
+//      used to read no rules at all), and a restricted tool admits only the
+//      holder of an allow rule's role.
 //
 // What this does NOT prove: that a strike physically opens. Nothing here
 // switches hardware, and these doors have no edge device bound, so a granted
@@ -413,4 +419,88 @@ main(async () => {
     (coordBody?.users ?? []).length,
     `and therefore for no member identifiers either: ` +
       `${JSON.stringify(coordBody?.users ?? []).slice(0, 200)}`)
+
+  // --- has_role, and one default for every resource (#271) -------------------
+  // A door and a tool are the same thing, so the rule kind and the default are
+  // asserted on both, through the resource routes for the tool. `has_role`
+  // means "holds this role", not "this level or higher": the holder here is a
+  // guest and the other member is too, so a level reading could not tell them
+  // apart and only the role can.
+  const roleRes = await POST('/api/admin/rbac/roles', {
+    token: admin.token,
+    body: { name: `e2e_woodshop_${tag}`, description: 'e2e has_role probe', level: 0 },
+  })
+  assertEq('doors/has-role/role-created', 200, roleRes.status, roleRes.text.slice(0, 200))
+  const roleName = roleRes.json?.data?.name
+  const roleId = roleRes.json?.data?.id
+  if (!roleName || !roleId) return
+  const holder = await account('doors_role_holder')
+  const other = await account('doors_role_other')
+  const given = await POST(`/api/admin/users/${holder.user.id}/roles`, {
+    token: admin.token,
+    body: { role_id: roleId },
+  })
+  assertEq('doors/has-role/role-given', 200, given.status, given.text.slice(0, 200))
+
+  const doorRole = await mkDoor('doors-has-role')
+  const hasRoleRule = await addRule(doorRole.id, { kind: 'has_role', value: roleName, effect: 'allow' })
+  assertEq('doors/has-role/rule-created', 201, hasRoleRule.status, hasRoleRule.text.slice(0, 200))
+  assertEq('doors/has-role/admits-the-holder', true,
+    verdict(await checkin(doorRole.id, holder.token)).unlocked,
+    'a has_role allow must admit a member who holds the role')
+  assertEq('doors/has-role/refuses-who-does-not-hold-it', false,
+    verdict(await checkin(doorRole.id, other.token)).unlocked,
+    'and refuse one who does not -- a has_role rule that matched everyone would pass the first')
+  const unknown = await addRule(doorRole.id, { kind: 'has_role', value: `no_such_role_${tag}`, effect: 'allow' })
+  assertEq('doors/has-role/an-unknown-role-is-refused', 400, unknown.status,
+    `a rule naming a role nobody can hold matches nobody; it must be refused: ${unknown.text.slice(0, 200)}`)
+
+  // The tool: open until restricted, its rules honoured either way.
+  const toolRes = await POST('/api/tools', {
+    token: admin.token,
+    body: {
+      name: `E2E has_role tool ${tag}`,
+      category: 'other',
+      requires_training: false,
+      external_id: `hasrole-${tag}`,
+      usage_flat_fee: null,
+      usage_rate_per_min: null,
+      usage_max_session_minutes: null,
+    },
+  })
+  const toolId = toolRes.json?.data?.id
+  ok('doors/has-role/tool-created', !!toolId, toolRes.text.slice(0, 200))
+  if (!toolId) return
+  const access = async (who) => (await GET(`/api/training/access/${toolId}`, { token: who.token })).json?.data
+  const toolRule = (body) => POST(`/api/admin/resources/${toolId}/rules`, { token: admin.token, body })
+
+  assertEq('doors/has-role/a-new-tool-is-open', true, await access(other),
+    'a tool is open unless an administrator restricts it; #271 must not close existing tools')
+  const toolDeny = await toolRule({ kind: 'has_role', value: roleName, effect: 'deny' })
+  assertEq('doors/has-role/tool-rule-created', 201, toolDeny.status, toolDeny.text.slice(0, 200))
+  assertEq('doors/has-role/a-deny-on-a-tool-is-honoured', false, await access(holder),
+    'a rule on a tool used to be ignored (the tool path read no rules); a deny must now refuse')
+  assertEq('doors/has-role/the-deny-leaves-others-alone', true, await access(other))
+  const removedDeny = await DELETE(`/api/admin/resources/${toolId}/rules/${toolDeny.json?.data?.id}`, T)
+  assertEq('doors/has-role/tool-rule-removed', 200, removedDeny.status)
+
+  const restricted = await PATCH(`/api/admin/resources/${toolId}`, {
+    token: admin.token,
+    body: { default_effect: 'restricted' },
+  })
+  assertEq('doors/has-role/a-tool-can-be-restricted', 'restricted', restricted.json?.data?.default_effect,
+    restricted.text.slice(0, 200))
+  assertEq('doors/has-role/a-restricted-tool-refuses-without-a-rule', false, await access(holder))
+  await toolRule({ kind: 'has_role', value: roleName, effect: 'allow' })
+  assertEq('doors/has-role/a-restricted-tool-admits-the-holder', true, await access(holder),
+    'only plan holders on this tool: restricted plus a has_role allow')
+  assertEq('doors/has-role/a-restricted-tool-refuses-the-rest', false, await access(other))
+  const listed = await GET(`/api/admin/resources/${toolId}/rules`, T)
+  assertEq('doors/has-role/a-tools-rules-are-listed', 1, (listed.json?.data ?? []).length,
+    listed.text.slice(0, 200))
+  const badDefault = await PATCH(`/api/admin/resources/${toolId}`, {
+    token: admin.token,
+    body: { default_effect: 'sometimes' },
+  })
+  assertEq('doors/has-role/a-bad-default-is-refused', 400, badDefault.status, badDefault.text.slice(0, 200))
 })

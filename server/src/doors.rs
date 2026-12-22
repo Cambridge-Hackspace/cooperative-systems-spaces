@@ -103,11 +103,11 @@ impl DoorService {
         let schedules = self.db.list_schedules()?;
         let tz = self.site_tz();
 
-        // Effective tier level per active user, computed once for role-rule
-        // expansion (replaces the per-user rank() read on the dropped column).
-        let user_levels = self
+        // The roles each active user was given, computed once: a `role` rule
+        // reads their level from these and a `has_role` rule (#271) the roles.
+        let user_roles = self
             .db
-            .effective_levels_for(&active_users.iter().map(|u| u.id).collect::<Vec<_>>())?;
+            .roles_by_user(&active_users.iter().map(|u| u.id).collect::<Vec<_>>())?;
 
         // #120 (#122/H3+H4): per-user card wire-digests (first-class cards unioned
         // with digested legacy profile values), computed once. The snapshot ships
@@ -121,8 +121,15 @@ impl DoorService {
         let mut compiled = Vec::with_capacity(doors.len());
         for door in &doors {
             let rules = self.db.list_rules_for_door(door.id)?;
-            let (allow, deny) =
-                self.expand_rules(&rules, &cards_by_user, &schedules, tz, &user_levels);
+            let default_effect = self.db.resource_default_effect(door.id)?;
+            let (allow, deny) = self.expand_rules(
+                &rules,
+                &cards_by_user,
+                &schedules,
+                tz,
+                &user_roles,
+                default_effect,
+            );
             // #182: the pulse and the hold are the strike binding's profile. A
             // latch that cannot be held energized (`hold_open_access: false`)
             // means the door is never held, whatever its open-access rules say
@@ -157,7 +164,8 @@ impl DoorService {
         cards_by_user: &std::collections::HashMap<Uuid, Vec<String>>,
         schedules: &[Schedule],
         tz: chrono_tz::Tz,
-        user_levels: &std::collections::HashMap<Uuid, i16>,
+        user_roles: &std::collections::HashMap<Uuid, Vec<Uuid>>,
+        default_effect: crate::access_engine::DefaultEffect,
     ) -> (BTreeSet<String>, BTreeSet<String>) {
         let graph = self.db.rbac();
         expand_rules_at(
@@ -167,7 +175,8 @@ impl DoorService {
             tz,
             Utc::now(),
             &graph,
-            user_levels,
+            user_roles,
+            default_effect,
         )
     }
 
@@ -298,9 +307,7 @@ impl DoorService {
         // `schedule_state_at`/`rule_fires`/`DoorRuleKind` primitives), and the deny
         // messages are preserved verbatim below. Pinned by contracts/door_rules.json
         // (`may_reproduces_the_per_principal_door_decision`).
-        use crate::access_engine::{
-            may, Decision, DefaultEffect, DenyReason, Principal, ResourcePolicy,
-        };
+        use crate::access_engine::{may, Decision, DenyReason, Principal, ResourcePolicy};
 
         let rules = self.db.list_rules_for_door(door.id)?;
         let schedules = self.db.list_schedules()?;
@@ -321,9 +328,15 @@ impl DoorService {
             .collect();
         let graph = self.db.rbac();
 
+        let roles = self
+            .db
+            .roles_by_user(&[user.id])?
+            .remove(&user.id)
+            .unwrap_or_default();
         let principal = Principal {
             user_id: Some(user.id),
-            level: self.db.user_effective_level(user.id)?,
+            level: graph.effective_level(&roles),
+            roles,
             card_digests,
             is_active: user.is_active,
         };
@@ -331,8 +344,9 @@ impl DoorService {
             // Doors carry no lockout today; the disabled flag is availability.
             locked_out: false,
             unavailable: (!door.enabled).then(|| "Door is disabled".to_string()),
-            // A door is restricted: no matching allow rule -> denied.
-            default_effect: DefaultEffect::Restricted,
+            // #271: the resource's own default; every door is restricted
+            // unless an administrator opened it.
+            default_effect: self.db.resource_default_effect(door.id)?,
             // Door schedules live on the rules, not the resource.
             schedule_id: None,
             training_ok: None,
@@ -601,10 +615,23 @@ pub fn expand_rules_at(
     tz: chrono_tz::Tz,
     now: chrono::DateTime<Utc>,
     graph: &crate::rbac::RoleGraph,
-    user_levels: &std::collections::HashMap<Uuid, i16>,
+    user_roles: &std::collections::HashMap<Uuid, Vec<Uuid>>,
+    default_effect: crate::access_engine::DefaultEffect,
 ) -> (BTreeSet<String>, BTreeSet<String>) {
     let mut allow = BTreeSet::<String>::new();
     let mut deny = BTreeSet::<String>::new();
+    let no_roles: Vec<Uuid> = Vec::new();
+    let roles_of = |uid: &Uuid| user_roles.get(uid).unwrap_or(&no_roles);
+
+    // #271: an open resource grants every compiled principal unless a deny says
+    // otherwise -- the list form of `may`'s default-open arm. The edge decides
+    // from these lists alone, so "open" has to be spelled out as cards here. A
+    // deny rule still wins: the edge checks deny first.
+    if default_effect == crate::access_engine::DefaultEffect::Open {
+        for cards in cards_by_user.values() {
+            allow.extend(cards.iter().cloned());
+        }
+    }
 
     for rule in rules {
         // An unparseable effect used to default to Allow. On a door, that is a
@@ -678,7 +705,23 @@ pub fn expand_rules_at(
                 // Users with no card are absent from cards_by_user and so add
                 // nothing -- exactly the previous behaviour.
                 for (uid, cards) in cards_by_user {
-                    if user_levels.get(uid).copied().unwrap_or(0) >= required {
+                    if graph.effective_level(roles_of(uid)) >= required {
+                        for c in cards {
+                            bucket.insert(c.clone());
+                        }
+                    }
+                }
+            }
+            DoorRuleKind::HasRole => {
+                if graph.role_id(&rule.value).is_none() {
+                    warn!(
+                        "Door rule of kind=has_role has unknown role '{}'",
+                        rule.value
+                    );
+                    continue;
+                }
+                for (uid, cards) in cards_by_user {
+                    if graph.holds_role(roles_of(uid), &rule.value) {
                         for c in cards {
                             bucket.insert(c.clone());
                         }

@@ -34,7 +34,15 @@ const resources = vi.hoisted(() => ({
   update: vi.fn(),
   sessions: vi.fn(),
   stop: vi.fn(),
+  listRules: vi.fn(),
+  addRule: vi.fn(),
+  removeRule: vi.fn(),
 }))
+// #271: the rules panel's editor names roles from the catalog, people from the
+// roster and windows from the schedules.
+const rbac = vi.hoisted(() => ({ config: vi.fn() }))
+const client = vi.hoisted(() => ({ get: vi.fn() }))
+const schedules = vi.hoisted(() => ({ list: vi.fn() }))
 
 const oauthAdmin = vi.hoisted(() => ({ list: vi.fn() }))
 
@@ -44,6 +52,9 @@ vi.mock('@/utils/api', () => ({
   doorsApi: doors,
   resourcesApi: resources,
   oauthAdminApi: oauthAdmin,
+  rbacApi: rbac,
+  apiClient: client,
+  schedulesApi: schedules,
 }))
 
 import ResourceWiring from '@/components/ResourceWiring.vue'
@@ -135,6 +146,98 @@ describe('ResourceWiring', () => {
     resources.sessions.mockResolvedValue({ success: true, data: [] })
     resources.list.mockResolvedValue({ success: true, data: [] })
     oauthAdmin.list.mockResolvedValue({ success: true, data: [] })
+    resources.listRules.mockResolvedValue({ success: true, data: [] })
+    rbac.config.mockResolvedValue({ success: true, data: { roles: [], permissions: [] } })
+    client.get.mockResolvedValue({ success: true, data: [] })
+    schedules.list.mockResolvedValue({ success: true, data: [] })
+  })
+
+  // ── #271: one default for every resource, and its rules ─────────────────
+
+  it('shows what each resource does when no rule matches, a door as a tool (#271)', async () => {
+    resources.list.mockResolvedValue({
+      success: true,
+      data: [{ id: 'door-1', kind: 'door', default_effect: 'open' }],
+    })
+    const snap = snapshot()
+    snap.data.tools.push(doorEntry())
+    toolModules.state.mockResolvedValue(snap)
+    const w = mount(ResourceWiring)
+    await flushPromises()
+    // What the server holds wins over the kind: this door was opened.
+    const door = w.get('[data-testid="default-effect-door-1"]')
+    expect((door.element as HTMLSelectElement).value).toBe('open')
+    // Absent from the server means the kind's default: a tool is open.
+    const tool = w.get('[data-testid="default-effect-tool-1"]')
+    expect((tool.element as HTMLSelectElement).value).toBe('open')
+  })
+
+  it('reads an absent default on a door as restricted, not open (#271)', async () => {
+    const snap = snapshot()
+    snap.data.tools.push(doorEntry())
+    toolModules.state.mockResolvedValue(snap)
+    const w = mount(ResourceWiring)
+    await flushPromises()
+    const door = w.get('[data-testid="default-effect-door-1"]')
+    expect((door.element as HTMLSelectElement).value).toBe('restricted')
+  })
+
+  it('sends a change of default and shows what the server says (#271)', async () => {
+    resources.update.mockResolvedValue({
+      success: true,
+      data: { id: 'tool-1', kind: 'tool', default_effect: 'restricted' },
+    })
+    const w = mount(ResourceWiring)
+    await flushPromises()
+    await w.get('[data-testid="default-effect-tool-1"]').setValue('restricted')
+    await flushPromises()
+    expect(resources.update).toHaveBeenCalledWith('tool-1', { default_effect: 'restricted' })
+    expect(
+      (w.get('[data-testid="default-effect-tool-1"]').element as HTMLSelectElement).value
+    ).toBe('restricted')
+
+    // And the other way, on a door: the value sent is the one picked.
+    const snap = snapshot()
+    snap.data.tools.push(doorEntry())
+    toolModules.state.mockResolvedValue(snap)
+    resources.update.mockResolvedValue({
+      success: true,
+      data: { id: 'door-1', kind: 'door', default_effect: 'open' },
+    })
+    const w2 = mount(ResourceWiring)
+    await flushPromises()
+    await w2.get('[data-testid="default-effect-door-1"]').setValue('open')
+    await flushPromises()
+    expect(resources.update).toHaveBeenLastCalledWith('door-1', { default_effect: 'open' })
+  })
+
+  it('shows the refusal and keeps the held default when the server declines (#271)', async () => {
+    resources.update.mockResolvedValue({ success: false, error: 'Resource not found' })
+    const w = mount(ResourceWiring)
+    await flushPromises()
+    await w.get('[data-testid="default-effect-tool-1"]').setValue('restricted')
+    await flushPromises()
+    expect(w.text()).toContain('Resource not found')
+    expect(
+      (w.get('[data-testid="default-effect-tool-1"]').element as HTMLSelectElement).value
+    ).toBe('open')
+  })
+
+  it("reads a resource's rules only once its panel is opened, and only its own (#271)", async () => {
+    const w = mount(ResourceWiring)
+    await flushPromises()
+    expect(resources.listRules).not.toHaveBeenCalled()
+    expect(client.get).not.toHaveBeenCalled()
+
+    const panel = w.get('[data-testid="rules-tool-1"]')
+    ;(panel.element as HTMLDetailsElement).open = true
+    await panel.trigger('toggle')
+    await flushPromises()
+
+    expect(resources.listRules).toHaveBeenCalledTimes(1)
+    expect(resources.listRules).toHaveBeenCalledWith('tool-1')
+    expect(client.get).toHaveBeenCalledWith('/admin/roster')
+    expect(panel.text()).toContain('Holds role')
   })
 
   it('names a door from the door list and labels its kind (#182)', async () => {

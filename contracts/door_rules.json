@@ -11,7 +11,14 @@
     "the producer is rewritten.",
     "",
     "`now` is fixed so schedule-gated cases are deterministic. Times are UTC;",
-    "`tz` is the site zone the intervals are interpreted in."
+    "`tz` is the site zone the intervals are interpreted in.",
+    "",
+    "#271: a user may carry `roles`, the roles they were given besides their",
+    "tier `role`. The vector graph adds `wood-shop`, `wood-shop-lead` (which",
+    "inherits `wood-shop`) and `suspended`, all at level 0. A case may set",
+    "`default_effect` (`open` | `restricted`, default `restricted`): what the",
+    "resource does when no allow rule matches. Open is compiled as every active",
+    "card on the allow list, so the edge needs no idea of a default."
   ],
   "profile_field": "rfid_card",
   "cases": [
@@ -363,6 +370,82 @@
         "edge_decisions": [
           { "card": "BANNED", "granted": false },
           { "card": "GUEST", "granted": true }
+        ]
+      }
+    },
+    {
+      "name": "a has_role rule admits exactly who holds the role, through inheritance, whatever their level",
+      "now": "2026-05-28T14:00:00Z",
+      "tz": "America/Chicago",
+      "schedules": [],
+      "users": [
+        { "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "role": "active", "roles": ["wood-shop"], "is_active": true, "cards": ["WS1"] },
+        { "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "role": "admin", "is_active": true, "cards": ["AD2"] },
+        { "id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc", "role": "guest", "roles": ["wood-shop-lead"], "is_active": true, "cards": ["LD1"] }
+      ],
+      "rules": [
+        { "kind": "has_role", "value": "wood-shop", "effect": "allow", "schedule_id": null }
+      ],
+      "decisions": [
+        { "principal": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "action": "unlock", "expect": "allow" },
+        { "principal": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "action": "unlock", "expect": "deny" },
+        { "principal": "cccccccc-cccc-4ccc-8ccc-cccccccccccc", "action": "unlock", "expect": "allow" }
+      ],
+      "expect": {
+        "server_compiled": { "allow": ["LD1", "WS1"], "deny": [] },
+        "edge_decisions": [
+          { "card": "WS1", "granted": true },
+          { "card": "LD1", "granted": true },
+          { "card": "AD2", "granted": false }
+        ]
+      }
+    },
+    {
+      "name": "a has_role rule naming an unknown role admits nobody",
+      "now": "2026-05-28T14:00:00Z",
+      "tz": "America/Chicago",
+      "schedules": [],
+      "users": [
+        { "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "role": "admin", "roles": ["wood-shop"], "is_active": true, "cards": ["AD3"] }
+      ],
+      "rules": [
+        { "kind": "has_role", "value": "no-such-role", "effect": "allow", "schedule_id": null }
+      ],
+      "decisions": [
+        { "principal": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "action": "unlock", "expect": "deny" }
+      ],
+      "expect": {
+        "server_compiled": { "allow": [], "deny": [] },
+        "edge_decisions": [
+          { "card": "AD3", "granted": false }
+        ]
+      }
+    },
+    {
+      "name": "an open resource admits every active member unless a deny matches",
+      "now": "2026-05-28T14:00:00Z",
+      "tz": "America/Chicago",
+      "schedules": [],
+      "default_effect": "open",
+      "users": [
+        { "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "role": "guest", "is_active": true, "cards": ["G1"] },
+        { "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "role": "active", "roles": ["suspended"], "is_active": true, "cards": ["S1"] },
+        { "id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd", "role": "active", "is_active": false, "cards": ["X1"] }
+      ],
+      "rules": [
+        { "kind": "has_role", "value": "suspended", "effect": "deny", "schedule_id": null }
+      ],
+      "decisions": [
+        { "principal": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "action": "use", "expect": "allow" },
+        { "principal": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "action": "use", "expect": "deny" },
+        { "principal": "dddddddd-dddd-4ddd-8ddd-dddddddddddd", "action": "use", "expect": "deny" }
+      ],
+      "expect": {
+        "server_compiled": { "allow": ["G1", "S1"], "deny": ["S1"] },
+        "edge_decisions": [
+          { "card": "G1", "granted": true },
+          { "card": "S1", "granted": false },
+          { "card": "X1", "granted": false }
         ]
       }
     }

@@ -332,7 +332,11 @@ export interface MfaWebauthnRegisterBegin {
 
 // ===== Doors =====
 
-export type DoorRuleKind = 'role' | 'user' | 'card' | 'open_access'
+/**
+ * `role` is "this level or higher"; `has_role` (#271) is "holds this role",
+ * directly or through a role that inherits it, whatever their level.
+ */
+export type DoorRuleKind = 'role' | 'has_role' | 'user' | 'card' | 'open_access'
 export type DoorRuleEffect = 'allow' | 'deny'
 export type DoorAccessMethod = 'rfid' | 'qr_checkin' | 'admin_remote'
 
@@ -1009,7 +1013,16 @@ export interface UpdateResourceRequest {
   second_factor?: SecondFactor
   /** #249: require signed messages on the local broker. Any kind. */
   require_signed?: boolean
+  /** #271: what happens when no allow rule matches. Any kind. */
+  default_effect?: DefaultEffect
 }
+
+/**
+ * #271: what a resource does when no allow rule matches. `open`: anyone a deny
+ * does not catch (training still applies); `restricted`: only an allow rule.
+ * Every door starts restricted and every tool open.
+ */
+export type DefaultEffect = 'open' | 'restricted'
 
 /** #241: who must also give a TOTP code when a card tap signs them in. */
 export type SecondFactor = 'off' | 'admins' | 'everyone'
@@ -1026,6 +1039,8 @@ export interface ResourceSummary {
   second_factor?: SecondFactor
   /** #249: absent from a server that predates it, which means off. */
   require_signed?: boolean
+  /** #271: absent from a server that predates it. */
+  default_effect?: DefaultEffect
 }
 
 // ── CS:S as an OpenID Connect provider (#225) ──────────────────────────────

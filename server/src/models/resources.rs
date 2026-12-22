@@ -49,6 +49,30 @@ impl ResourceKind {
             ResourceKind::Kiosk => session_profile::MOMENTARY,
         }
     }
+
+    /// What a resource of this kind does when no allow rule matches, unless an
+    /// administrator says otherwise (#271). A default by kind, not a rule, the
+    /// same as the session profile: a door is restricted and a tool is open
+    /// because that is how each has always behaved, and a tool only trained
+    /// members of a plan may use is a restricted tool, nothing more.
+    pub fn default_effect(self) -> &'static str {
+        match self {
+            ResourceKind::Door => default_effect::RESTRICTED,
+            ResourceKind::Tool => default_effect::OPEN,
+            // A kiosk grants nothing; restricted is the fail-closed answer.
+            ResourceKind::Kiosk => default_effect::RESTRICTED,
+        }
+    }
+}
+
+/// What a resource does when no allow rule matches (#271). Stored as
+/// `resources.default_effect` text, matching the SQL `CHECK`. `open`: anyone
+/// not denied may (subject to training); `restricted`: only a matching allow
+/// rule grants.
+pub mod default_effect {
+    pub const OPEN: &str = "open";
+    pub const RESTRICTED: &str = "restricted";
+    pub const ALL: [&str; 2] = [OPEN, RESTRICTED];
 }
 
 /// How a session on a resource ends (#182). Stored as `resources.session_profile`
@@ -126,6 +150,9 @@ pub struct Resource {
     /// Require signed messages on the local broker (#249). Any kind. Appended
     /// last: positional Queryable.
     pub require_signed: bool,
+    /// `open` | `restricted`; see [`default_effect`] (#271). Any kind. Appended
+    /// last: positional Queryable.
+    pub default_effect: String,
 }
 
 #[derive(Debug, Clone, Insertable)]
@@ -137,6 +164,7 @@ pub struct NewResource {
     pub id: Uuid,
     pub kind: String,
     pub session_profile: String,
+    pub default_effect: String,
 }
 
 impl NewResource {
@@ -146,6 +174,7 @@ impl NewResource {
             id,
             kind: kind.as_str().to_string(),
             session_profile: kind.default_session_profile().to_string(),
+            default_effect: kind.default_effect().to_string(),
         }
     }
 }

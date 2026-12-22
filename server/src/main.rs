@@ -106,6 +106,7 @@ async fn main() -> Result<(), anyhow::Error> {
     // Initialize database
     info!("Initializing database connection pool...");
     let db_manager = Arc::new(initialize_database(&app_config.database).await?);
+    db_manager.set_config_manager(config_manager.clone());
     info!("Database connection pool initialized successfully");
 
     // Test basic database operations

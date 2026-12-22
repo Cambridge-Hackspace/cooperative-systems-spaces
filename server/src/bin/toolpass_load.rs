@@ -63,7 +63,8 @@ use css_server::auth::PasswordHashUtil;
 use css_server::database::MIGRATIONS;
 use css_server::models::{
     role, CardStatus, LedgerEntryType, NewMembershipLedgerEntry, NewTool, NewToolRateTier,
-    NewToolTierAssignment, NewTrainingWaiver, NewUser, NewUserCard, ToolCategory, ToolStatus,
+    NewToolTierAssignment, NewTrainingWaiver, NewUser, NewUserCard, ResourceKind, ToolCategory,
+    ToolStatus,
 };
 use css_server::schema::{
     membership_ledger, resources, roles, tool_rate_tiers, tool_tier_assignments,
@@ -668,7 +669,13 @@ fn load(
                 // #101: every tool IS a resource. Same-transaction parent row; the
                 // shared-PK FK is deferred so insert order does not matter here.
                 diesel::insert_into(resources::table)
-                    .values((resources::id.eq(id), resources::kind.eq("tool")))
+                    .values((
+                        resources::id.eq(id),
+                        resources::kind.eq("tool"),
+                        // #271: a tool is open unless an administrator restricts
+                        // it; the column's SQL default is the fail-closed one.
+                        resources::default_effect.eq(ResourceKind::Tool.default_effect()),
+                    ))
                     .execute(conn)?;
                 c.tools += 1;
                 id

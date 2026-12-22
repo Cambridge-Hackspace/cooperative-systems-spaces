@@ -176,6 +176,9 @@ async fn assign_user_role(
     {
         tracing::warn!("failed to log user role assignment: {e}");
     }
+    // #271: a has_role rule matches on exactly this, so a door's lists change
+    // with it now, not at the next schedule tick.
+    state.door_service.republish_all();
     Ok(Json(ApiResponse::success(())))
 }
 
@@ -233,6 +236,9 @@ async fn unassign_user_role(
     {
         tracing::warn!("failed to log user role unassignment: {e}");
     }
+    // #271: a has_role rule matches on exactly this, so a door's lists change
+    // with it now, not at the next schedule tick.
+    state.door_service.republish_all();
     Ok(Json(ApiResponse::success(())))
 }
 

@@ -331,104 +331,14 @@
           </div>
         </div>
 
-        <!-- Rules tab -->
+        <!-- Rules tab: the one rule editor, shared with every resource (#271) -->
         <div v-else-if="detailTab === 'rules'">
-          <div v-if="!detail.rules.length" class="text-sm text-base-content/60 mb-3">
-            No rules yet. Add one below.
-          </div>
-          <table v-else class="table table-sm">
-            <thead>
-              <tr>
-                <th>Kind</th>
-                <th>Value</th>
-                <th>Effect</th>
-                <th>Schedule</th>
-                <th></th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="r in detail.rules" :key="r.id">
-                <td>{{ r.kind }}</td>
-                <td class="font-mono text-xs">{{ ruleValueLabel(r) }}</td>
-                <td>
-                  <span
-                    class="badge"
-                    :class="r.effect === 'deny' ? 'badge-error' : 'badge-success'"
-                    >{{ r.effect }}</span
-                  >
-                </td>
-                <td class="text-xs">{{ scheduleLabel(r.schedule_id) }}</td>
-                <td class="text-right">
-                  <button class="btn btn-ghost btn-xs text-error" @click="removeRule(r)">
-                    Remove
-                  </button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-
-          <div
-            class="border-t border-base-300 mt-4 pt-3 grid grid-cols-1 md:grid-cols-5 gap-2 items-end"
-          >
-            <div class="form-control">
-              <label class="label py-1"><span class="label-text">Kind</span></label>
-              <select v-model="newRule.kind" class="select select-bordered select-sm">
-                <option value="role">Role (≥)</option>
-                <option value="user">User</option>
-                <option value="card">Card ID</option>
-                <option value="open_access">Open Access</option>
-              </select>
-            </div>
-            <div v-if="newRule.kind !== 'open_access'" class="form-control md:col-span-2">
-              <label class="label py-1"><span class="label-text">Value</span></label>
-              <select
-                v-if="newRule.kind === 'role'"
-                v-model="newRule.value"
-                class="select select-bordered select-sm"
-              >
-                <option value="active">Active</option>
-                <option value="staff">Staff</option>
-                <option value="admin">Admin</option>
-              </select>
-              <select
-                v-else-if="newRule.kind === 'user'"
-                v-model="newRule.value"
-                class="select select-bordered select-sm"
-              >
-                <option value="">— pick a user —</option>
-                <option v-for="u in users" :key="u.id" :value="u.id">
-                  {{ u.full_name }} (@{{ u.username }})
-                </option>
-              </select>
-              <input
-                v-else
-                v-model="newRule.value"
-                type="text"
-                class="input input-bordered input-sm"
-                placeholder="card ID"
-              />
-            </div>
-            <div class="form-control">
-              <label class="label py-1"><span class="label-text">Effect</span></label>
-              <select v-model="newRule.effect" class="select select-bordered select-sm">
-                <option value="allow">Allow</option>
-                <option value="deny">Deny</option>
-              </select>
-            </div>
-            <div class="form-control">
-              <label class="label py-1"><span class="label-text">Schedule</span></label>
-              <SchedulePicker v-model="newRule.schedule_id" :schedules="schedules" />
-            </div>
-            <button
-              class="btn btn-primary btn-sm md:col-span-5"
-              :disabled="
-                newRule.kind === 'open_access' ? !newRule.schedule_id : !newRule.value.trim()
-              "
-              @click="addRule"
-            >
-              Add rule
-            </button>
-          </div>
+          <ResourceRules
+            :resource-id="detail.id"
+            :users="users"
+            :schedules="schedules"
+            @notify="notify"
+          />
         </div>
 
         <!-- Events tab -->
@@ -496,19 +406,9 @@ import { ref } from 'vue'
 import { useReloadOnReactivate } from '@/composables/useReloadOnReactivate'
 import QRCode from 'qrcode'
 import { doorsApi, placesApi, schedulesApi, toolModulesApi, apiClient } from '@/utils/api'
-import type {
-  Door,
-  DoorAccessEvent,
-  DoorAccessRule,
-  DoorDetail,
-  DoorRuleEffect,
-  DoorRuleKind,
-  Place,
-  Schedule,
-  User,
-} from '@/types'
+import type { Door, DoorAccessEvent, DoorDetail, Place, Schedule, User } from '@/types'
 import PlacePicker from './PlacePicker.vue'
-import SchedulePicker from './SchedulePicker.vue'
+import ResourceRules from './ResourceRules.vue'
 
 withDefaults(
   defineProps<{
@@ -595,17 +495,6 @@ const qrDataUrl = ref('')
 const unlockingId = ref<string | null>(null)
 
 const schedules = ref<Schedule[]>([])
-const newRule = ref<{
-  kind: DoorRuleKind
-  value: string
-  effect: DoorRuleEffect
-  schedule_id: string | null
-}>({
-  kind: 'role',
-  value: 'active',
-  effect: 'allow',
-  schedule_id: null,
-})
 
 function notify(msg: string, ok = true) {
   flash.value = msg
@@ -655,19 +544,9 @@ function placeLabel(id: string | null | undefined) {
   if (!p) return id.slice(0, 8)
   return p.is_special ? `★ ${p.name}` : p.name
 }
-function scheduleLabel(id: string | null | undefined) {
-  if (!id) return 'Always'
-  const s = schedules.value.find((x) => x.id === id)
-  return s?.name ?? id.slice(0, 8)
-}
 function userLabel(id: string) {
   const u = users.value.find((x) => x.id === id)
   return u ? `${u.full_name} (@${u.username})` : id.slice(0, 8)
-}
-function ruleValueLabel(r: DoorAccessRule) {
-  if (r.kind === 'open_access') return '— (held open on schedule)'
-  if (r.kind === 'user') return userLabel(r.value)
-  return r.value
 }
 
 async function loadDoors() {
@@ -970,42 +849,12 @@ async function switchToQr() {
   } else notify(r.error || 'Failed to load QR code', false)
 }
 
-async function addRule() {
-  if (!detail.value) return
-  const isOpenAccess = newRule.value.kind === 'open_access'
-  // Open Access carries no value but requires a schedule (the server enforces
-  // both); every other kind requires a value.
-  if (isOpenAccess ? !newRule.value.schedule_id : !newRule.value.value.trim()) return
-  const payload = { ...newRule.value, value: isOpenAccess ? '' : newRule.value.value }
-  const r = await doorsApi.addRule(detail.value.id, payload)
-  if (r.success) {
-    notify('Rule added')
-    newRule.value.value = newRule.value.kind === 'role' ? 'active' : ''
-    newRule.value.schedule_id = null
-    await openDetail(detail.value)
-  } else notify(r.error || 'Failed to add rule', false)
-}
-
 async function loadSchedules() {
   try {
     const r = await schedulesApi.list()
     if (r.success && r.data) schedules.value = r.data
   } catch {
     schedules.value = []
-  }
-}
-
-async function removeRule(rule: DoorAccessRule) {
-  if (!detail.value) return
-  if (!confirm('Remove this rule?')) return
-  try {
-    const r = await doorsApi.removeRule(detail.value.id, rule.id)
-    if (r.success) {
-      notify('Rule removed')
-      await openDetail(detail.value)
-    } else notify(r.error || 'Failed', false)
-  } catch (e: any) {
-    notify(e?.response?.data?.error || 'Failed to remove rule', false)
   }
 }
 

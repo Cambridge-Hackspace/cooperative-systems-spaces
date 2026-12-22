@@ -60,6 +60,9 @@ pub fn admin_routes() -> Router<AppState> {
         // #228: every resource's settings, for the wiring page.
         .route("/", get(list_resources))
         .route("/{id}", patch(update_resource))
+        // #271: rules on any resource -- a door's and a tool's are the same.
+        .route("/{id}/rules", get(list_rules).post(add_rule))
+        .route("/{id}/rules/{rule_id}", axum::routing::delete(remove_rule))
         // #190: the open sessions on every resource, and ending one.
         .route("/sessions", get(list_open_sessions))
         .route("/{id}/stop", post(admin_stop))
@@ -89,6 +92,10 @@ pub struct UpdateResourceRequest {
     /// Require signed messages on the local broker (#249). Any kind.
     #[serde(default)]
     pub require_signed: Option<bool>,
+    /// What happens when no allow rule matches (#271): `open` or `restricted`.
+    /// Any kind.
+    #[serde(default)]
+    pub default_effect: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -100,6 +107,7 @@ pub struct ResourceSummary {
     pub sign_in_app: Option<Uuid>,
     pub second_factor: String,
     pub require_signed: bool,
+    pub default_effect: String,
 }
 
 impl From<crate::models::Resource> for ResourceSummary {
@@ -112,6 +120,7 @@ impl From<crate::models::Resource> for ResourceSummary {
             sign_in_app: r.sign_in_app,
             second_factor: r.second_factor,
             require_signed: r.require_signed,
+            default_effect: r.default_effect,
         }
     }
 }
@@ -148,9 +157,10 @@ async fn update_resource(
         && req.sign_in_app.is_none()
         && req.second_factor.is_none()
         && req.require_signed.is_none()
+        && req.default_effect.is_none()
     {
         return Err(ApiError::BadRequest(
-            "nothing to change: send session_profile, identify_member, sign_in_app, second_factor or require_signed"
+            "nothing to change: send session_profile, identify_member, sign_in_app, second_factor, require_signed or default_effect"
                 .to_string(),
         ));
     }
@@ -160,6 +170,17 @@ async fn update_resource(
         .session_profile
         .as_deref()
         .map(|p| crate::api::tool_modules::one_of(p, &session_profile::ALL, "session_profile"))
+        .transpose()?;
+    let default_effect = req
+        .default_effect
+        .as_deref()
+        .map(|d| {
+            crate::api::tool_modules::one_of(
+                d,
+                &crate::models::default_effect::ALL,
+                "default_effect",
+            )
+        })
         .transpose()?;
     let Some(current) = state.db.get_resource(id)? else {
         return Err(ApiError::NotFound("Resource not found".to_string()));
@@ -244,6 +265,16 @@ async fn update_resource(
         };
         updated = u;
     }
+    let default_changed = match default_effect.as_deref() {
+        Some(effect) if effect != updated.default_effect => {
+            let Some(u) = state.db.update_resource_default_effect(id, effect)? else {
+                return Err(ApiError::NotFound("Resource not found".to_string()));
+            };
+            updated = u;
+            true
+        }
+        _ => false,
+    };
 
     let log = NewAuditLog {
         event_type: AuditEventType::ResourceUpdated.as_str().to_string(),
@@ -257,6 +288,7 @@ async fn update_resource(
             "sign_in_app": updated.sign_in_app,
             "second_factor": updated.second_factor,
             "require_signed": updated.require_signed,
+            "default_effect": updated.default_effect,
         }),
         ip_address: None,
         user_agent: None,
@@ -267,8 +299,175 @@ async fn update_resource(
     // The profile travels in the wiring snapshot, and the coordinator acts on
     // it, so the change reaches it now rather than at the next poll.
     toolguard::broadcast_module_state(&state).await;
+    // Who a door opens for is compiled into the lists its edge holds, so a
+    // change of default has to reach them now (#271).
+    if default_changed {
+        after_access_change(&state, &updated);
+    }
 
     Ok(Json(ApiResponse::success(ResourceSummary::from(updated))))
+}
+
+// ---------------------------------------------------------------------------
+// Access rules, on any resource (#271)
+// ---------------------------------------------------------------------------
+
+/// After a change to who may use a resource. A door's edge holds compiled card
+/// lists and is pushed new ones; a tool's edge pulls its allow-list, so nothing
+/// is pushed for a tool. (That split is in the wire, not in the rules.)
+fn after_access_change(state: &AppState, resource: &crate::models::Resource) {
+    if resource.kind == crate::models::ResourceKind::Door.as_str() {
+        crate::api::doors::maybe_publish_door(state, resource.id);
+    }
+}
+
+fn existing_resource(state: &AppState, id: Uuid) -> Result<crate::models::Resource, ApiError> {
+    state
+        .db
+        .get_resource(id)?
+        .ok_or_else(|| ApiError::NotFound("Resource not found".to_string()))
+}
+
+/// GET /api/admin/resources/{id}/rules
+pub(crate) async fn list_rules(
+    State(state): State<AppState>,
+    _admin: AdminUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ApiResponse<Vec<crate::models::AccessRule>>>, ApiError> {
+    existing_resource(&state, id)?;
+    Ok(Json(ApiResponse::success(
+        state.db.list_rules_for_door(id)?,
+    )))
+}
+
+/// POST /api/admin/resources/{id}/rules
+pub(crate) async fn add_rule(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<crate::api::doors::AddRuleRequest>,
+) -> Result<
+    (
+        axum::http::StatusCode,
+        Json<ApiResponse<crate::models::AccessRule>>,
+    ),
+    ApiError,
+> {
+    use crate::models::DoorRuleKind;
+    let resource = existing_resource(&state, id)?;
+    let value = match req.kind {
+        // Open Access carries no `value` (the strike is held open for everyone
+        // while its window is active), but it *requires* a schedule: an
+        // unscheduled open-access rule would hold the resource open forever.
+        DoorRuleKind::OpenAccess => {
+            if req.schedule_id.is_none() {
+                return Err(ApiError::BadRequest(
+                    "open_access rules require a schedule".to_string(),
+                ));
+            }
+            String::new()
+        }
+        DoorRuleKind::Card => {
+            // #120 (#122/H3): store the card's wire-digest, never the plaintext
+            // code. Write-only, like a sealed card (#108). Requires the cipher.
+            let raw = req.value.trim();
+            if raw.is_empty() {
+                return Err(ApiError::BadRequest("value is required".to_string()));
+            }
+            let cipher = state.card_cipher.as_deref().ok_or_else(|| {
+                ApiError::Conflict(
+                    "card rules require card encryption keys to be configured".to_string(),
+                )
+            })?;
+            hex::encode(cipher.wire_digest(raw).map_err(|e| {
+                ApiError::ValidationError(format!("could not process card value: {e}"))
+            })?)
+        }
+        // #271: a rule naming a role nobody can hold would match nobody and
+        // look as if it did something; refuse it by name.
+        DoorRuleKind::HasRole => {
+            let name = req.value.trim();
+            if name.is_empty() {
+                return Err(ApiError::BadRequest("value is required".to_string()));
+            }
+            if state.db.rbac().role_id(name).is_none() {
+                return Err(ApiError::BadRequest(format!("no role named '{name}'")));
+            }
+            name.to_string()
+        }
+        DoorRuleKind::Role | DoorRuleKind::User => {
+            if req.value.trim().is_empty() {
+                return Err(ApiError::BadRequest("value is required".to_string()));
+            }
+            req.value
+        }
+    };
+    let rule = state.db.insert_door_rule(&crate::models::NewAccessRule {
+        resource_id: id,
+        kind: req.kind.as_str().to_string(),
+        value,
+        effect: req.effect.as_str().to_string(),
+        schedule_id: req.schedule_id,
+    })?;
+    let log = NewAuditLog {
+        event_type: AuditEventType::DoorRuleAdded.as_str().to_string(),
+        user_id: Some(admin.0.id),
+        actor_id: Some(admin.0.id),
+        event_data: serde_json::json!({
+            "door_id": id,
+            "resource_id": id,
+            "resource_kind": resource.kind,
+            "rule_id": rule.id,
+            "kind": rule.kind,
+            "value": rule.value,
+            "effect": rule.effect,
+        }),
+        ip_address: None,
+        user_agent: None,
+    };
+    if let Err(e) = state.db.create_audit_log(&log) {
+        tracing::error!("Failed to write door_rule_added audit log: {}", e);
+    }
+    after_access_change(&state, &resource);
+    Ok((
+        axum::http::StatusCode::CREATED,
+        Json(ApiResponse::success(rule)),
+    ))
+}
+
+/// DELETE /api/admin/resources/{id}/rules/{rule_id}
+pub(crate) async fn remove_rule(
+    State(state): State<AppState>,
+    admin: AdminUser,
+    Path((id, rule_id)): Path<(Uuid, Uuid)>,
+) -> Result<Json<ApiResponse<()>>, ApiError> {
+    let resource = existing_resource(&state, id)?;
+    if state.db.delete_door_rule(id, rule_id)? == 0 {
+        return Err(ApiError::NotFound("Rule not found".to_string()));
+    }
+    let log = NewAuditLog {
+        event_type: AuditEventType::DoorRuleRemoved.as_str().to_string(),
+        user_id: Some(admin.0.id),
+        actor_id: Some(admin.0.id),
+        event_data: serde_json::json!({
+            "door_id": id,
+            "resource_id": id,
+            "resource_kind": resource.kind,
+            "rule_id": rule_id,
+        }),
+        ip_address: None,
+        user_agent: None,
+    };
+    if let Err(e) = state.db.create_audit_log(&log) {
+        tracing::error!("Failed to write door_rule_removed audit log: {}", e);
+    }
+    after_access_change(&state, &resource);
+    Ok(Json(ApiResponse::<()> {
+        success: true,
+        data: None,
+        message: Some("Rule removed".to_string()),
+        error: None,
+    }))
 }
 
 // ---------------------------------------------------------------------------

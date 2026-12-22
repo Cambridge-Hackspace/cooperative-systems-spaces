@@ -105,6 +105,41 @@
           </label>
 
           <!--
+            #271: who may use this resource when no rule says. A door and a tool
+            are the same here: every door starts restricted and every tool open,
+            and either can be the other. "Only plan holders on the table saw" is
+            restricted plus a Holds role rule below.
+          -->
+          <label class="flex items-center gap-2 text-sm">
+            <span class="text-base-content/70">When no rule matches</span>
+            <select
+              class="select select-bordered select-xs"
+              :value="defaultEffectOf(tool)"
+              :data-testid="`default-effect-${tool.tool_id}`"
+              @change="setDefaultEffect(tool, $event.target as HTMLSelectElement)"
+            >
+              <option value="open">open (anyone not denied; training still applies)</option>
+              <option value="restricted">restricted (only an allow rule)</option>
+            </select>
+          </label>
+
+          <details
+            class="text-sm"
+            :data-testid="`rules-${tool.tool_id}`"
+            @toggle="onRulesToggle(tool, $event.target as HTMLDetailsElement)"
+          >
+            <summary class="cursor-pointer text-base-content/70">Access rules</summary>
+            <ResourceRules
+              v-if="rulesOpened.includes(tool.tool_id)"
+              class="mt-2"
+              :resource-id="tool.tool_id"
+              :users="ruleUsers"
+              :schedules="ruleSchedules"
+              @notify="onRulesNotify"
+            />
+          </details>
+
+          <!--
             #241: a yes can also sign the member in to one of the space's own
             apps, so a card tap at its station is a sign-in. Only apps CS:S may
             sign in without asking -- the space's own, with a secret, enabled --
@@ -277,15 +312,27 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useReloadOnReactivate } from '@/composables/useReloadOnReactivate'
-import { doorsApi, oauthAdminApi, resourcesApi, toolModulesApi, toolsApi } from '@/utils/api'
+import {
+  apiClient,
+  doorsApi,
+  oauthAdminApi,
+  resourcesApi,
+  schedulesApi,
+  toolModulesApi,
+  toolsApi,
+} from '@/utils/api'
+import ResourceRules from './ResourceRules.vue'
 import type {
+  DefaultEffect,
   Door,
   OAuthClient,
   OpenSessionView,
   ResourceSummary,
+  Schedule,
   SecondFactor,
   ToolModuleStateTool,
   UpdateResourceRequest,
+  User,
 } from '@/types'
 import type { Tool } from '@/types/tools'
 
@@ -360,6 +407,48 @@ async function setRequireSigned(t: ToolModuleStateTool, box: HTMLInputElement) {
   if (!(await saveSetting(t, body, 'Requiring signed messages was not changed'))) {
     box.checked = requiresSigned(t)
   }
+}
+
+/**
+ * #271: what this resource does when no rule matches, or its kind's default
+ * from a server that predates the setting.
+ */
+function defaultEffectOf(t: ToolModuleStateTool): DefaultEffect {
+  const held = settings.value.find((s) => s.id === t.tool_id)?.default_effect
+  if (held) return held
+  return t.kind === 'door' ? 'restricted' : 'open'
+}
+
+async function setDefaultEffect(t: ToolModuleStateTool, select: HTMLSelectElement) {
+  const effect = select.value
+  if (effect !== 'open' && effect !== 'restricted') return
+  // Refused, the select shows what the server holds: its value is bound to
+  // `settings`, which a refusal leaves alone, and the re-render puts it back.
+  await saveSetting(t, { default_effect: effect }, 'Who may use it was not changed')
+}
+
+// #271: the people and schedules a rule can name, loaded the first time any
+// resource's rules are opened rather than with the page.
+// A resource's editor mounts (and reads its rules) only once its panel opens.
+const rulesOpened = ref<string[]>([])
+const ruleUsers = ref<User[]>([])
+const ruleSchedules = ref<Schedule[]>([])
+
+async function onRulesToggle(t: ToolModuleStateTool, panel: HTMLDetailsElement) {
+  if (!panel.open || rulesOpened.value.includes(t.tool_id)) return
+  if (rulesOpened.value.length === 0) {
+    const [people, windows] = await Promise.all([
+      apiClient.get<User[]>('/admin/roster'),
+      schedulesApi.list(),
+    ])
+    if (people.success && people.data) ruleUsers.value = people.data
+    if (windows.success && windows.data) ruleSchedules.value = windows.data
+  }
+  rulesOpened.value = [...rulesOpened.value, t.tool_id]
+}
+
+function onRulesNotify(message: string, ok: boolean) {
+  error.value = ok ? '' : message
 }
 
 /** Send a change of a resource's settings, keeping what the server answers. */
