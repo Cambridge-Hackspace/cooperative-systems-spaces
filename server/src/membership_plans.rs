@@ -204,6 +204,63 @@ pub fn plan_change_tier(
     Some(new_member_role.to_string())
 }
 
+/// Why a plan may not grant `role` as an extra role (#271), or `None`.
+///
+/// One rule, applied when a plan is saved, at boot, and at every grant: an
+/// extra role carries nothing, directly or through inheritance, that the
+/// `active` tier does not -- no permission it lacks and no higher level.
+/// Billing never grants staff or admin, by tier or by the side door. A tier
+/// role is refused too: a plan's tier is its member role, managed by level.
+///
+/// With no `active` role in the graph there is nothing to measure against,
+/// so every role is refused.
+pub fn extra_role_error(graph: &crate::rbac::RoleGraph, role: &str) -> Option<String> {
+    if crate::models::role::is_tier(role) {
+        return Some(format!(
+            "{role:?} is a tier; a plan's tier is its member role, not an extra role"
+        ));
+    }
+    let Some(id) = graph.role_id(role) else {
+        return Some(format!("no role named {role:?}"));
+    };
+    let Some(ceiling) = graph.role_id(crate::models::role::ACTIVE) else {
+        return Some("there is no active role to measure an extra role against".to_string());
+    };
+    let allowed = graph.effective_permissions(&[ceiling]);
+    let mut above: Vec<String> = graph
+        .effective_permissions(&[id])
+        .into_iter()
+        .filter(|p| !allowed.contains(p))
+        .collect();
+    if !above.is_empty() {
+        above.sort();
+        return Some(format!(
+            "{role:?} carries {} which active does not; dues never grant staff or admin",
+            above.join(", ")
+        ));
+    }
+    if graph.effective_level(&[id]) > graph.effective_level(&[ceiling]) {
+        return Some(format!(
+            "{role:?} ranks above active; dues never grant staff or admin"
+        ));
+    }
+    None
+}
+
+/// What to grant and take back so a member's plan-granted roles become
+/// `desired` (#271): `(grant, remove)`, each sorted. `held_by_plan` is what
+/// the plan has granted them so far; a role they hold only by hand is not in
+/// it, so it is never taken.
+pub fn plan_role_changes(desired: &[Uuid], held_by_plan: &[Uuid]) -> (Vec<Uuid>, Vec<Uuid>) {
+    let want: HashSet<Uuid> = desired.iter().copied().collect();
+    let have: HashSet<Uuid> = held_by_plan.iter().copied().collect();
+    let mut grant: Vec<Uuid> = want.difference(&have).copied().collect();
+    let mut remove: Vec<Uuid> = have.difference(&want).copied().collect();
+    grant.sort();
+    remove.sort();
+    (grant, remove)
+}
+
 /// Whether a member is shown a plan (#275).
 ///
 /// Their own plan, always: an admin may have put them on one that is not
@@ -484,5 +541,104 @@ mod tests {
             assert_eq!(period_from_str(s), Some(p));
         }
         assert_eq!(period_from_str("Monthly"), None);
+    }
+
+    /// The seeded ladder plus the roles a plan might name (#271). Levels and
+    /// permissions are written out here, not read from the seed, so the test
+    /// states the shape it checks.
+    fn graph() -> crate::rbac::RoleGraph {
+        let id = |n: u128| Uuid::from_u128(n);
+        let roles = vec![
+            (id(1), "guest".to_string(), 1),
+            (id(2), "historical".to_string(), 2),
+            (id(3), "active".to_string(), 3),
+            (id(4), "staff".to_string(), 4),
+            (id(5), "admin".to_string(), 5),
+            (id(10), "wood-shop".to_string(), 0),
+            (id(11), "wood-shop-lead".to_string(), 0),
+            (id(12), "keyholder".to_string(), 0),
+            (id(13), "tall".to_string(), 4),
+            (id(14), "admin-ish".to_string(), 0),
+            (id(15), "like-active".to_string(), 0),
+            (id(16), "member-perm".to_string(), 0),
+        ];
+        let perms = vec![
+            (id(2), "member.history".to_string()),
+            (id(3), "member.access".to_string()),
+            (id(4), "staff.access".to_string()),
+            (id(5), "admin.access".to_string()),
+            (id(14), "admin.access".to_string()),
+            (id(16), "member.access".to_string()),
+        ];
+        let edges = vec![
+            (id(3), id(2)),
+            (id(4), id(3)),
+            (id(5), id(4)),
+            (id(11), id(10)),
+            (id(12), id(4)),
+            (id(15), id(3)),
+        ];
+        crate::rbac::RoleGraph::from_rows(&roles, &perms, &edges)
+    }
+
+    #[test]
+    fn an_extra_role_within_active_is_allowed() {
+        let g = graph();
+        assert_eq!(extra_role_error(&g, "wood-shop"), None);
+        assert_eq!(extra_role_error(&g, "wood-shop-lead"), None);
+        // A permission active holds is not above it.
+        assert_eq!(extra_role_error(&g, "member-perm"), None);
+        // Inheriting active itself carries exactly what active does.
+        assert_eq!(extra_role_error(&g, "like-active"), None);
+    }
+
+    #[test]
+    fn an_extra_role_reaching_staff_through_inheritance_is_refused() {
+        let why = extra_role_error(&graph(), "keyholder").expect("refused");
+        // It names what is above active, and not what active holds as well.
+        assert!(why.contains("staff.access"), "{why}");
+        assert!(!why.contains("member.access"), "{why}");
+    }
+
+    #[test]
+    fn an_extra_role_with_its_own_admin_permission_is_refused() {
+        let why = extra_role_error(&graph(), "admin-ish").expect("refused");
+        assert!(why.contains("admin.access"), "{why}");
+    }
+
+    #[test]
+    fn an_extra_role_ranked_above_active_is_refused() {
+        let why = extra_role_error(&graph(), "tall").expect("refused");
+        assert!(why.contains("ranks above active"), "{why}");
+    }
+
+    #[test]
+    fn a_tier_or_an_unknown_role_is_not_an_extra_role() {
+        let g = graph();
+        for tier in ["guest", "historical", "active", "staff", "admin"] {
+            assert!(extra_role_error(&g, tier).is_some_and(|w| w.contains("is a tier")));
+        }
+        assert!(extra_role_error(&g, "nobody").is_some_and(|w| w.contains("no role named")));
+    }
+
+    #[test]
+    fn with_no_active_role_every_extra_role_is_refused() {
+        let g = crate::rbac::RoleGraph::from_rows(
+            &[(Uuid::from_u128(10), "wood-shop".to_string(), 0)],
+            &[],
+            &[],
+        );
+        assert!(extra_role_error(&g, "wood-shop").is_some());
+    }
+
+    #[test]
+    fn plan_role_changes_grant_the_missing_and_take_the_unwanted() {
+        let id = |n: u128| Uuid::from_u128(n);
+        let (grant, remove) = plan_role_changes(&[id(3), id(1), id(2)], &[id(2), id(4)]);
+        assert_eq!(grant, vec![id(1), id(3)]);
+        assert_eq!(remove, vec![id(4)]);
+        // Nothing wanted takes back everything the plan gave, and only that.
+        assert_eq!(plan_role_changes(&[], &[id(2)]), (vec![], vec![id(2)]));
+        assert_eq!(plan_role_changes(&[id(2)], &[id(2)]), (vec![], vec![]));
     }
 }

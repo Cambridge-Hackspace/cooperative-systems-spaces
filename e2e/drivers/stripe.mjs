@@ -926,6 +926,100 @@ await main(async () => {
   assertEq('stripe/member-plans/own-view-names-the-plan-id', priceless.id, ownView.plan_id, JSON.stringify(ownView))
   assertEq('stripe/member-plans/own-view-names-the-period', 'monthly', ownView.due_period, JSON.stringify(ownView))
 
+  // ---- P. a plan's extra roles, taken back exactly (#271) ------------------
+  // A plan may grant roles besides its tier. The module grants them while a
+  // member is enrolled and takes back exactly what it gave: a role an
+  // administrator also gave by hand survives a lapse and a change of plan.
+  const xPayer = await account('stripe22')
+  const handHeld = await account('stripe23')
+  const mover = await account('stripe24')
+  const xtag = xPayer.username
+  const mkRole = async (name) =>
+    (await POST('/api/admin/rbac/roles', { token: admin.token, body: { name, description: 'e2e plan extra role', level: 0 } })).json?.data?.id
+  const [woodName, storeName, keyName, handName] = ['wood', 'store', 'key', 'hand'].map((n) => `${n}_${xtag}`)
+  const [wood, store, keyRole, handRole] = await Promise.all([woodName, storeName, keyName, handName].map(mkRole))
+  ok('stripe/extras/roles-created', [wood, store, keyRole, handRole].every((id) => typeof id === 'string'), 'a role was not created')
+  const rbacRoles = (await GET('/api/admin/rbac', { token: admin.token })).json?.data?.roles ?? []
+  const staffId = rbacRoles.find((r) => r.name === 'staff')?.id
+  await PUT(`/api/admin/rbac/roles/${keyRole}/inheritance`, { token: admin.token, body: { inherits: [staffId] } })
+
+  const heldRoles = async (u) => (await GET(`/api/admin/users/${u.user.id}/roles`, { token: admin.token })).json?.data ?? []
+  const holding = async (u, name) => (await heldRoles(u)).find((r) => r.name === name) ?? null
+  const extrasOf = async (u) => (await heldRoles(u)).map((r) => r.name).filter((n) => n.endsWith(`_${xtag}`)).sort()
+  const setRoles = (planId, roles) => PUT(`/api/admin/membership/plans/${planId}/roles`, { token: admin.token, body: { roles } })
+  const giveByHand = (u, roleId) => POST(`/api/admin/users/${u.user.id}/roles`, { token: admin.token, body: { role_id: roleId } })
+  const mkExtraPlan = async (name) =>
+    (await POST('/api/admin/membership/plans', {
+      token: admin.token,
+      body: { name: `${name} ${xtag}`, due_amount: '3.00', due_period: 'monthly', member_role: 'active', lapsed_role: 'historical' },
+    })).json?.data ?? {}
+  const woodPlan = await mkExtraPlan('Wood shop')
+  const storePlan = await mkExtraPlan('Storage')
+
+  // What a plan may name is checked when it is saved.
+  const named = await setRoles(woodPlan.id, [woodName])
+  assertEq('stripe/extras/plan-roles-accepted', 200, named.status, named.text.slice(0, 200))
+  assertEq('stripe/extras/plan-reports-its-roles', JSON.stringify([woodName]), JSON.stringify(named.json?.data?.extra_roles), named.text.slice(0, 300))
+  const viaStaff = await setRoles(woodPlan.id, [keyName])
+  assertEq('stripe/extras/role-reaching-staff-refused', 400, viaStaff.status, viaStaff.text.slice(0, 200))
+  ok('stripe/extras/refusal-names-the-permission', /staff\.access/.test(viaStaff.text), viaStaff.text.slice(0, 200))
+  assertEq('stripe/extras/tier-as-extra-refused', 400, (await setRoles(woodPlan.id, ['active'])).status)
+  assertEq('stripe/extras/unknown-role-refused', 400, (await setRoles(woodPlan.id, [`nosuch_${xtag}`])).status)
+  const xAfterRefusals = (await plans()).find((p) => p.id === woodPlan.id) ?? {}
+  assertEq('stripe/extras/refusals-changed-nothing', JSON.stringify([woodName]), JSON.stringify(xAfterRefusals.extra_roles))
+  assertEq('stripe/extras/second-plan-roles-accepted', 200, (await setRoles(storePlan.id, [storeName])).status)
+
+  // Payment grants the plan's role, marked as the plan's.
+  await setPlan(xPayer.user.id, woodPlan.id)
+  ok('stripe/extras/payer-starts-without-it', (await holding(xPayer, woodName)) === null)
+  await cash(xPayer.user.id, '3.00', admin.token)
+  const xPaid = await holding(xPayer, woodName)
+  ok('stripe/extras/payment-grants-the-plans-role', xPaid?.by_plan === true && xPaid?.by_hand === false, JSON.stringify(xPaid))
+  // An administrator cannot take back what the plan gave.
+  const handRemove = await DELETE(`/api/admin/users/${xPayer.user.id}/roles/${wood}`, { token: admin.token })
+  assertEq('stripe/extras/plan-role-not-removable-by-hand', 409, handRemove.status, handRemove.text.slice(0, 200))
+  ok('stripe/extras/and-it-is-still-held', (await holding(xPayer, woodName))?.by_plan === true)
+
+  // The same role given by hand as well survives a lapse; the plan's alone does not.
+  await giveByHand(handHeld, wood)
+  await setPlan(handHeld.user.id, woodPlan.id)
+  await cash(handHeld.user.id, '3.00', admin.token)
+  const both = await holding(handHeld, woodName)
+  ok('stripe/extras/held-both-ways', both?.by_hand === true && both?.by_plan === true, JSON.stringify(both))
+  await setNextDue(xPayer.user.id, yesterday, admin.token)
+  await setNextDue(handHeld.user.id, yesterday, admin.token)
+  await reconcile(admin.token)
+  await assertMembership('stripe/extras/payer-lapsed', xPayer, { role: 'historical', enrolled: false, balance: 0 })
+  ok('stripe/extras/lapse-takes-the-plans-role', (await holding(xPayer, woodName)) === null, JSON.stringify(await heldRoles(xPayer)))
+  const kept = await holding(handHeld, woodName)
+  ok('stripe/extras/lapse-leaves-the-hand-given-role', kept?.by_hand === true && kept?.by_plan === false, JSON.stringify(kept))
+
+  // A change of plan leaves the new plan's roles and the hand-given ones, nothing else.
+  await giveByHand(mover, handRole)
+  await setPlan(mover.user.id, woodPlan.id)
+  await cash(mover.user.id, '3.00', admin.token)
+  assertEq('stripe/extras/mover-on-the-first-plan', JSON.stringify([handName, woodName].sort()), JSON.stringify(await extrasOf(mover)))
+  await setPlan(mover.user.id, storePlan.id)
+  assertEq('stripe/extras/plan-change-swaps-the-plans-roles', JSON.stringify([handName, storeName].sort()), JSON.stringify(await extrasOf(mover)))
+
+  // An edit to a plan's roles reaches its members at the next cycle.
+  await setRoles(storePlan.id, [storeName, woodName])
+  ok('stripe/extras/edit-waits-for-the-cycle', (await holding(mover, woodName)) === null)
+  await reconcile(admin.token)
+  ok('stripe/extras/cycle-applies-the-edit', (await holding(mover, woodName))?.by_plan === true, JSON.stringify(await heldRoles(mover)))
+
+  // A role that becomes too powerful after it was named is refused at the
+  // cycle (the same pass runs at boot), taken back, and reported.
+  await PUT(`/api/admin/rbac/roles/${store}/permissions`, { token: admin.token, body: { permissions: ['admin.access'] } })
+  await reconcile(admin.token)
+  ok('stripe/extras/a-role-grown-too-powerful-is-taken-back', (await holding(mover, storeName)) === null, JSON.stringify(await heldRoles(mover)))
+  ok('stripe/extras/the-other-plan-role-stays', (await holding(mover, woodName))?.by_plan === true)
+  ok('stripe/extras/the-refusal-is-reported', (await auditOf('membership_plan_role_refused')).includes(storeName), 'no membership_plan_role_refused record names the role')
+  assertEq('stripe/extras/and-it-cannot-be-named-again', 400, (await setRoles(storePlan.id, [storeName])).status)
+  await PUT(`/api/admin/rbac/roles/${store}/permissions`, { token: admin.token, body: { permissions: [] } })
+  ok('stripe/extras/grants-are-audited', (await auditOf('membership_plan_roles_granted')).includes(xPayer.user.id), 'no membership_plan_roles_granted record names the xPayer')
+  ok('stripe/extras/removals-are-audited', (await auditOf('membership_plan_roles_removed')).includes(xPayer.user.id), 'no membership_plan_roles_removed record names the xPayer')
+
   // Both kinds of change are on the record. An audit write that the database
   // refuses fails silently, so the record is read back rather than assumed.
   ok('stripe/plans/plan-changes-are-audited', (await auditOf('membership_plan_changed')).includes(plan.id), 'no membership_plan_changed record names the plan')

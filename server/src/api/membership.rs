@@ -80,6 +80,7 @@ pub fn admin_routes() -> Router<AppState> {
         )
         .route("/plans/{id}/archive", post(admin_archive_plan))
         .route("/plans/{id}/prices", put(admin_set_plan_prices))
+        .route("/plans/{id}/roles", put(admin_set_plan_roles))
 }
 
 /// A member's own view of their membership.
@@ -658,6 +659,9 @@ pub struct PlanView {
     /// The price a new checkout for this plan sells; `null` when it has none
     /// and so cannot be subscribed to.
     pub checkout_price: Option<String>,
+    /// The roles an enrolled member on this plan holds besides the tier
+    /// (#271), by name.
+    pub extra_roles: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -675,6 +679,7 @@ fn plan_view(
     population: &[(Option<Uuid>, bool)],
     prices: &crate::membership_prices::PriceMap,
     standing: &std::collections::HashMap<Uuid, crate::membership_plans::Standing>,
+    roles: &std::collections::HashMap<Uuid, Vec<(Uuid, String)>>,
 ) -> PlanView {
     let stand = standing.get(&plan.id).copied().unwrap_or_default();
     let terms = plan_terms(plan, &state.config_manager.get_config().membership);
@@ -714,6 +719,10 @@ fn plan_view(
             })
             .collect(),
         checkout_price: prices.checkout_price(plan.id),
+        extra_roles: roles
+            .get(&plan.id)
+            .map(|r| r.iter().map(|(_, name)| name.clone()).collect())
+            .unwrap_or_default(),
     }
 }
 
@@ -736,6 +745,7 @@ fn one_plan_view(state: &AppState, plan: &MembershipPlan) -> Result<PlanView, Ap
         &population,
         &price_map(state)?,
         &standing_by_plan(state)?,
+        &state.db.membership_plan_roles().map_err(ApiError::from)?,
     ))
 }
 
@@ -845,10 +855,11 @@ async fn admin_list_plans(
         .map_err(ApiError::from)?;
     let prices = price_map(&state)?;
     let standing = standing_by_plan(&state)?;
+    let roles = state.db.membership_plan_roles().map_err(ApiError::from)?;
     Ok(Json(ApiResponse::success(
         plans
             .iter()
-            .map(|p| plan_view(&state, p, &population, &prices, &standing))
+            .map(|p| plan_view(&state, p, &population, &prices, &standing, &roles))
             .collect(),
     )))
 }
@@ -959,6 +970,50 @@ async fn admin_set_plan_prices(
         .map_err(ApiError::from)?;
     let view = one_plan_view(&state, &plan)?;
     plan_audit(&state, admin.0.id, "prices", &view, Some(&before));
+    Ok(Json(ApiResponse::success(view)))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SetPlanRolesRequest {
+    /// Every extra role the plan grants, by name. Replaces the recorded set.
+    pub roles: Vec<String>,
+}
+
+/// PUT /api/admin/membership/plans/{id}/roles -- say which roles a plan
+/// grants besides its tier (#271).
+///
+/// Each is refused if it is a tier or carries, directly or through
+/// inheritance, a permission or level above `active`. The default plan may
+/// name roles too: they are not part of `[membership]`. Members gain or lose
+/// them at the next cycle, which also records each change on the member.
+async fn admin_set_plan_roles(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Path(plan_id): Path<Uuid>,
+    Json(req): Json<SetPlanRolesRequest>,
+) -> Result<Json<ApiResponse<PlanView>>, ApiError> {
+    require_enabled(&state)?;
+    let plan = find_plan(&state, plan_id)?;
+    let before = one_plan_view(&state, &plan)?;
+    let graph = state.db.rbac();
+    let mut ids = Vec::new();
+    for name in &req.roles {
+        let name = name.trim();
+        if let Some(why) = crate::membership_plans::extra_role_error(&graph, name) {
+            return Err(ApiError::BadRequest(why));
+        }
+        if let Some(id) = graph.role_id(name) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    state
+        .db
+        .replace_membership_plan_roles(plan.id, &ids)
+        .map_err(ApiError::from)?;
+    let view = one_plan_view(&state, &plan)?;
+    plan_audit(&state, admin.0.id, "roles", &view, Some(&before));
     Ok(Json(ApiResponse::success(view)))
 }
 

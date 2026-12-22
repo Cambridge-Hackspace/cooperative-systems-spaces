@@ -75,6 +75,13 @@ diesel::table! {
 }
 
 diesel::table! {
+    membership_plan_roles (plan_id, role_id) {
+        plan_id -> Uuid,
+        role_id -> Uuid,
+    }
+}
+
+diesel::table! {
     membership_plan_prices (price_id) {
         price_id -> Text,
         plan_id -> Uuid,
@@ -975,6 +982,8 @@ diesel::table! {
     user_roles (user_id, role_id) {
         user_id -> Uuid,
         role_id -> Uuid,
+        by_hand -> Bool,
+        by_plan -> Bool,
     }
 }
 
@@ -1382,6 +1391,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     membership_dues_overrides,
     membership_ledger,
     membership_plan_prices,
+    membership_plan_roles,
     membership_plans,
     membership_sync_runs,
     space_device_auth,

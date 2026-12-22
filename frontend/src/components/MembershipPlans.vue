@@ -55,6 +55,12 @@
               <td>
                 {{ plan.member_role }}
                 <div class="text-xs text-base-content/60">lapses to {{ plan.lapsed_role }}</div>
+                <div
+                  v-if="plan.extra_roles.length"
+                  class="text-xs text-base-content/60 plan-extra-roles"
+                >
+                  plus {{ plan.extra_roles.join(', ') }}
+                </div>
               </td>
               <td class="plan-good">{{ plan.enrolled }}</td>
               <td class="plan-lapsed">{{ plan.lapsed }}</td>
@@ -96,7 +102,8 @@
 
         <p v-if="editing.is_default" class="text-sm text-base-content/70 mb-2">
           The default plan's name, dues, period and tiers are set in the server configuration. Here
-          you can change whether members may choose it, and add further Stripe prices that mean it.
+          you can change whether members may choose it, the extra roles it grants, and add further
+          Stripe prices that mean it.
         </p>
 
         <div v-if="!editing.is_default" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -145,6 +152,31 @@
             </select>
           </label>
         </div>
+
+        <fieldset class="mt-2" data-testid="plan-extra-roles">
+          <legend class="label-text">
+            Extra roles while paid up, taken back on a lapse. Roles given by hand are left alone.
+          </legend>
+          <div class="flex flex-wrap gap-3 mt-1">
+            <label
+              v-for="name in roleChoices"
+              :key="name"
+              class="label cursor-pointer justify-start gap-1"
+            >
+              <input
+                v-model="form.extra_roles"
+                type="checkbox"
+                class="checkbox checkbox-sm plan-extra-role"
+                :value="name"
+                :data-role="name"
+              />
+              <span class="label-text">{{ name }}</span>
+            </label>
+            <span v-if="!roleChoices.length" class="text-sm text-base-content/60">
+              No roles besides the tiers exist yet.
+            </span>
+          </div>
+        </fieldset>
 
         <label class="label cursor-pointer justify-start gap-2 mt-2">
           <input v-model="form.offered" type="checkbox" class="checkbox plan-offered" />
@@ -202,12 +234,15 @@
 // change to every member on it, so the form says how many before it saves and
 // takes a second press to go through.
 import { computed, onMounted, reactive, ref } from 'vue'
-import { membershipAdminApi, type MembershipPlan } from '@/utils/api'
+import { membershipAdminApi, rbacApi, type MembershipPlan } from '@/utils/api'
 
 const plans = ref<MembershipPlan[]>([])
 const busy = ref(false)
 const errorMessage = ref<string | null>(null)
 const notice = ref<string | null>(null)
+/** Every role that is not a tier: what a plan may name as an extra role. */
+const catalogRoles = ref<string[]>([])
+const TIERS = ['guest', 'historical', 'active', 'staff', 'admin']
 
 /** The plan being edited; an empty id is a plan being created. */
 const editing = ref<Pick<MembershipPlan, 'id' | 'name' | 'is_default'> | null>(null)
@@ -222,6 +257,7 @@ const form = reactive({
   offered: false,
   prices: '',
   checkout_price: '',
+  extra_roles: [] as string[],
 })
 
 const emit = defineEmits<{ (e: 'changed'): void }>()
@@ -238,6 +274,16 @@ const formPrices = computed(() =>
     .filter((p) => p.length > 0)
 )
 
+/** The roles offered as extras: the catalog's, and any the plan names already. */
+const roleChoices = computed(() =>
+  [...new Set([...catalogRoles.value, ...form.extra_roles])].sort()
+)
+
+function rolesChanged(was: MembershipPlan | null): boolean {
+  const before = [...(was?.extra_roles ?? [])].sort()
+  return before.join('\n') !== [...form.extra_roles].sort().join('\n')
+}
+
 const original = computed(() => plans.value.find((p) => p.id === editing.value?.id) ?? null)
 
 /**
@@ -247,16 +293,21 @@ const original = computed(() => plans.value.find((p) => p.id === editing.value?.
  */
 const affects = computed<string | null>(() => {
   const was = original.value
-  if (!was || was.is_default || was.enrolled === 0) return null
+  if (!was || was.enrolled === 0) return null
   const changes: string[] = []
-  if (form.due_amount.trim() !== was.due_amount || form.due_period !== was.due_period) {
+  // The default plan's terms are the configuration's: only its roles change here.
+  const terms = !was.is_default
+  if (terms && (form.due_amount.trim() !== was.due_amount || form.due_period !== was.due_period)) {
     changes.push('what they are charged from their next renewal')
   }
-  if (form.member_role !== was.member_role) {
+  if (terms && form.member_role !== was.member_role) {
     changes.push('their tier, at once')
   }
-  if (form.lapsed_role !== was.lapsed_role) {
+  if (terms && form.lapsed_role !== was.lapsed_role) {
     changes.push('the tier they drop to on a lapse')
+  }
+  if (rolesChanged(was)) {
+    changes.push('their extra roles, at the next cycle')
   }
   if (!changes.length) return null
   const who = was.enrolled === 1 ? '1 enrolled member' : `${was.enrolled} enrolled members`
@@ -269,6 +320,10 @@ async function load() {
     plans.value = res.data
   } else {
     errorMessage.value = res.error || 'Failed to load plans'
+  }
+  const rbac = await rbacApi.config()
+  if (rbac.success && rbac.data) {
+    catalogRoles.value = rbac.data.roles.map((r) => r.name).filter((n) => !TIERS.includes(n))
   }
 }
 
@@ -284,6 +339,7 @@ function startCreate() {
     offered: false,
     prices: '',
     checkout_price: '',
+    extra_roles: [],
   })
   confirmed.value = false
   errorMessage.value = null
@@ -305,6 +361,7 @@ function startEdit(plan: MembershipPlan) {
       .map((p) => p.price_id)
       .join('\n'),
     checkout_price: plan.is_default ? '' : (plan.checkout_price ?? ''),
+    extra_roles: [...plan.extra_roles],
   })
   confirmed.value = false
   errorMessage.value = null
@@ -359,6 +416,14 @@ async function save() {
       if (!priced.success) {
         throw new Error(
           `The plan was saved, but its Stripe prices were not: ${priced.error || 'unknown error'}`
+        )
+      }
+    }
+    if (rolesChanged(was)) {
+      const roled = await membershipAdminApi.setPlanRoles(planId, form.extra_roles)
+      if (!roled.success) {
+        throw new Error(
+          `The plan was saved, but its extra roles were not: ${roled.error || 'unknown error'}`
         )
       }
     }

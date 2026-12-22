@@ -103,6 +103,7 @@ pub const ROUTES: &[R] = &[
     R("DELETE", "/api/admin/membership/plans/00000000-0000-4000-8000-000000000001", Guard::Admin), // membership::admin_delete_plan
     R("POST", "/api/admin/membership/plans/00000000-0000-4000-8000-000000000001/archive", Guard::Admin), // membership::admin_archive_plan
     R("PUT", "/api/admin/membership/plans/00000000-0000-4000-8000-000000000001/prices", Guard::Admin), // membership::admin_set_plan_prices
+    R("PUT", "/api/admin/membership/plans/00000000-0000-4000-8000-000000000001/roles", Guard::Admin), // membership::admin_set_plan_roles
     R("GET", "/api/admin/tool-billing/status", Guard::Admin), // tool_billing::admin_status
     R("GET", "/api/admin/tool-billing/users/00000000-0000-4000-8000-000000000001/sessions", Guard::Admin), // tool_billing::admin_user_sessions
     R("GET", "/api/admin/device-bindings", Guard::Admin), // tool_modules::list_modules

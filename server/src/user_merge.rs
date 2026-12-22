@@ -617,9 +617,21 @@ pub fn execute(
         let a = absorbed.id;
         let mut moved: BTreeMap<String, i64> = BTreeMap::new();
 
-        // Roles first, so the union exists before anything consults it.
+        // Roles first, so the union exists before anything consults it. A
+        // role keeps where it came from (#271): one both held gains the
+        // absorbed account's sources, and a role new to the survivor arrives
+        // with them. Two statements so the count is still of roles moved.
+        diesel::sql_query(
+            "UPDATE user_roles s SET by_hand = s.by_hand OR a.by_hand, \
+             by_plan = s.by_plan OR a.by_plan FROM user_roles a \
+             WHERE s.user_id = $1 AND a.user_id = $2 AND a.role_id = s.role_id",
+        )
+        .bind::<SqlUuid, _>(s)
+        .bind::<SqlUuid, _>(a)
+        .execute(conn)?;
         let n = diesel::sql_query(
-            "INSERT INTO user_roles (user_id, role_id) SELECT $1, role_id FROM user_roles \
+            "INSERT INTO user_roles (user_id, role_id, by_hand, by_plan) \
+             SELECT $1, role_id, by_hand, by_plan FROM user_roles \
              WHERE user_id = $2 ON CONFLICT DO NOTHING",
         )
         .bind::<SqlUuid, _>(s)
