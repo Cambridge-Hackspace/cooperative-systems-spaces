@@ -401,7 +401,8 @@ report_and_exit
 log "release binaries"
 cargo build --locked --release \
   --bin css-server --bin css-cli --bin css-webhook-recvr --bin css-smtp-sink \
-  --bin css-groupsio-sink --bin css-stripe-sink --bin css-edge --bin toolpass-load
+  --bin css-groupsio-sink --bin css-stripe-sink --bin css-edge --bin toolpass-load \
+  --bin stripe-link
 
 # Both edge profiles, on purpose. web_server.rs::create_router has a
 # #[cfg(debug_assertions)] arm that honours --frontend-path and a
@@ -425,6 +426,9 @@ install -m 0755 "${CARGO_TARGET_DIR}/debug/css-edge" e2e/artifacts/css-edge-dbg
 # anything proves its per-row idempotency, which is the property the cutover load
 # depends on and the one a phase-level skip quietly broke.
 install -m 0755 "${CARGO_TARGET_DIR}/release/toolpass-load" e2e/artifacts/toolpass-load
+# The Stripe link import, run by the `stripe` stage against the stack's own
+# database and the fake Stripe.
+install -m 0755 "${CARGO_TARGET_DIR}/release/stripe-link" e2e/artifacts/stripe-link
 
 # The IoT bridge (Cambridge-Hackspace/spaces-iot-bridge), at a TAG. It is the
 # first thing on the edge's local wire that is deliberately several devices

@@ -1463,8 +1463,119 @@ stage_stripe() {
   run_node stripe.mjs >"${OUT}/logs/stripe.log" 2>&1 || true
   absorb_driver_cases || true
 
+  stripe_link_cases
+
   collect_server_log
   emit_junit stripe "driver=stripe.mjs"
+}
+
+# The account and status each of a run's customers is linked to, as
+# "n=user:status" in customer order. Read from the database, never from the
+# import's own report.
+stripe_links_of() {
+  sql_ro "SELECT coalesce(string_agg(substring(customer_id from 'cus_sl([0-9])_') || '=' || user_id || ':' || coalesce(subscription_status, ''), ' ' ORDER BY customer_id), '') FROM user_stripe_customers WHERE customer_id LIKE 'cus_sl%_$1'" | tr -d '\n'
+}
+
+# The Stripe link import (`stripe-link`), run four times: a dry run, a commit,
+# the same commit again, and a commit after the world has moved. The driver
+# builds the accounts and the fake subscriptions (stripelink.mjs setup), and
+# reads back every request the import made (check).
+#
+# Subscriptions 1-7 are, in order: the sign-in address in another case; a
+# confirmed added address; an unconfirmed added address; the same mailbox at
+# another domain; no name of its own, the payer's on a charge; past_due; and
+# one whose address moves from Hal to Ivy between the third and fourth runs.
+stripe_link_cases() {
+  if [[ ! -x "${ROOT}/e2e/artifacts/stripe-link" ]]; then
+    record_case "stripe/link/import-is-built" fail \
+      "e2e/artifacts/stripe-link is missing; e2e/build.sh installs it beside css-server"
+    return 1
+  fi
+  record_case "stripe/link/import-is-built" ok
+
+  local manifest="${STACK_DIR}/stripelink-manifest.env"
+  rm -f "${manifest}"
+  run_node stripelink.mjs setup >"${OUT}/logs/stripelink-setup.log" 2>&1 || true
+  absorb_driver_cases || true
+  if [[ ! -s ${manifest} ]]; then
+    record_case "stripe/link/fixtures-were-written" fail "see logs/stripelink-setup.log"
+    return 1
+  fi
+  record_case "stripe/link/fixtures-were-written" ok
+
+  local tag linda vera uma mona pat gus hal ivy
+  tag="$(toolpass_manifest "${manifest}" tag)"
+  linda="$(toolpass_manifest "${manifest}" linda)"
+  vera="$(toolpass_manifest "${manifest}" vera)"
+  uma="$(toolpass_manifest "${manifest}" uma)"
+  mona="$(toolpass_manifest "${manifest}" mona)"
+  pat="$(toolpass_manifest "${manifest}" pat)"
+  gus="$(toolpass_manifest "${manifest}" gus)"
+  hal="$(toolpass_manifest "${manifest}" hal)"
+  ivy="$(toolpass_manifest "${manifest}" ivy)"
+
+  # --- 1. dry run: it reports what it would do and writes nothing ----------
+  # Paged two at a time, so the walk past the first page is exercised.
+  local logd="${OUT}/logs/stripelink-dry.log"
+  run_stripe_link --page-size 2 >"${logd}" 2>&1 || true
+  assert_eq "stripe/link/dry-run-reads-every-subscription" 7 "$(toolpass_reported "${logd}" subscriptions)"
+  assert_eq "stripe/link/dry-run-would-link-four" 4 "$(toolpass_reported "${logd}" link)"
+  assert_eq "stripe/link/dry-run-leaves-three-unmatched" 3 "$(toolpass_reported "${logd}" unmatched)"
+  assert_eq "stripe/link/dry-run-says-it-wrote-nothing" 1 \
+    "$(awk '/^dry-run: read only, nothing written/ { n++ } END { print n + 0 }' "${logd}")"
+  assert_eq "stripe/link/dry-run-wrote-no-link" "" "$(stripe_links_of "${tag}")"
+
+  # What the report says about each, read from its lines.
+  assert_eq "stripe/link/report-links-the-sign-in-address-in-any-case" 1 \
+    "$(awk -v id="${linda}" '/^sub_sl1_/ { s = 1; next } s && /^  link: / && index($0, id) { n++ } { s = 0 } END { print n + 0 }' "${logd}")"
+  assert_eq "stripe/link/report-offers-the-same-mailbox" 1 \
+    "$(awk -v id="${mona}" '/^sub_sl4_/ { s = 1; next } /^sub_/ { s = 0 } s && index($0, id) && /same mailbox name/ { n++ } END { print n + 0 }' "${logd}")"
+  assert_eq "stripe/link/report-finds-the-payer-name-on-a-charge" 1 \
+    "$(awk -v id="${pat}" '/^sub_sl5_/ { s = 1; next } /^sub_/ { s = 0 } s && index($0, id) && /same name/ { n++ } END { print n + 0 }' "${logd}")"
+  assert_eq "stripe/link/report-names-the-unclaimed-price" 7 \
+    "$(awk -v p="no plan claims price_sl_${tag}]" 'index($0, p) { n++ } END { print n + 0 }' "${logd}")"
+
+  # --- 2. commit: exactly the four, nothing for the other three ------------
+  local logc="${OUT}/logs/stripelink-commit.log"
+  if run_stripe_link --page-size 2 --commit >"${logc}" 2>&1; then
+    record_case "stripe/link/commit-succeeds" ok
+  else
+    record_case "stripe/link/commit-succeeds" fail "see logs/$(basename "${logc}")"
+  fi
+  assert_eq "stripe/link/commit-links-exactly-these" \
+    "1=${linda}:active 2=${vera}:active 6=${gus}:past_due 7=${hal}:active" "$(stripe_links_of "${tag}")"
+  # The unconfirmed address linked nobody, Uma included.
+  assert_eq "stripe/link/an-unconfirmed-address-links-nobody" 0 \
+    "$(sql_ro "SELECT count(*) FROM user_stripe_customers WHERE user_id = '${uma}'" | tr -d ' ')"
+  # A link is all it writes: no ledger entry, no enrollment, for anyone it linked.
+  assert_eq "stripe/link/commit-writes-no-ledger-entry" 0 \
+    "$(sql_ro "SELECT count(*) FROM membership_ledger WHERE user_id IN ('${linda}', '${vera}', '${gus}', '${hal}')" | tr -d ' ')"
+  assert_eq "stripe/link/commit-enrolls-nobody" 0 \
+    "$(sql_ro "SELECT count(*) FROM users WHERE membership_next_due_at IS NOT NULL AND id IN ('${linda}', '${vera}', '${gus}', '${hal}')" | tr -d ' ')"
+
+  # --- 3. the same commit again: nothing new -------------------------------
+  local logc2="${OUT}/logs/stripelink-commit-again.log"
+  run_stripe_link --page-size 2 --commit >"${logc2}" 2>&1 || true
+  assert_eq "stripe/link/second-commit-links-none" 0 "$(toolpass_reported "${logc2}" link)"
+  assert_eq "stripe/link/second-commit-finds-four-linked" 4 "$(toolpass_reported "${logc2}" already_linked)"
+  assert_eq "stripe/link/second-commit-changes-nothing" \
+    "1=${linda}:active 2=${vera}:active 6=${gus}:past_due 7=${hal}:active" "$(stripe_links_of "${tag}")"
+
+  # --- 4. the world moves: a status changes, an address changes hands ------
+  run_node stripelink.mjs move >"${OUT}/logs/stripelink-move.log" 2>&1 || true
+  absorb_driver_cases || true
+  local logc3="${OUT}/logs/stripelink-commit-moved.log"
+  run_stripe_link --page-size 2 --commit >"${logc3}" 2>&1 || true
+  assert_eq "stripe/link/a-changed-status-is-refreshed" 1 "$(toolpass_reported "${logc3}" refresh)"
+  assert_eq "stripe/link/a-moved-address-is-reported" 1 "$(toolpass_reported "${logc3}" linked_elsewhere)"
+  assert_eq "stripe/link/report-names-both-accounts" 1 \
+    "$(awk -v a="${hal}" -v b="${ivy}" '/LINKED ELSEWHERE/ && index($0, a) && index($0, b) { n++ } END { print n + 0 }' "${logc3}")"
+  assert_eq "stripe/link/the-status-is-refreshed-and-no-link-moves" \
+    "1=${linda}:past_due 2=${vera}:active 6=${gus}:past_due 7=${hal}:active" "$(stripe_links_of "${tag}")"
+
+  # --- what reached Stripe, across all four runs ---------------------------
+  run_node stripelink.mjs check 4 >"${OUT}/logs/stripelink-check.log" 2>&1 || true
+  absorb_driver_cases || true
 }
 
 # Metered pay-per-use tool billing. Drives the server toolguard endpoints

@@ -269,6 +269,35 @@ run_loader() {
   fi
 }
 
+# run_stripe_link [extra flags...] -- one run of the Stripe link import,
+# against the stack's own database and the fake Stripe.
+#
+# Its database is ${PG_DB}, not a scratch one: the import links accounts that
+# already exist, and the ones it is tested on are made through the API by the
+# driver, as every other row here is. What it writes is only link rows. The
+# key is a file, as on the real box, holding a fake key the sink ignores.
+run_stripe_link() {
+  local url="postgres://${PG_USER}:${PG_PASS}@127.0.0.1:${PG_PORT}/${PG_DB}"
+  local key="${STACK_DIR}/stripe-link.key"
+  printf 'sk_test_e2e_not_a_key\n' >"${key}"
+  if [[ ${PROVISION} == "external" ]]; then
+    "${ROOT}/e2e/artifacts/stripe-link" \
+      --database-url "${url}" \
+      --stripe-key-file "${key}" \
+      --stripe-base-url "http://127.0.0.1:${STRIPE_PORT}" \
+      "$@"
+  else
+    pm run --rm --network host \
+      -v "${ROOT}/e2e/artifacts:/artifacts:ro" \
+      -v "${STACK_DIR}:${STACK_DIR}" \
+      "${IMG_SERVER_LOCAL}" /artifacts/stripe-link \
+      --database-url "${url}" \
+      --stripe-key-file "${key}" \
+      --stripe-base-url "http://127.0.0.1:${STRIPE_PORT}" \
+      "$@"
+  fi
+}
+
 # ---------------------------------------------------------------------------
 # Bring-up
 # ---------------------------------------------------------------------------
