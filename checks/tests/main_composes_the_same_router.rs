@@ -99,6 +99,10 @@ const SEPARATE_BINARIES: &[&str] = &[
     // lives under bin/, so this list is what says it is deliberate. It is not an
     // API surface; it is a migration tool run by hand against a target database.
     "bin/toolpass_load.rs",
+    // The operator tool that links existing Stripe subscribers to their
+    // accounts. Like the loader it composes no routes: it reads Stripe with
+    // GETs and writes link rows through Diesel, run by hand.
+    "bin/stripe_link.rs",
 ];
 
 /// Every `.route("...")` literal in a file, comments stripped.

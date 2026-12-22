@@ -38,6 +38,10 @@ path = "src/bin/stripe_sink.rs"
 name = "toolpass-load"
 path = "src/bin/toolpass_load.rs"
 
+[[bin]]
+name = "stripe-link"
+path = "src/bin/stripe_link.rs"
+
 [dependencies]
 # Workspace dependencies
 anyhow = { workspace = true }

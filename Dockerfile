@@ -66,6 +66,10 @@ COPY --from=backend-builder /app/target/release/css-server /app/server
 # each card at insert with the deployment's card keys (#108).
 COPY --from=backend-builder /app/target/release/toolpass-load /app/toolpass-load
 
+# Operator tool that links existing Stripe subscribers to their accounts; a dry
+# run unless given --commit, and it writes only link rows.
+COPY --from=backend-builder /app/target/release/stripe-link /app/stripe-link
+
 # Copy frontend build
 COPY --from=frontend-builder /app/frontend/dist /app/frontend/dist
 

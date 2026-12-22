@@ -63,6 +63,7 @@ pub mod schema;
 pub mod session_sweep;
 pub mod shutdown;
 pub mod stripe;
+pub mod stripe_link;
 pub mod tool_billing;
 pub mod toolguard_broadcast;
 pub mod user_merge;
