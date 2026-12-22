@@ -30,10 +30,18 @@ const STATE = `${DIR}/stripelink-state.json`
 const MANIFEST = `${DIR}/stripelink-manifest.env`
 const phase = process.argv[2] ?? 'setup'
 
-const L = [...String(RUN_TAG)]
-  .map((c) => (/[0-9]/.test(c) ? 'abcdefghij'[Number(c)] : c.toLowerCase()))
-  .join('')
-  .replace(/[^a-z]/g, '')
+// The letters this run's names and Stripe ids carry. Setup derives them
+// from RUN_TAG and records them; every later phase reads them back. RUN_TAG
+// falls back to the driver's pid, which is the same in every container but
+// differs per process on a host (CI's external provisioning), so a later
+// phase deriving its own would address another run's subscriptions.
+const L =
+  phase === 'setup'
+    ? [...String(RUN_TAG)]
+        .map((c) => (/[0-9]/.test(c) ? 'abcdefghij'[Number(c)] : c.toLowerCase()))
+        .join('')
+        .replace(/[^a-z]/g, '')
+    : JSON.parse(readFileSync(STATE, 'utf8')).tag
 
 async function sink(path, body) {
   const r = await fetch(`${SINK}${path}`, {
@@ -154,7 +162,7 @@ await main(async () => {
     await sub(7, 'active', { email: hal.email })
 
     const ids = { linda, vera, uma, mona, pat, gus, hal, ivy }
-    writeFileSync(STATE, JSON.stringify({ ivy: ivy.email, hal: hal.email }))
+    writeFileSync(STATE, JSON.stringify({ tag: L, ivy: ivy.email, hal: hal.email }))
     const lines = [`tag=${L}`]
     for (const [k, v] of Object.entries(ids)) lines.push(`${k}=${v.id}`)
     writeFileSync(MANIFEST, lines.join('\n') + '\n')
