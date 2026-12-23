@@ -203,8 +203,15 @@ pub fn decide(
     }
 }
 
-/// A name as compared: lower-case words of letters only.
+/// A name as compared: lower-case words of letters only. An address is not a
+/// name: Stripe fills a customer's name with their address when they gave
+/// none, and ToolPass did the same for accounts, and split into words
+/// "ottertail2041@mail.example" has the surname "example" -- which every other
+/// address-named account shares.
 fn name_words(name: &str) -> Vec<String> {
+    if name.contains('@') {
+        return Vec::new();
+    }
     name.split(|c: char| !c.is_alphabetic())
         .filter(|w| !w.is_empty())
         .map(|w| w.to_lowercase())
@@ -534,6 +541,38 @@ mod tests {
         assert_eq!(
             reasons(&sub("c", Some("x@y.example"), Some("Brenda Lovelace"))),
             vec![]
+        );
+    }
+
+    #[test]
+    fn an_address_given_as_a_name_is_no_name() {
+        // From the prod dry run: every unmatched subscriber's name was their
+        // address, and each was offered every account named by an address
+        // with the same first letter, as "same surname" example.
+        let r = vec![
+            acct(7, "oakleyfern@mail.example", &["oakleyfern@mail.example"]),
+            acct(8, "Orla Example", &["orla@x.example"]),
+        ];
+        let named_by_address = sub(
+            "c",
+            Some("ottertail2041@mail.example"),
+            Some("ottertail2041@mail.example"),
+        );
+        assert!(candidates(&named_by_address, &r).is_empty());
+        // Nor is an account's address-name a name to match a real one against.
+        assert!(candidates(
+            &sub("c", Some("x@y.example"), Some("Oscar Mail Example")),
+            &r[..1]
+        )
+        .is_empty());
+        // A real name still matches as before.
+        let r = vec![acct(9, "Orla Example", &["orla@x.example"])];
+        assert_eq!(
+            candidates(&sub("c", Some("x@y.example"), Some("Olive Example")), &r)
+                .into_iter()
+                .map(|c| c.reason)
+                .collect::<Vec<_>>(),
+            vec![CandidateReason::SurnameAndInitial]
         );
     }
 
