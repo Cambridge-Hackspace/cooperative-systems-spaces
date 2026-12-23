@@ -34,12 +34,44 @@ use uuid::Uuid;
 use crate::config::{ConfigManager, MembershipPeriod};
 use crate::database::{DatabaseError, DatabaseManager};
 use crate::doors::DoorService;
+use crate::membership_automation::{
+    mode_for, plan_role_key, shadow_step, tier_kind, Change, ChangeKind, Mode, Recorded,
+    ShadowStep, TIER_KEY,
+};
 pub use crate::membership_plans::{plan_fields_error, plan_terms, PlanTerms};
 use crate::models::{
     AuditEventType, LedgerEntryType, NewAuditLog, NewMembershipLedgerEntry, NewMembershipSyncRun,
     User,
 };
 use crate::stripe::StripeClient;
+
+/// Who a role change comes from (cutover todo 4). The module's own changes,
+/// made because of money or time, are put to the automation rule for their
+/// kind; an administrator's are theirs, and are made at once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Automation,
+    Admin,
+}
+
+/// Why a proposal could not be applied.
+#[derive(Debug)]
+pub enum ApplyError {
+    NotFound,
+    /// It was already applied, dismissed or superseded.
+    Closed(String),
+    /// Things have moved since it was proposed; it is now superseded.
+    Stale(String),
+    /// It would grant what dues never grant.
+    Refused(String),
+    Db(DatabaseError),
+}
+
+impl From<DatabaseError> for ApplyError {
+    fn from(e: DatabaseError) -> Self {
+        ApplyError::Db(e)
+    }
+}
 
 /// The role change (if any) a membership event implies.
 ///
@@ -338,7 +370,7 @@ impl MembershipService {
             );
         }
 
-        if let Some(new_role) = plan_role_transition(
+        match plan_role_transition(
             current_level,
             entitled,
             is_last_admin,
@@ -347,25 +379,292 @@ impl MembershipService {
             &lapsed_role,
             lapsed_level,
         ) {
-            self.db.set_user_primary_role(user.id, &new_role)?;
-            // A role change moves the user in/out of role-based door allow-lists.
-            self.door_service.republish_all();
-            let event = if entitled {
-                AuditEventType::MembershipGranted
-            } else {
-                AuditEventType::MembershipRevoked
-            };
-            self.audit(
-                event,
-                Some(user.id),
-                serde_json::json!({ "from": current_role, "to": new_role }),
-            );
+            Some(new_role) => {
+                let change = Change {
+                    key: TIER_KEY.to_string(),
+                    kind: if entitled {
+                        ChangeKind::Grant
+                    } else {
+                        ChangeKind::Removal
+                    },
+                    from_role: Some(current_role.clone()),
+                    to_role: Some(new_role.clone()),
+                    role_id: None,
+                    reason: if entitled {
+                        "dues are paid".to_string()
+                    } else {
+                        "dues are not covered".to_string()
+                    },
+                };
+                if self.gate(user.id, &change, Origin::Automation)? {
+                    self.write_tier(user.id, &change, None)?;
+                }
+            }
+            // Nothing to change: a tier change proposed before is no longer
+            // wanted.
+            None => {
+                self.db.settle_role_change(user.id, TIER_KEY)?;
+            }
         }
         // The plan's extra roles follow the same event: granted on a start or
         // renewal, taken back on a lapse (#271).
         let grants = self.plan_grants(false)?;
-        self.sync_plan_roles(user.id, &grants)?;
+        self.sync_plan_roles(user.id, &grants, Origin::Automation)?;
         Ok(())
+    }
+
+    /// Write a tier change and record it: the module's own, or a proposal an
+    /// administrator applied (`applied` is the proposal and who applied it).
+    fn write_tier(
+        &self,
+        uid: Uuid,
+        change: &Change,
+        applied: Option<(Uuid, Uuid)>,
+    ) -> Result<(), DatabaseError> {
+        let Some(to) = change.to_role.as_deref() else {
+            return Ok(());
+        };
+        self.db.set_user_primary_role(uid, to)?;
+        // A role change moves the user in/out of role-based door allow-lists.
+        self.door_service.republish_all();
+        let event = match change.kind {
+            ChangeKind::Grant => AuditEventType::MembershipGranted,
+            ChangeKind::Removal => AuditEventType::MembershipRevoked,
+        };
+        let mut data = serde_json::json!({ "from": change.from_role, "to": to });
+        if let Some((proposal, _)) = applied {
+            data["proposal_id"] = serde_json::json!(proposal);
+        }
+        self.audit_by(event, Some(uid), applied.map(|(_, a)| a), data);
+        Ok(())
+    }
+
+    /// Put one change the module wants to make to its rule (cutover todo 4).
+    /// Returns whether to make it now. Shadow mode records a proposal; off
+    /// and automatic close any proposal of it still open, since neither will
+    /// leave it waiting for an administrator.
+    fn gate(&self, uid: Uuid, change: &Change, origin: Origin) -> Result<bool, DatabaseError> {
+        if origin == Origin::Admin {
+            return Ok(true);
+        }
+        let mode = mode_for(&self.db.membership_automation_rules()?, change.kind);
+        match mode {
+            Mode::Automatic => {
+                self.db.settle_role_change(uid, &change.key)?;
+                Ok(true)
+            }
+            Mode::Off => {
+                self.db.settle_role_change(uid, &change.key)?;
+                Ok(false)
+            }
+            Mode::Shadow => {
+                let open = self.db.open_role_proposal(uid, &change.key)?;
+                let recorded = open.as_ref().and_then(|p| {
+                    Some(Recorded {
+                        id: p.id,
+                        kind: ChangeKind::parse(&p.kind)?,
+                        from_role: p.from_role.clone(),
+                        to_role: p.to_role.clone(),
+                    })
+                });
+                let dismissed = self.db.role_dismissal_holds(uid, change)?;
+                match shadow_step(recorded.as_ref(), dismissed, change) {
+                    ShadowStep::Insert => self.propose(uid, change)?,
+                    ShadowStep::Touch(id) => {
+                        // Not open any more: an administrator applied or
+                        // dismissed it a moment ago. Their decision stands,
+                        // and the next pass judges the change afresh.
+                        if !self.db.touch_role_proposal(id)? {
+                            info!("membership: proposal {id} was closed while it was being seen again");
+                        }
+                    }
+                    ShadowStep::Replace(id) => {
+                        self.db.resolve_role_proposal(id, "superseded", None)?;
+                        self.propose(uid, change)?;
+                    }
+                    ShadowStep::SupersedeOnly(id) => {
+                        self.db.resolve_role_proposal(id, "superseded", None)?;
+                    }
+                    ShadowStep::Suppressed => {}
+                }
+                Ok(false)
+            }
+        }
+    }
+
+    /// Record a proposal, and audit it at info: a name never reaches the
+    /// alert feed or a webhook from here; the daily digest carries counts.
+    fn propose(&self, uid: Uuid, change: &Change) -> Result<(), DatabaseError> {
+        let new = crate::models::NewMembershipRoleProposal {
+            user_id: uid,
+            change_key: change.key.clone(),
+            kind: change.kind.as_str().to_string(),
+            from_role: change.from_role.clone(),
+            to_role: change.to_role.clone(),
+            role_id: change.role_id,
+            reason: change.reason.clone(),
+        };
+        if let Some(p) = self.db.insert_role_proposal(&new)? {
+            self.audit(
+                AuditEventType::MembershipRoleChangeProposed,
+                Some(uid),
+                serde_json::json!({
+                    "proposal_id": p.id,
+                    "change": p.change_key,
+                    "kind": p.kind,
+                    "from": p.from_role,
+                    "to": p.to_role,
+                    "reason": p.reason,
+                }),
+            );
+        }
+        Ok(())
+    }
+
+    /// Apply a proposal for `actor` (cutover todo 4): exactly the change it
+    /// records, provided the person is still as they were when it was
+    /// proposed, through the same writes and audit records as the module's
+    /// own changes. A proposal that no longer fits is superseded instead.
+    pub fn apply_proposal(&self, id: Uuid, actor: Uuid) -> Result<(), ApplyError> {
+        let p = self.db.role_proposal(id)?.ok_or(ApplyError::NotFound)?;
+        if p.status != "open" {
+            return Err(ApplyError::Closed(p.status));
+        }
+        let kind = ChangeKind::parse(&p.kind).ok_or(ApplyError::NotFound)?;
+        let change = Change {
+            key: p.change_key.clone(),
+            kind,
+            from_role: p.from_role.clone(),
+            to_role: p.to_role.clone(),
+            role_id: p.role_id,
+            reason: p.reason.clone(),
+        };
+        let graph = self.db.rbac();
+        if p.change_key == TIER_KEY {
+            let now = self.db.user_primary_role(p.user_id)?;
+            if p.from_role.as_deref() != Some(now.as_str()) {
+                return self.stale(id, format!("their tier is now {now}"));
+            }
+            let to = p.to_role.as_deref().unwrap_or_default();
+            let ceiling = graph
+                .level_of_name(crate::models::role::ACTIVE)
+                .unwrap_or(0);
+            match graph.level_of_name(to) {
+                Some(level) if level <= ceiling => {}
+                _ => return Err(ApplyError::Refused(format!("{to:?} is above active"))),
+            }
+            self.claim(id, actor)?;
+            if let Err(e) = self.write_tier(p.user_id, &change, Some((id, actor))) {
+                self.unclaim(id);
+                return Err(e.into());
+            }
+            return Ok(());
+        }
+        let Some(role) = p.role_id else {
+            return Err(ApplyError::NotFound);
+        };
+        let name = graph.name_of(role).unwrap_or_else(|| role.to_string());
+        let held = self.db.plan_granted_roles(p.user_id)?.contains(&role);
+        match kind {
+            ChangeKind::Grant if held => {
+                return self.stale(id, format!("they hold {name} already"))
+            }
+            ChangeKind::Removal if !held => {
+                return self.stale(id, format!("their plan no longer gives them {name}"))
+            }
+            _ => {}
+        }
+        if kind == ChangeKind::Grant {
+            if let Some(why) = crate::membership_plans::extra_role_error(&graph, &name) {
+                return Err(ApplyError::Refused(why));
+            }
+        }
+        self.claim(id, actor)?;
+        let written = match kind {
+            ChangeKind::Grant => self.db.grant_plan_role(p.user_id, role),
+            ChangeKind::Removal => self.db.revoke_plan_role(p.user_id, role),
+        };
+        if let Err(e) = written {
+            self.unclaim(id);
+            return Err(e.into());
+        }
+        self.door_service.republish_all();
+        let plan = self
+            .db
+            .find_user_by_id(p.user_id)?
+            .and_then(|u| u.membership_plan_id);
+        let event = match kind {
+            ChangeKind::Grant => AuditEventType::MembershipPlanRolesGranted,
+            ChangeKind::Removal => AuditEventType::MembershipPlanRolesRemoved,
+        };
+        self.audit_by(
+            event,
+            Some(p.user_id),
+            Some(actor),
+            serde_json::json!({ "roles": [name], "plan_id": plan, "proposal_id": id }),
+        );
+        Ok(())
+    }
+
+    /// Dismiss a proposal for `actor`. The same change is not proposed again
+    /// until the module has once found it unwanted.
+    pub fn dismiss_proposal(&self, id: Uuid, actor: Uuid) -> Result<(), ApplyError> {
+        let p = self.db.role_proposal(id)?.ok_or(ApplyError::NotFound)?;
+        if !self
+            .db
+            .resolve_role_proposal(id, "dismissed", Some(actor))?
+        {
+            let now = self
+                .db
+                .role_proposal(id)?
+                .map(|p| p.status)
+                .unwrap_or_default();
+            return Err(ApplyError::Closed(now));
+        }
+        self.audit_by(
+            AuditEventType::MembershipRoleChangeDismissed,
+            Some(p.user_id),
+            Some(actor),
+            serde_json::json!({
+                "proposal_id": id,
+                "change": p.change_key,
+                "kind": p.kind,
+                "from": p.from_role,
+                "to": p.to_role,
+            }),
+        );
+        Ok(())
+    }
+
+    fn stale(&self, id: Uuid, why: String) -> Result<(), ApplyError> {
+        self.db.resolve_role_proposal(id, "superseded", None)?;
+        Err(ApplyError::Stale(why))
+    }
+
+    /// Claim an open proposal for applying; one claim wins.
+    fn claim(&self, id: Uuid, actor: Uuid) -> Result<(), ApplyError> {
+        if self.db.resolve_role_proposal(id, "applied", Some(actor))? {
+            return Ok(());
+        }
+        let now = self
+            .db
+            .role_proposal(id)?
+            .map(|p| p.status)
+            .unwrap_or_default();
+        Err(ApplyError::Closed(now))
+    }
+
+    fn unclaim(&self, id: Uuid) {
+        match self.db.reopen_role_proposal(id) {
+            Ok(true) => {}
+            Ok(false) => error!(
+                "membership: proposal {id} was claimed and not applied, and was no longer \
+                 marked applied, so it was not reopened"
+            ),
+            Err(e) => {
+                error!("membership: proposal {id} was claimed, not applied, and not reopened: {e}")
+            }
+        }
     }
 
     /// The extra roles each plan may grant now (#271): plan id to role ids,
@@ -409,6 +708,7 @@ impl MembershipService {
         &self,
         uid: Uuid,
         grants: &std::collections::HashMap<Uuid, Vec<Uuid>>,
+        origin: Origin,
     ) -> Result<bool, DatabaseError> {
         let Some(user) = self.db.find_user_by_id(uid)? else {
             return Ok(false);
@@ -421,6 +721,49 @@ impl MembershipService {
         };
         let held = self.db.plan_granted_roles(uid)?;
         let (grant, remove) = crate::membership_plans::plan_role_changes(&desired, &held);
+        // A plan role change proposed before and no longer wanted is closed.
+        let wanted: Vec<String> = grant
+            .iter()
+            .chain(&remove)
+            .map(|r| plan_role_key(*r))
+            .collect();
+        self.db.settle_plan_roles_except(uid, &wanted)?;
+        let graph = self.db.rbac();
+        let name = |id: Uuid| graph.name_of(id).unwrap_or_else(|| id.to_string());
+        let enrolled = user.membership_next_due_at.is_some();
+        let mut granting = Vec::new();
+        for role in grant {
+            let change = Change {
+                key: plan_role_key(role),
+                kind: ChangeKind::Grant,
+                from_role: None,
+                to_role: Some(name(role)),
+                role_id: Some(role),
+                reason: "their plan gives it".to_string(),
+            };
+            if self.gate(uid, &change, origin)? {
+                granting.push(role);
+            }
+        }
+        let mut removing = Vec::new();
+        for role in remove {
+            let change = Change {
+                key: plan_role_key(role),
+                kind: ChangeKind::Removal,
+                from_role: Some(name(role)),
+                to_role: None,
+                role_id: Some(role),
+                reason: if enrolled {
+                    "their plan no longer gives it".to_string()
+                } else {
+                    "they are not enrolled".to_string()
+                },
+            };
+            if self.gate(uid, &change, origin)? {
+                removing.push(role);
+            }
+        }
+        let (grant, remove) = (granting, removing);
         if grant.is_empty() && remove.is_empty() {
             return Ok(false);
         }
@@ -463,7 +806,7 @@ impl MembershipService {
     /// and anyone still holding a role a plan granted. This is how an edit to
     /// a plan's roles reaches its members, and how a role that has become too
     /// powerful is taken back. Returns `(members changed, errors)`.
-    pub fn reconcile_plan_roles(&self) -> Result<(usize, usize), DatabaseError> {
+    pub fn reconcile_plan_roles(&self, origin: Origin) -> Result<(usize, usize), DatabaseError> {
         let grants = self.plan_grants(true)?;
         let mut users: std::collections::BTreeSet<Uuid> = self
             .db
@@ -474,7 +817,7 @@ impl MembershipService {
         users.extend(self.db.users_with_plan_roles()?);
         let (mut changed, mut errors) = (0, 0);
         for uid in users {
-            match self.sync_plan_roles(uid, &grants) {
+            match self.sync_plan_roles(uid, &grants, origin) {
                 Ok(true) => changed += 1,
                 Ok(false) => {}
                 Err(e) => {
@@ -499,12 +842,13 @@ impl MembershipService {
         user: &User,
         old: &PlanTerms,
         new: &PlanTerms,
+        origin: Origin,
     ) -> Result<Option<(String, String)>, DatabaseError> {
         // The old plan's extra roles go and the new plan's come (#271), now,
         // as the tier does. Every change of plan comes through here, after
         // the new plan is stored, which is what the sync reads.
         let grants = self.plan_grants(false)?;
-        self.sync_plan_roles(user.id, &grants)?;
+        self.sync_plan_roles(user.id, &grants, origin)?;
         if user.membership_next_due_at.is_none() {
             return Ok(None);
         }
@@ -521,6 +865,17 @@ impl MembershipService {
             return Ok(None);
         };
         let from = self.db.user_primary_role(user.id)?;
+        let change = Change {
+            key: TIER_KEY.to_string(),
+            kind: tier_kind(current_level, new_level),
+            from_role: Some(from.clone()),
+            to_role: Some(to.clone()),
+            role_id: None,
+            reason: format!("their plan changed to {}", new.name),
+        };
+        if !self.gate(user.id, &change, origin)? {
+            return Ok(None);
+        }
         self.db.set_user_primary_role(user.id, &to)?;
         // A tier change moves the member in or out of role-based allow-lists.
         self.door_service.republish_all();
@@ -552,7 +907,7 @@ impl MembershipService {
         self.db.set_user_membership_plan(user.id, stored)?;
         let cfg = self.config.get_config().membership;
         let (from, to) = (plan_terms(&current, &cfg), plan_terms(target, &cfg));
-        let role = self.retier_for_plan(user, &from, &to)?;
+        let role = self.retier_for_plan(user, &from, &to, Origin::Automation)?;
         self.audit(
             AuditEventType::MembershipPlanAssigned,
             Some(user.id),
@@ -729,7 +1084,7 @@ impl MembershipService {
         // 3. Plan roles (#271): after the dues pass, so a lapse this cycle has
         //    already happened; this is also where an edit to a plan's roles
         //    reaches its members.
-        match self.reconcile_plan_roles() {
+        match self.reconcile_plan_roles(Origin::Automation) {
             Ok((_, errors)) => outcome.errors += errors,
             Err(e) => {
                 outcome.errors += 1;
@@ -737,9 +1092,44 @@ impl MembershipService {
             }
         }
 
+        // 4. The daily digest of proposed role changes: counts only.
+        if let Err(e) = self.send_digest_if_due() {
+            outcome.errors += 1;
+            warn!("membership: proposals digest failed: {e}");
+        }
+
         outcome.ok = outcome.error.is_none();
         self.record_run(started_at, &outcome);
         outcome
+    }
+
+    /// Audit the day's counts of proposed role changes, at most once a day
+    /// and only when there is something to count (cutover todo 4). The event
+    /// is a notice in the membership category, so a class webhook for that
+    /// category carries it to Discord; it holds no names.
+    fn send_digest_if_due(&self) -> Result<(), DatabaseError> {
+        let last = self
+            .db
+            .last_audit_at(AuditEventType::MembershipProposalsDigest)?;
+        if !crate::membership_automation::digest_due(last, Utc::now()) {
+            return Ok(());
+        }
+        let counts = self.db.role_proposal_counts(last)?;
+        if !counts.worth_sending() {
+            return Ok(());
+        }
+        self.audit(
+            AuditEventType::MembershipProposalsDigest,
+            None,
+            serde_json::json!({
+                "open": counts.open,
+                "proposed": counts.proposed,
+                "applied": counts.applied,
+                "dismissed": counts.dismissed,
+                "since": last,
+            }),
+        );
+        Ok(())
     }
 
     /// Deduct every period now due for one enrolled user, or lapse them the
@@ -814,10 +1204,21 @@ impl MembershipService {
 
     /// Best-effort audit write; a failure never fails the operation.
     fn audit(&self, event: AuditEventType, user_id: Option<Uuid>, data: serde_json::Value) {
+        self.audit_by(event, user_id, None, data)
+    }
+
+    /// As [`Self::audit`], naming the administrator who acted.
+    fn audit_by(
+        &self,
+        event: AuditEventType,
+        user_id: Option<Uuid>,
+        actor_id: Option<Uuid>,
+        data: serde_json::Value,
+    ) {
         let log = NewAuditLog {
             event_type: event.as_str().to_string(),
             user_id,
-            actor_id: None,
+            actor_id,
             event_data: data,
             ip_address: None,
             user_agent: None,

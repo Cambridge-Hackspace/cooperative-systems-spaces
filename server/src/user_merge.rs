@@ -50,6 +50,12 @@ pub const PLAIN: &[(&str, &str)] = &[
     ("membership_dues_overrides", "revoked_by"),
     ("membership_ledger", "user_id"),
     ("membership_ledger", "created_by"),
+    // The absorbed account's open proposals are superseded first, in
+    // `execute`, so only closed ones move, as history, and the
+    // one-open-per-change index cannot collide.
+    ("membership_role_proposals", "user_id"),
+    ("membership_role_proposals", "resolved_by"),
+    ("membership_automation_rules", "updated_by"),
     ("notification_messages", "user_id"),
     ("oauth_clients", "created_by"),
     ("power_circuits", "locked_out_by"),
@@ -666,6 +672,17 @@ pub fn execute(
                  WHERE s.user_id = $1 AND s.revoked_at IS NULL)",
         )
         .bind::<SqlUuid, _>(s)
+        .bind::<SqlUuid, _>(a)
+        .execute(conn)?;
+
+        // Cutover todo 4: a proposal describes a change to the absorbed
+        // account as it stood, which is ending. Its open proposals are closed
+        // as superseded; the survivor's roles are judged afresh by the next
+        // cycle, which proposes whatever is still wanted.
+        diesel::sql_query(
+            "UPDATE membership_role_proposals SET status = 'superseded', resolved_at = now() \
+             WHERE user_id = $1 AND status = 'open'",
+        )
         .bind::<SqlUuid, _>(a)
         .execute(conn)?;
 

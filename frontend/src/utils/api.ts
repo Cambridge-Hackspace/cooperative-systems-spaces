@@ -888,6 +888,29 @@ export interface DuesOverride {
   revoked_by: string | null
   created_at: string
 }
+export type ProposalStatus = 'open' | 'applied' | 'dismissed' | 'superseded'
+/** A role change the membership module held for an administrator. */
+export interface RoleProposal {
+  id: string
+  user_id: string
+  user_name: string
+  user_email: string
+  change: 'tier' | 'plan_role'
+  kind: 'grant' | 'removal'
+  from_role: string | null
+  to_role: string | null
+  reason: string
+  status: ProposalStatus
+  first_seen_at: string
+  last_seen_at: string
+  resolved_at: string | null
+}
+export type AutomationMode = 'automatic' | 'shadow' | 'off'
+/** What the membership module may do on its own, per kind of change. */
+export interface MembershipAutomation {
+  grant: AutomationMode
+  removal: AutomationMode
+}
 export interface MemberDues {
   plan_id: string
   plan_name: string
@@ -947,6 +970,21 @@ export const membershipAdminApi = withErrorGuard({
   },
   clearMemberOverride(userId: string) {
     return apiClient.delete<MemberDues>(`/admin/membership/users/${userId}/dues-override`)
+  },
+  listProposals(status: ProposalStatus = 'open') {
+    return apiClient.get<RoleProposal[]>(`/admin/membership/proposals?status=${status}`)
+  },
+  applyProposal(id: string) {
+    return apiClient.post<null>(`/admin/membership/proposals/${id}/apply`, {})
+  },
+  dismissProposal(id: string) {
+    return apiClient.post<null>(`/admin/membership/proposals/${id}/dismiss`, {})
+  },
+  automation() {
+    return apiClient.get<MembershipAutomation>('/admin/membership/automation')
+  },
+  setAutomation(body: MembershipAutomation) {
+    return apiClient.put<MembershipAutomation>('/admin/membership/automation', body)
   },
 })
 

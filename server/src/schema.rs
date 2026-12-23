@@ -82,6 +82,37 @@ diesel::table! {
 }
 
 diesel::table! {
+    membership_automation_rules (id) {
+        id -> Uuid,
+        scope_kind -> Text,
+        scope_id -> Nullable<Uuid>,
+        kind -> Text,
+        mode -> Text,
+        updated_by -> Nullable<Uuid>,
+        updated_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    membership_role_proposals (id) {
+        id -> Uuid,
+        user_id -> Uuid,
+        change_key -> Text,
+        kind -> Text,
+        from_role -> Nullable<Text>,
+        to_role -> Nullable<Text>,
+        role_id -> Nullable<Uuid>,
+        reason -> Text,
+        status -> Text,
+        suppresses -> Bool,
+        first_seen_at -> Timestamptz,
+        last_seen_at -> Timestamptz,
+        resolved_at -> Nullable<Timestamptz>,
+        resolved_by -> Nullable<Uuid>,
+    }
+}
+
+diesel::table! {
     membership_plan_prices (price_id) {
         price_id -> Text,
         plan_id -> Uuid,
@@ -1388,11 +1419,13 @@ diesel::allow_tables_to_appear_in_same_query!(
     audit_event_types,
     audit_logs,
     groupsio_sync_runs,
+    membership_automation_rules,
     membership_dues_overrides,
     membership_ledger,
     membership_plan_prices,
     membership_plan_roles,
     membership_plans,
+    membership_role_proposals,
     membership_sync_runs,
     space_device_auth,
     space_device_auth_requests,

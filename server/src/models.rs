@@ -560,6 +560,19 @@ pub enum AuditEventType {
     MembershipPlanRolesRemoved,
     /// A plan names an extra role above `active`; it is not granted (#271).
     MembershipPlanRoleRefused,
+    /// A role change the membership module wanted to make was held for an
+    /// administrator, because the automation rule for it is shadow. Info, so
+    /// a name never reaches the feed or a webhook; the daily digest carries
+    /// the counts.
+    MembershipRoleChangeProposed,
+    /// An administrator dismissed a proposed role change.
+    MembershipRoleChangeDismissed,
+    /// The daily count of proposed role changes: open now, and proposed,
+    /// applied and dismissed since the last digest. Counts only, no names.
+    MembershipProposalsDigest,
+    /// An administrator changed when the membership module may change roles
+    /// on its own (automatic, shadow, or off).
+    MembershipAutomationChanged,
     /// A Stripe subscription was created for a member (checkout completed in
     /// subscription mode).
     SubscriptionStarted,
@@ -764,6 +777,10 @@ impl AuditEventType {
             Self::MembershipPlanRolesGranted => "membership_plan_roles_granted",
             Self::MembershipPlanRolesRemoved => "membership_plan_roles_removed",
             Self::MembershipPlanRoleRefused => "membership_plan_role_refused",
+            Self::MembershipRoleChangeProposed => "membership_role_change_proposed",
+            Self::MembershipRoleChangeDismissed => "membership_role_change_dismissed",
+            Self::MembershipProposalsDigest => "membership_proposals_digest",
+            Self::MembershipAutomationChanged => "membership_automation_changed",
             Self::SubscriptionStarted => "subscription_started",
             Self::SubscriptionCanceled => "subscription_canceled",
             Self::SubscriptionPaymentFailed => "subscription_payment_failed",
@@ -952,6 +969,10 @@ impl AuditEventType {
             MembershipPlanRolesGranted,
             MembershipPlanRolesRemoved,
             MembershipPlanRoleRefused,
+            MembershipRoleChangeProposed,
+            MembershipRoleChangeDismissed,
+            MembershipProposalsDigest,
+            MembershipAutomationChanged,
             SubscriptionStarted,
             SubscriptionCanceled,
             SubscriptionPaymentFailed,
@@ -1096,6 +1117,10 @@ impl AuditEventType {
             | MembershipPlanRolesGranted
             | MembershipPlanRolesRemoved
             | MembershipPlanRoleRefused
+            | MembershipRoleChangeProposed
+            | MembershipRoleChangeDismissed
+            | MembershipProposalsDigest
+            | MembershipAutomationChanged
             | SubscriptionStarted
             | SubscriptionCanceled
             | SubscriptionPaymentFailed => Category::Membership,
@@ -1184,6 +1209,8 @@ impl AuditEventType {
             | MembershipPlanAssigned
             | MembershipDuesOverrideSet
             | MembershipDuesOverrideRemoved
+            | MembershipProposalsDigest
+            | MembershipAutomationChanged
             | DeviceDeleted
             | MfaTotpDisabled
             | MfaWebauthnRemoved
@@ -1296,6 +1323,8 @@ impl AuditEventType {
             | MailingListSyncRemove
             | MembershipGranted
             | MembershipPaymentRecorded
+            | MembershipRoleChangeProposed
+            | MembershipRoleChangeDismissed
             | SubscriptionStarted
             | SubscriptionCanceled
             | RoleCreated

@@ -41,6 +41,8 @@
 
     <MembershipPlans @changed="fetchStatus" />
 
+    <MembershipProposals @changed="fetchStatus" />
+
     <div class="card bg-base-100 shadow-xl mb-6">
       <div class="card-body">
         <h2 class="card-title">Log a cash payment</h2>
@@ -123,6 +125,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { apiClient } from '@/utils/api'
 import MembershipPlans from '@/components/MembershipPlans.vue'
+import MembershipProposals from '@/components/MembershipProposals.vue'
 
 interface SyncRun {
   id: string

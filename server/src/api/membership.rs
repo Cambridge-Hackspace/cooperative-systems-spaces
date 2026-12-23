@@ -81,6 +81,13 @@ pub fn admin_routes() -> Router<AppState> {
         .route("/plans/{id}/archive", post(admin_archive_plan))
         .route("/plans/{id}/prices", put(admin_set_plan_prices))
         .route("/plans/{id}/roles", put(admin_set_plan_roles))
+        .route("/proposals", get(admin_list_proposals))
+        .route("/proposals/{id}/apply", post(admin_apply_proposal))
+        .route("/proposals/{id}/dismiss", post(admin_dismiss_proposal))
+        .route(
+            "/automation",
+            get(admin_get_automation).put(admin_set_automation),
+        )
 }
 
 /// A member's own view of their membership.
@@ -1122,7 +1129,12 @@ async fn admin_update_plan(
             .filter(|u| u.membership_plan_id == Some(plan.id))
         {
             if svc
-                .retier_for_plan(user, &old_terms, &new_terms)
+                .retier_for_plan(
+                    user,
+                    &old_terms,
+                    &new_terms,
+                    crate::membership::Origin::Admin,
+                )
                 .map_err(ApiError::from)?
                 .is_some()
             {
@@ -1266,7 +1278,12 @@ async fn admin_set_user_plan(
     let cfg = state.config_manager.get_config().membership;
     let (from_terms, to_terms) = (plan_terms(&current, &cfg), plan_terms(&target, &cfg));
     let role_change = service(&state)?
-        .retier_for_plan(&user, &from_terms, &to_terms)
+        .retier_for_plan(
+            &user,
+            &from_terms,
+            &to_terms,
+            crate::membership::Origin::Admin,
+        )
         .map_err(ApiError::from)?;
     let log = NewAuditLog {
         event_type: AuditEventType::MembershipPlanAssigned.as_str().to_string(),
@@ -1284,4 +1301,191 @@ async fn admin_set_user_plan(
         tracing::error!("Failed to write membership plan assignment audit: {e}");
     }
     Ok(Json(ApiResponse::success(one_plan_view(&state, &target)?)))
+}
+
+// --- Proposed role changes (cutover todo 4) ---------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct ProposalsQuery {
+    /// `open` (the default), `applied`, `dismissed` or `superseded`.
+    pub status: Option<String>,
+}
+
+/// One proposed role change, with who it is for.
+#[derive(Debug, Serialize)]
+pub struct ProposalView {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    pub user_name: String,
+    pub user_email: String,
+    /// `tier` or `plan_role`.
+    pub change: String,
+    /// `grant` or `removal`.
+    pub kind: String,
+    pub from_role: Option<String>,
+    pub to_role: Option<String>,
+    pub reason: String,
+    pub status: String,
+    pub first_seen_at: chrono::DateTime<chrono::Utc>,
+    pub last_seen_at: chrono::DateTime<chrono::Utc>,
+    pub resolved_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+const PROPOSAL_STATUSES: [&str; 4] = ["open", "applied", "dismissed", "superseded"];
+
+/// GET /api/admin/membership/proposals -- the role changes held for an
+/// administrator: open ones oldest first, closed ones the latest 200.
+async fn admin_list_proposals(
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<ProposalsQuery>,
+) -> Result<Json<ApiResponse<Vec<ProposalView>>>, ApiError> {
+    require_enabled(&state)?;
+    let status = q.status.as_deref().unwrap_or("open");
+    if !PROPOSAL_STATUSES.contains(&status) {
+        return Err(ApiError::BadRequest(format!(
+            "status must be one of {}",
+            PROPOSAL_STATUSES.join(", ")
+        )));
+    }
+    let rows = state
+        .db
+        .role_proposals(status, 200)
+        .map_err(ApiError::from)?;
+    Ok(Json(ApiResponse::success(
+        rows.into_iter()
+            .map(|(p, name, email)| ProposalView {
+                id: p.id,
+                user_id: p.user_id,
+                user_name: name,
+                user_email: email,
+                change: if p.change_key == crate::membership_automation::TIER_KEY {
+                    "tier".to_string()
+                } else {
+                    "plan_role".to_string()
+                },
+                kind: p.kind,
+                from_role: p.from_role,
+                to_role: p.to_role,
+                reason: p.reason,
+                status: p.status,
+                first_seen_at: p.first_seen_at,
+                last_seen_at: p.last_seen_at,
+                resolved_at: p.resolved_at,
+            })
+            .collect(),
+    )))
+}
+
+fn proposal_error(e: crate::membership::ApplyError) -> ApiError {
+    use crate::membership::ApplyError;
+    match e {
+        ApplyError::NotFound => ApiError::NotFound("Proposal not found".to_string()),
+        ApplyError::Closed(status) => {
+            ApiError::Conflict(format!("This proposal is already {status}"))
+        }
+        ApplyError::Stale(why) => ApiError::Conflict(format!(
+            "This change no longer fits ({why}); it has been closed"
+        )),
+        ApplyError::Refused(why) => ApiError::BadRequest(why),
+        ApplyError::Db(e) => ApiError::from(e),
+    }
+}
+
+/// POST /api/admin/membership/proposals/{id}/apply -- make the change.
+async fn admin_apply_proposal(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ApiResponse<()>>, ApiError> {
+    require_enabled(&state)?;
+    service(&state)?
+        .apply_proposal(id, admin.0.id)
+        .map_err(proposal_error)?;
+    Ok(Json(ApiResponse::success(())))
+}
+
+/// POST /api/admin/membership/proposals/{id}/dismiss -- leave it unmade.
+async fn admin_dismiss_proposal(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ApiResponse<()>>, ApiError> {
+    require_enabled(&state)?;
+    service(&state)?
+        .dismiss_proposal(id, admin.0.id)
+        .map_err(proposal_error)?;
+    Ok(Json(ApiResponse::success(())))
+}
+
+/// What the membership module may do on its own, per kind of change.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AutomationView {
+    /// `automatic`, `shadow` or `off`.
+    pub grant: String,
+    pub removal: String,
+}
+
+fn automation_view(state: &AppState) -> Result<AutomationView, ApiError> {
+    use crate::membership_automation::{mode_for, ChangeKind};
+    let rules = state
+        .db
+        .membership_automation_rules()
+        .map_err(ApiError::from)?;
+    Ok(AutomationView {
+        grant: mode_for(&rules, ChangeKind::Grant).as_str().to_string(),
+        removal: mode_for(&rules, ChangeKind::Removal).as_str().to_string(),
+    })
+}
+
+/// GET /api/admin/membership/automation
+async fn admin_get_automation(
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Result<Json<ApiResponse<AutomationView>>, ApiError> {
+    require_enabled(&state)?;
+    Ok(Json(ApiResponse::success(automation_view(&state)?)))
+}
+
+/// PUT /api/admin/membership/automation -- set the mode for everyone, per
+/// kind. Both kinds are required, so a request says the whole policy.
+async fn admin_set_automation(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<AutomationView>,
+) -> Result<Json<ApiResponse<AutomationView>>, ApiError> {
+    use crate::membership_automation::{ChangeKind, Mode};
+    require_enabled(&state)?;
+    let parse = |s: &str| {
+        Mode::parse(s).ok_or_else(|| {
+            ApiError::BadRequest(format!("{s:?} is not a mode: automatic, shadow or off"))
+        })
+    };
+    let (grant, removal) = (parse(&req.grant)?, parse(&req.removal)?);
+    let before = automation_view(&state)?;
+    for (kind, mode) in [(ChangeKind::Grant, grant), (ChangeKind::Removal, removal)] {
+        state
+            .db
+            .set_membership_automation_for_everyone(kind, mode, admin.0.id)
+            .map_err(ApiError::from)?;
+    }
+    let after = automation_view(&state)?;
+    let log = NewAuditLog {
+        event_type: AuditEventType::MembershipAutomationChanged
+            .as_str()
+            .to_string(),
+        user_id: None,
+        actor_id: Some(admin.0.id),
+        event_data: serde_json::json!({
+            "scope": crate::membership_automation::EVERYONE,
+            "from": before,
+            "to": after,
+        }),
+        ip_address: None,
+        user_agent: None,
+    };
+    if let Err(e) = state.db.create_audit_log(&log) {
+        tracing::error!("Failed to write membership automation audit: {e}");
+    }
+    Ok(Json(ApiResponse::success(after)))
 }
