@@ -243,3 +243,47 @@ pub struct NewMembershipDuesOverride {
     pub set_by: Option<Uuid>,
     pub ends_at: Option<DateTime<Utc>>,
 }
+
+/// A role change the membership module wanted to make and held for an
+/// administrator (cutover todo 4). See `membership_automation`.
+#[derive(Debug, Clone, Queryable, Selectable, Serialize, Deserialize)]
+#[diesel(table_name = crate::schema::membership_role_proposals)]
+#[diesel(check_for_backend(diesel::pg::Pg))]
+pub struct MembershipRoleProposal {
+    pub id: Uuid,
+    pub user_id: Uuid,
+    /// `tier`, or `plan_role:<role id>`.
+    pub change_key: String,
+    /// `grant` or `removal`.
+    pub kind: String,
+    /// The tier now, for a tier change; the role taken back, for a removal.
+    pub from_role: Option<String>,
+    /// The tier proposed, for a tier change; the role granted, for a grant.
+    pub to_role: Option<String>,
+    /// The extra role, for a plan role change.
+    pub role_id: Option<Uuid>,
+    pub reason: String,
+    /// `open`, `applied`, `dismissed` or `superseded`.
+    pub status: String,
+    /// A dismissal that still holds: the same change is not proposed again
+    /// until the module has found it unwanted once.
+    pub suppresses: bool,
+    pub first_seen_at: DateTime<Utc>,
+    pub last_seen_at: DateTime<Utc>,
+    pub resolved_at: Option<DateTime<Utc>>,
+    pub resolved_by: Option<Uuid>,
+}
+
+/// A proposal to record.
+#[derive(Debug, Clone, Insertable)]
+#[diesel(table_name = crate::schema::membership_role_proposals)]
+#[diesel(check_for_backend(diesel::pg::Pg))]
+pub struct NewMembershipRoleProposal {
+    pub user_id: Uuid,
+    pub change_key: String,
+    pub kind: String,
+    pub from_role: Option<String>,
+    pub to_role: Option<String>,
+    pub role_id: Option<Uuid>,
+    pub reason: String,
+}

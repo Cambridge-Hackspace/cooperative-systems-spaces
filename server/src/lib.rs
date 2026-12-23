@@ -45,6 +45,7 @@ pub mod groupsio;
 pub mod groupsio_sync;
 pub mod mail;
 pub mod membership;
+pub mod membership_automation;
 pub mod membership_dues;
 pub mod membership_plans;
 pub mod membership_prices;

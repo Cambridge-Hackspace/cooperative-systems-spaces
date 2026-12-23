@@ -9449,3 +9449,330 @@ impl DatabaseManager {
         Ok(answer)
     }
 }
+
+/// Membership role automation (cutover todo 4): the rules, and the proposals
+/// shadow mode records. The decisions are in `membership_automation`.
+impl DatabaseManager {
+    /// Every automation rule, as stored. A row whose kind or mode the server
+    /// does not know is skipped: the CHECK constraints make that impossible.
+    pub fn membership_automation_rules(
+        &self,
+    ) -> Result<Vec<crate::membership_automation::Rule>, DatabaseError> {
+        use crate::membership_automation::{ChangeKind, Mode, Rule};
+        use crate::schema::membership_automation_rules as r;
+        let mut conn = self.get_connection()?;
+        let rows: Vec<(String, Option<uuid::Uuid>, String, String)> = r::table
+            .select((r::scope_kind, r::scope_id, r::kind, r::mode))
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(scope_kind, scope_id, kind, mode)| {
+                Some(Rule {
+                    scope_kind,
+                    scope_id,
+                    kind: ChangeKind::parse(&kind)?,
+                    mode: Mode::parse(&mode)?,
+                })
+            })
+            .collect())
+    }
+
+    /// Set the rule for everyone for one kind of change.
+    pub fn set_membership_automation_for_everyone(
+        &self,
+        kind: crate::membership_automation::ChangeKind,
+        mode: crate::membership_automation::Mode,
+        actor: uuid::Uuid,
+    ) -> Result<(), DatabaseError> {
+        use crate::membership_automation::EVERYONE;
+        use crate::schema::membership_automation_rules as r;
+        let mut conn = self.get_connection()?;
+        conn.transaction::<(), diesel::result::Error, _>(|conn| {
+            diesel::delete(
+                r::table
+                    .filter(r::scope_kind.eq(EVERYONE))
+                    .filter(r::kind.eq(kind.as_str())),
+            )
+            .execute(conn)?;
+            diesel::insert_into(r::table)
+                .values((
+                    r::scope_kind.eq(EVERYONE),
+                    r::kind.eq(kind.as_str()),
+                    r::mode.eq(mode.as_str()),
+                    r::updated_by.eq(Some(actor)),
+                ))
+                .execute(conn)?;
+            Ok(())
+        })
+        .map_err(DatabaseError::Diesel)
+    }
+
+    /// The open proposal for one person and change, if any.
+    pub fn open_role_proposal(
+        &self,
+        user_id: uuid::Uuid,
+        key: &str,
+    ) -> Result<Option<crate::models::MembershipRoleProposal>, DatabaseError> {
+        use crate::schema::membership_role_proposals as p;
+        let mut conn = self.get_connection()?;
+        p::table
+            .filter(p::user_id.eq(user_id))
+            .filter(p::change_key.eq(key))
+            .filter(p::status.eq("open"))
+            .select(crate::models::MembershipRoleProposal::as_select())
+            .first(&mut conn)
+            .optional()
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// The module found this person's plan role changes, other than those
+    /// keyed in `wanted`, unwanted: as [`Self::settle_role_change`] for every
+    /// other plan role key. Returns how many open proposals were closed.
+    pub fn settle_plan_roles_except(
+        &self,
+        user_id: uuid::Uuid,
+        wanted: &[String],
+    ) -> Result<usize, DatabaseError> {
+        use crate::schema::membership_role_proposals as p;
+        let mut conn = self.get_connection()?;
+        conn.transaction::<usize, diesel::result::Error, _>(|conn| {
+            let others = || {
+                p::table
+                    .filter(p::user_id.eq(user_id))
+                    .filter(p::change_key.like("plan_role:%"))
+                    .filter(p::change_key.ne_all(wanted))
+            };
+            let closed = diesel::update(others().filter(p::status.eq("open")))
+                .set((
+                    p::status.eq("superseded"),
+                    p::resolved_at.eq(Some(chrono::Utc::now())),
+                ))
+                .execute(conn)?;
+            diesel::update(others().filter(p::suppresses.eq(true)))
+                .set(p::suppresses.eq(false))
+                .execute(conn)?;
+            Ok(closed)
+        })
+        .map_err(DatabaseError::Diesel)
+    }
+
+    /// Put a proposal claimed for applying back, when applying it failed.
+    /// Returns whether it was reopened.
+    pub fn reopen_role_proposal(&self, id: uuid::Uuid) -> Result<bool, DatabaseError> {
+        use crate::schema::membership_role_proposals as p;
+        let mut conn = self.get_connection()?;
+        let n = diesel::update(
+            p::table
+                .filter(p::id.eq(id))
+                .filter(p::status.eq("applied")),
+        )
+        .set((
+            p::status.eq("open"),
+            p::resolved_at.eq(None::<chrono::DateTime<chrono::Utc>>),
+            p::resolved_by.eq(None::<uuid::Uuid>),
+        ))
+        .execute(&mut conn)
+        .map_err(DatabaseError::Diesel)?;
+        Ok(n == 1)
+    }
+
+    /// Whether a dismissal of exactly this change still holds.
+    pub fn role_dismissal_holds(
+        &self,
+        user_id: uuid::Uuid,
+        change: &crate::membership_automation::Change,
+    ) -> Result<bool, DatabaseError> {
+        use crate::schema::membership_role_proposals as p;
+        let mut conn = self.get_connection()?;
+        let rows: Vec<(Option<String>, Option<String>)> = p::table
+            .filter(p::user_id.eq(user_id))
+            .filter(p::change_key.eq(&change.key))
+            .filter(p::kind.eq(change.kind.as_str()))
+            .filter(p::status.eq("dismissed"))
+            .filter(p::suppresses.eq(true))
+            .select((p::from_role, p::to_role))
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)?;
+        Ok(rows
+            .iter()
+            .any(|(from, to)| *from == change.from_role && *to == change.to_role))
+    }
+
+    /// Record a proposal. `None` when an open one for the same person and
+    /// change was recorded first, by a concurrent pass.
+    pub fn insert_role_proposal(
+        &self,
+        new: &crate::models::NewMembershipRoleProposal,
+    ) -> Result<Option<crate::models::MembershipRoleProposal>, DatabaseError> {
+        use crate::schema::membership_role_proposals as p;
+        let mut conn = self.get_connection()?;
+        diesel::insert_into(p::table)
+            .values(new)
+            .on_conflict_do_nothing()
+            .returning(crate::models::MembershipRoleProposal::as_returning())
+            .get_result(&mut conn)
+            .optional()
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Note that an open proposal's change was wanted again. Returns whether
+    /// it was still open: an administrator may have closed it a moment ago.
+    pub fn touch_role_proposal(&self, id: uuid::Uuid) -> Result<bool, DatabaseError> {
+        use crate::schema::membership_role_proposals as p;
+        let mut conn = self.get_connection()?;
+        let n = diesel::update(p::table.filter(p::id.eq(id)).filter(p::status.eq("open")))
+            .set(p::last_seen_at.eq(chrono::Utc::now()))
+            .execute(&mut conn)
+            .map_err(DatabaseError::Diesel)?;
+        Ok(n == 1)
+    }
+
+    /// Close an open proposal. Returns whether it was open: a proposal is
+    /// resolved once, so an Apply racing a Dismiss loses cleanly.
+    pub fn resolve_role_proposal(
+        &self,
+        id: uuid::Uuid,
+        status: &str,
+        actor: Option<uuid::Uuid>,
+    ) -> Result<bool, DatabaseError> {
+        use crate::schema::membership_role_proposals as p;
+        let mut conn = self.get_connection()?;
+        let n = diesel::update(p::table.filter(p::id.eq(id)).filter(p::status.eq("open")))
+            .set((
+                p::status.eq(status),
+                p::suppresses.eq(status == "dismissed"),
+                p::resolved_at.eq(Some(chrono::Utc::now())),
+                p::resolved_by.eq(actor),
+            ))
+            .execute(&mut conn)
+            .map_err(DatabaseError::Diesel)?;
+        Ok(n == 1)
+    }
+
+    /// The module found this person's change unwanted: an open proposal for
+    /// it is superseded, and a dismissal of it no longer holds. Returns how
+    /// many open proposals were closed.
+    pub fn settle_role_change(
+        &self,
+        user_id: uuid::Uuid,
+        key: &str,
+    ) -> Result<usize, DatabaseError> {
+        use crate::schema::membership_role_proposals as p;
+        let mut conn = self.get_connection()?;
+        conn.transaction::<usize, diesel::result::Error, _>(|conn| {
+            let mine = || {
+                p::table
+                    .filter(p::user_id.eq(user_id))
+                    .filter(p::change_key.eq(key))
+            };
+            let closed = diesel::update(mine().filter(p::status.eq("open")))
+                .set((
+                    p::status.eq("superseded"),
+                    p::resolved_at.eq(Some(chrono::Utc::now())),
+                ))
+                .execute(conn)?;
+            diesel::update(mine().filter(p::suppresses.eq(true)))
+                .set(p::suppresses.eq(false))
+                .execute(conn)?;
+            Ok(closed)
+        })
+        .map_err(DatabaseError::Diesel)
+    }
+
+    /// One proposal.
+    pub fn role_proposal(
+        &self,
+        id: uuid::Uuid,
+    ) -> Result<Option<crate::models::MembershipRoleProposal>, DatabaseError> {
+        use crate::schema::membership_role_proposals as p;
+        let mut conn = self.get_connection()?;
+        p::table
+            .filter(p::id.eq(id))
+            .select(crate::models::MembershipRoleProposal::as_select())
+            .first(&mut conn)
+            .optional()
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Proposals with this status, each with the person's name and sign-in
+    /// address: the open ones oldest first, the rest newest first and at most
+    /// `limit` of them.
+    pub fn role_proposals(
+        &self,
+        status: &str,
+        limit: i64,
+    ) -> Result<Vec<(crate::models::MembershipRoleProposal, String, String)>, DatabaseError> {
+        use crate::schema::membership_role_proposals as p;
+        use crate::schema::users;
+        let mut conn = self.get_connection()?;
+        let q = p::table
+            .inner_join(users::table.on(users::id.eq(p::user_id)))
+            .filter(p::status.eq(status))
+            .select((
+                crate::models::MembershipRoleProposal::as_select(),
+                users::full_name,
+                users::email,
+            ))
+            .limit(limit);
+        if status == "open" {
+            q.order(p::first_seen_at.asc()).load(&mut conn)
+        } else {
+            q.order(p::resolved_at.desc()).load(&mut conn)
+        }
+        .map_err(DatabaseError::Diesel)
+    }
+
+    /// The digest's counts: open now, and proposed, applied and dismissed
+    /// since `since` (ever, when there was no digest before).
+    pub fn role_proposal_counts(
+        &self,
+        since: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<crate::membership_automation::DigestCounts, DatabaseError> {
+        use crate::schema::membership_role_proposals as p;
+        let mut conn = self.get_connection()?;
+        // "Ever" is the epoch: chrono's MIN_UTC is outside the range of a
+        // Postgres timestamp, and the query fails rather than counting.
+        let since = since.unwrap_or(chrono::DateTime::<chrono::Utc>::UNIX_EPOCH);
+        let open = p::table
+            .filter(p::status.eq("open"))
+            .count()
+            .get_result(&mut conn)
+            .map_err(DatabaseError::Diesel)?;
+        let proposed = p::table
+            .filter(p::first_seen_at.gt(since))
+            .count()
+            .get_result(&mut conn)
+            .map_err(DatabaseError::Diesel)?;
+        let mut resolved = |status: &str| -> Result<i64, DatabaseError> {
+            p::table
+                .filter(p::status.eq(status))
+                .filter(p::resolved_at.gt(since))
+                .count()
+                .get_result(&mut conn)
+                .map_err(DatabaseError::Diesel)
+        };
+        let applied = resolved("applied")?;
+        let dismissed = resolved("dismissed")?;
+        Ok(crate::membership_automation::DigestCounts {
+            open,
+            proposed,
+            applied,
+            dismissed,
+        })
+    }
+
+    /// When an audit event of this type was last written, if ever.
+    pub fn last_audit_at(
+        &self,
+        event: crate::models::AuditEventType,
+    ) -> Result<Option<chrono::DateTime<chrono::Utc>>, DatabaseError> {
+        use crate::schema::audit_logs;
+        let mut conn = self.get_connection()?;
+        audit_logs::table
+            .filter(audit_logs::event_type.eq(event.as_str()))
+            .select(diesel::dsl::max(audit_logs::created_at))
+            .first(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+}

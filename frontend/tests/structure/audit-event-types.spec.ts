@@ -161,7 +161,12 @@ describe('the audit filter against the server enum', () => {
       // 119 -> 122: #271 added membership_plan_roles_granted,
       // membership_plan_roles_removed and membership_plan_role_refused.
       // Billing records again, and unfiltered for the same reason.
-    ).toBe(122)
+      // 122 -> 126: the cutover's proposed role changes added
+      // membership_role_change_proposed, membership_role_change_dismissed,
+      // membership_proposals_digest and membership_automation_changed. Billing
+      // records like the #271 set; a proposal and its outcome are listed in
+      // full on the membership page, which is where they are looked for.
+    ).toBe(126)
   })
 
   // Named separately because these are the ones that matter in an

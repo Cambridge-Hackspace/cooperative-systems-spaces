@@ -1441,6 +1441,9 @@ stage_groupsio() {
 # membership plans (#270): two members paying the same money, one on a plan of
 # their own, are charged different dues on different periods and lapse to
 # different roles, while the default plan still charges what [membership] says.
+# Then the Stripe link import (stripe_link_cases), and proposed role changes
+# (proposals.mjs): a role change held for an administrator, applied, dismissed,
+# superseded, and counted in the daily digest.
 stage_stripe() {
   cases_begin stripe
   stack_paths
@@ -1464,6 +1467,11 @@ stage_stripe() {
   absorb_driver_cases || true
 
   stripe_link_cases
+
+  # Proposed role changes (cutover todo 4): after stripe.mjs, whose members
+  # are left as they are, because the modes it sets are site-wide.
+  run_node proposals.mjs >"${OUT}/logs/proposals.log" 2>&1 || true
+  absorb_driver_cases || true
 
   collect_server_log
   emit_junit stripe "driver=stripe.mjs"
