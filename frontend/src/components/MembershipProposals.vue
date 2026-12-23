@@ -15,24 +15,49 @@
         <span>{{ notice }}</span>
       </div>
 
-      <div class="grid gap-2 sm:grid-cols-2 mt-2">
-        <label class="form-control">
-          <span class="label-text">When someone's dues are paid, or their plan gives a role</span>
-          <select v-model="modes.grant" class="select select-bordered automation-grant">
-            <option v-for="m in MODES" :key="m.value" :value="m.value">{{ m.label }}</option>
-          </select>
-        </label>
-        <label class="form-control">
-          <span class="label-text">When someone lapses, or their plan takes a role back</span>
-          <select v-model="modes.removal" class="select select-bordered automation-removal">
-            <option v-for="m in MODES" :key="m.value" :value="m.value">{{ m.label }}</option>
-          </select>
-        </label>
+      <div class="overflow-x-auto mt-2">
+        <table class="table table-sm automation">
+          <thead>
+            <tr>
+              <th>Who</th>
+              <th>When dues are paid, or their plan gives a role</th>
+              <th>When they lapse, or their plan takes a role back</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="g in GROUPS" :key="g.scope" :class="`automation-${g.scope}`">
+              <td>
+                <div class="font-medium">{{ g.label }}</div>
+                <div class="text-xs text-base-content/60">{{ g.hint }}</div>
+              </td>
+              <td v-for="kind in KINDS" :key="kind">
+                <select
+                  v-model="draft[g.scope][kind]"
+                  :class="`select select-bordered select-sm automation-${kind}`"
+                  :aria-label="`${g.label}: ${kind === 'grant' ? 'when dues are paid' : 'when they lapse'}`"
+                >
+                  <option v-if="g.scope !== 'everyone'" value="inherit">Same as everyone</option>
+                  <option v-for="m in MODES" :key="m.value" :value="m.value">{{ m.label }}</option>
+                </select>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-if="people.length" class="text-sm automation-people">
+        <p class="text-base-content/70">
+          Set for one person, which beats the rows above. Change it from that member’s membership.
+        </p>
+        <ul class="list-disc ml-5">
+          <li v-for="p in people" :key="p.user_id" class="automation-person">
+            {{ p.full_name || p.email }}: {{ personSummary(p) }}
+          </li>
+        </ul>
       </div>
       <div class="card-actions justify-end">
         <button
           class="btn btn-sm btn-secondary save-automation"
-          :disabled="busy || !modesChanged"
+          :disabled="busy || !changedScopes.length"
           @click="saveModes"
         >
           Save
@@ -89,8 +114,11 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import {
   membershipAdminApi,
   type AutomationMode,
+  type AutomationScope,
   type MembershipAutomation,
+  type PersonModes,
   type RoleProposal,
+  type ScopeModes,
 } from '@/utils/api'
 
 const MODES: { value: AutomationMode; label: string }[] = [
@@ -98,21 +126,59 @@ const MODES: { value: AutomationMode; label: string }[] = [
   { value: 'shadow', label: 'Propose it here' },
   { value: 'off', label: 'Do nothing' },
 ]
+const KINDS = ['grant', 'removal'] as const
+const GROUPS: { scope: AutomationScope; label: string; hint: string }[] = [
+  { scope: 'everyone', label: 'Everyone', hint: 'Unless a row below or a person says otherwise' },
+  { scope: 'checkout', label: 'Signed up here', hint: 'Joined through this site’s checkout' },
+  {
+    scope: 'import',
+    label: 'Brought over from Stripe',
+    hint: 'Existing subscribers linked by the import',
+  },
+]
 
 const proposals = ref<RoleProposal[]>([])
-const saved = ref<MembershipAutomation | null>(null)
-const modes = reactive<MembershipAutomation>({ grant: 'automatic', removal: 'automatic' })
+const saved = ref<Record<AutomationScope, ScopeModes> | null>(null)
+const draft = reactive<Record<AutomationScope, ScopeModes>>({
+  everyone: { grant: 'automatic', removal: 'automatic' },
+  checkout: { grant: 'inherit', removal: 'inherit' },
+  import: { grant: 'inherit', removal: 'inherit' },
+})
+const people = ref<PersonModes[]>([])
 const busy = ref(false)
 const errorMessage = ref<string | null>(null)
 const notice = ref<string | null>(null)
 
 const emit = defineEmits<{ (e: 'changed'): void }>()
 
-const modesChanged = computed(
-  () =>
-    saved.value !== null &&
-    (saved.value.grant !== modes.grant || saved.value.removal !== modes.removal)
+const changedScopes = computed(() =>
+  saved.value === null
+    ? []
+    : GROUPS.map((g) => g.scope).filter(
+        (s) =>
+          saved.value[s].grant !== draft[s].grant || saved.value[s].removal !== draft[s].removal
+      )
 )
+
+function modeLabel(m: string): string {
+  return MODES.find((x) => x.value === m)?.label ?? 'as their group'
+}
+
+function personSummary(p: PersonModes): string {
+  return `paid: ${modeLabel(p.grant).toLowerCase()}, lapsed: ${modeLabel(p.removal).toLowerCase()}`
+}
+
+function take(a: MembershipAutomation) {
+  saved.value = {
+    everyone: { ...a.everyone },
+    checkout: { ...a.checkout },
+    import: { ...a.import },
+  }
+  for (const g of GROUPS) {
+    draft[g.scope] = { ...a[g.scope] }
+  }
+  people.value = a.people
+}
 
 /** The change in words: what the person has now and what they would have. */
 function describe(p: RoleProposal): string {
@@ -137,9 +203,7 @@ async function load() {
     errorMessage.value = list.error || 'Failed to load proposed role changes'
   }
   if (auto.success && auto.data) {
-    saved.value = { ...auto.data }
-    modes.grant = auto.data.grant
-    modes.removal = auto.data.removal
+    take(auto.data)
   } else {
     errorMessage.value = auto.error || 'Failed to load the automation settings'
   }
@@ -149,14 +213,17 @@ async function saveModes() {
   busy.value = true
   errorMessage.value = null
   notice.value = null
-  const res = await membershipAdminApi.setAutomation({ grant: modes.grant, removal: modes.removal })
-  busy.value = false
-  if (res.success && res.data) {
-    saved.value = { ...res.data }
-    notice.value = 'Saved. It applies from the next change the system makes.'
-  } else {
-    errorMessage.value = res.error || 'Failed to save'
+  for (const scope of changedScopes.value) {
+    const res = await membershipAdminApi.setAutomation({ scope, ...draft[scope] })
+    if (!res.success || !res.data) {
+      errorMessage.value = res.error || 'Failed to save'
+      busy.value = false
+      return
+    }
+    take(res.data)
   }
+  busy.value = false
+  notice.value = 'Saved. It applies from the next change the system makes.'
 }
 
 async function act(p: RoleProposal, action: 'apply' | 'dismiss') {

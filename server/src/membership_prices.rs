@@ -111,6 +111,44 @@ pub fn price_decision(
     }
 }
 
+/// Cutover todo 5, the highway: a member brought over by the stripe-link
+/// import still pays a price from before CS:S, which no plan may claim. That
+/// is not to be alerted on every month. Where they are on the default plan
+/// and paid at least its dues, they are taken to be paying the standard
+/// dues: their plan is kept and nothing is unresolved. Paying more (dues
+/// plus a donation) still counts; paying less, or being on another plan,
+/// is still for an administrator to look at. A member who signed up through
+/// checkout is never guessed for: their price is one a plan offered them.
+pub fn standard_for_import(
+    decision: PriceDecision,
+    imported: bool,
+    on_default_plan: bool,
+    paid_minor: Option<i64>,
+    dues_minor: i64,
+) -> PriceDecision {
+    match decision {
+        PriceDecision::Unresolved(_)
+            if imported
+                && on_default_plan
+                && dues_minor > 0
+                && paid_minor.is_some_and(|p| p >= dues_minor) =>
+        {
+            PriceDecision::Keep
+        }
+        d => d,
+    }
+}
+
+/// What a subscription costs per period, in minor units: its first item's
+/// unit amount times its quantity. `None` where the item does not carry its
+/// price expanded.
+pub fn subscription_amount(sub: &serde_json::Value) -> Option<i64> {
+    let item = sub.get("items")?.get("data")?.as_array()?.first()?;
+    let unit = item.get("price")?.get("unit_amount")?.as_i64()?;
+    let quantity = item.get("quantity").and_then(|q| q.as_i64()).unwrap_or(1);
+    unit.checked_mul(quantity)
+}
+
 /// Why a plan's set of prices was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PricesError {
@@ -231,6 +269,86 @@ fn line_price(line: &serde_json::Value) -> Option<(String, i64)> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn an_imported_payer_of_at_least_the_dues_is_on_the_standard_plan() {
+        let unknown = PriceDecision::Unresolved(unresolved::UNKNOWN_PRICE);
+        let quantity = PriceDecision::Unresolved(unresolved::QUANTITY);
+        // The dues, and the dues with a donation on top (cal: an $85 payer is
+        // still a member), and $76.50.
+        for paid in [7500, 8500, 7650] {
+            assert_eq!(
+                standard_for_import(unknown.clone(), true, true, Some(paid), 7500),
+                PriceDecision::Keep
+            );
+        }
+        // $1 x 80 is $80 paid.
+        assert_eq!(
+            standard_for_import(quantity.clone(), true, true, Some(8000), 7500),
+            PriceDecision::Keep
+        );
+        // Less than the dues is still for an administrator.
+        assert_eq!(
+            standard_for_import(unknown.clone(), true, true, Some(7499), 7500),
+            unknown
+        );
+        assert_eq!(
+            standard_for_import(quantity.clone(), true, true, Some(1200), 7500),
+            quantity
+        );
+    }
+
+    #[test]
+    fn only_an_imported_payer_on_the_default_plan_with_a_known_amount_is_guessed_for() {
+        let unknown = PriceDecision::Unresolved(unresolved::UNKNOWN_PRICE);
+        // Signed up through checkout: never guessed for.
+        assert_eq!(
+            standard_for_import(unknown.clone(), false, true, Some(7500), 7500),
+            unknown
+        );
+        // On another plan: an administrator put them there.
+        assert_eq!(
+            standard_for_import(unknown.clone(), true, false, Some(7500), 7500),
+            unknown
+        );
+        // No amount to judge by.
+        assert_eq!(
+            standard_for_import(unknown.clone(), true, true, None, 7500),
+            unknown
+        );
+        // A free default plan says nothing about what a payment means.
+        assert_eq!(
+            standard_for_import(unknown.clone(), true, true, Some(0), 0),
+            unknown
+        );
+        // A decision that was not unresolved is left as it was.
+        let mv = PriceDecision::Move(STUDENT);
+        assert_eq!(
+            standard_for_import(mv.clone(), true, true, Some(1), 7500),
+            mv
+        );
+        assert_eq!(
+            standard_for_import(PriceDecision::Keep, true, true, Some(1), 7500),
+            PriceDecision::Keep
+        );
+    }
+
+    #[test]
+    fn a_subscription_costs_its_unit_amount_times_its_quantity() {
+        let sub = |item: serde_json::Value| json!({ "items": { "data": [item] } });
+        assert_eq!(
+            subscription_amount(&sub(json!({ "price": { "id": "p", "unit_amount": 7500 } }))),
+            Some(7500)
+        );
+        assert_eq!(
+            subscription_amount(&sub(
+                json!({ "price": { "id": "p", "unit_amount": 100 }, "quantity": 12 })
+            )),
+            Some(1200)
+        );
+        assert_eq!(subscription_amount(&sub(json!({ "price": "p" }))), None);
+        assert_eq!(subscription_amount(&json!({})), None);
+    }
 
     const DEFAULT: Uuid = Uuid::from_u128(1);
     const STUDENT: Uuid = Uuid::from_u128(2);

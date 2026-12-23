@@ -40,7 +40,7 @@ await main(async () => {
   const tag = admin.username
 
   const setModes = (grant, removal) =>
-    PUT('/api/admin/membership/automation', { token: t, body: { grant, removal } })
+    PUT('/api/admin/membership/automation', { token: t, body: { scope: 'everyone', grant, removal } })
   const reconcile = () => POST('/api/admin/membership/reconcile', { token: t })
   const cash = (u, amount = DUES) =>
     POST('/api/admin/membership/payments', { token: t, body: { user_id: u.user.id, amount, entry_type: 'cash_payment' } })
@@ -63,15 +63,15 @@ await main(async () => {
 
   try {
     // ---- the modes -----------------------------------------------------------
-    const initial = (await GET('/api/admin/membership/automation', { token: t })).json?.data
+    const initial = (await GET('/api/admin/membership/automation', { token: t })).json?.data?.everyone
     assertEq('proposals/modes-start-automatic', JSON.stringify({ grant: 'automatic', removal: 'automatic' }), JSON.stringify(initial))
     const set = await setModes('automatic', 'shadow')
     assertEq('proposals/modes-set', 200, set.status, set.text.slice(0, 200))
-    const read = (await GET('/api/admin/membership/automation', { token: t })).json?.data
+    const read = (await GET('/api/admin/membership/automation', { token: t })).json?.data?.everyone
     assertEq('proposals/modes-read-back', JSON.stringify({ grant: 'automatic', removal: 'shadow' }), JSON.stringify(read))
     assertEq('proposals/a-mode-that-is-not-one-is-refused', 400, (await setModes('proposed', 'shadow')).status)
-    assertEq('proposals/a-missing-kind-is-refused', 422, (await PUT('/api/admin/membership/automation', { token: t, body: { grant: 'off' } })).status)
-    const unchanged = (await GET('/api/admin/membership/automation', { token: t })).json?.data
+    assertEq('proposals/a-missing-kind-is-refused', 422, (await PUT('/api/admin/membership/automation', { token: t, body: { scope: 'everyone', grant: 'off' } })).status)
+    const unchanged = (await GET('/api/admin/membership/automation', { token: t })).json?.data?.everyone
     assertEq('proposals/refusals-changed-nothing', JSON.stringify(read), JSON.stringify(unchanged))
     ok('proposals/mode-changes-are-audited', (await audits('membership_automation_changed')).some((a) => a.actor_id === admin.user.id && a.event_data?.to?.removal === 'shadow'), 'no membership_automation_changed record of this change')
 

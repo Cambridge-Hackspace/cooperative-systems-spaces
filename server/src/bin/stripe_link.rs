@@ -337,6 +337,7 @@ fn write_link(conn: &mut PgConnection, sub: &LiveSubscription, uid: Uuid) -> Que
                 user_stripe_customers::customer_id.eq(&sub.customer_id),
                 user_stripe_customers::subscription_id.eq(Some(&sub.id)),
                 user_stripe_customers::subscription_status.eq(Some(&sub.status)),
+                user_stripe_customers::link_source.eq(css_server::models::LINK_IMPORT),
             ))
             .execute(conn)?,
         Some(o) if o == uid => diesel::update(

@@ -685,6 +685,7 @@ diesel::table! {
         subscription_status -> Nullable<Text>,
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
+        link_source -> Text,
     }
 }
 
