@@ -115,6 +115,13 @@
           </ul>
         </template>
 
+        <template v-if="onboarding">
+          <h4 class="font-medium mt-5">Onboarding</h4>
+          <p class="text-xs member-onboarding" :data-state="onboarding.state">
+            {{ onboardingText }}
+          </p>
+        </template>
+
         <template v-if="auto">
           <h4 class="font-medium mt-5">Role changes</h4>
           <p class="text-xs text-base-content/60 member-arrival">
@@ -166,8 +173,10 @@
 // An override is a decision about one person, so it cannot be saved without a
 // reason; the server refuses it too.
 import { computed, onMounted, ref } from 'vue'
+import type { SpaceCourseOverview } from '@/types'
 import {
   membershipAdminApi,
+  trainingApi,
   type MemberDues,
   type MembershipPlan,
   type PersonAutomation,
@@ -182,6 +191,10 @@ const dues = ref<MemberDues | null>(null)
 const plans = ref<MembershipPlan[]>([])
 const planChoice = ref('')
 const loading = ref(true)
+// #295: their progress on the space's own course. Null when it could not be
+// read (a caller without training.certify), so the section is left out rather
+// than shown wrong.
+const onboarding = ref<SpaceCourseOverview | null>(null)
 const busy = ref(false)
 const errorMessage = ref<string | null>(null)
 
@@ -261,14 +274,25 @@ function show(view: MemberDues) {
   planChoice.value = view.plan_id
 }
 
+const onboardingText = computed(() => {
+  const o = onboarding.value
+  if (!o) return ''
+  if (o.state === 'no_course') return 'The space has no onboarding course yet.'
+  const done = o.steps.filter((s) => s.user_progress?.status === 'completed').length
+  if (o.state === 'complete') return `Complete: all ${o.steps.length} step(s) done.`
+  return `Not complete: ${done} of ${o.steps.length} step(s) done, or a step has expired.`
+})
+
 async function load() {
   loading.value = true
   errorMessage.value = null
-  const [mine, all, rules] = await Promise.all([
+  const [mine, all, rules, course] = await Promise.all([
     membershipAdminApi.memberDues(props.userId),
     membershipAdminApi.listPlans(),
     membershipAdminApi.personAutomation(props.userId),
+    trainingApi.getSpaceCourseOverview(props.userId),
   ])
+  onboarding.value = course.success && course.data ? course.data : null
   if (mine.success && mine.data) show(mine.data)
   else errorMessage.value = mine.error || 'Could not load this member'
   if (all.success && all.data) plans.value = all.data

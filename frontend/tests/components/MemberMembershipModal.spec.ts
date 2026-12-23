@@ -5,7 +5,8 @@
 // override cannot be sent without a reason, and is sent as the API expects;
 // removing one calls through; history is listed apart from the one in force;
 // the person's own role-change rules show how they arrived and what applies,
-// and Save sends both, offered only once one changed.
+// and Save sends both, offered only once one changed; their onboarding (#295)
+// is shown as the server states it, and left out when it cannot be read.
 //
 // What this does NOT prove: that an override changes what is charged. The
 // unit tests of `dues_for_period` and the e2e stripe stage carry that.
@@ -22,7 +23,8 @@ const api = vi.hoisted(() => ({
   personAutomation: vi.fn(),
   setPersonAutomation: vi.fn(),
 }))
-vi.mock('@/utils/api', () => ({ membershipAdminApi: api }))
+const training = vi.hoisted(() => ({ getSpaceCourseOverview: vi.fn() }))
+vi.mock('@/utils/api', () => ({ membershipAdminApi: api, trainingApi: training }))
 
 import MemberMembershipModal from '@/components/MemberMembershipModal.vue'
 
@@ -72,10 +74,21 @@ beforeEach(() => {
   )
   api.clearMemberOverride.mockReturnValue(ok(dues()))
   api.personAutomation.mockReturnValue(ok(rules()))
+  training.getSpaceCourseOverview.mockReturnValue(ok(course('incomplete', ['completed', null])))
   api.setPersonAutomation.mockImplementation(({ grant, removal }: Record<string, string>) =>
     ok(rules({ grant, removal, effective: { grant: 'automatic', removal: 'automatic' } }))
   )
 })
+
+function course(state: string, statuses: (string | null)[]) {
+  return {
+    state,
+    steps: statuses.map((status, i) => ({
+      step: { id: `s-${i}`, step_name: `Step ${i + 1}` },
+      user_progress: status ? { status } : null,
+    })),
+  }
+}
 
 function rules(over: Record<string, unknown> = {}) {
   return {
@@ -257,5 +270,34 @@ describe('MemberMembershipModal', () => {
     const w = mount(MemberMembershipModal, { props: { userId: 'u-1', username: 'nell' } })
     await flushPromises()
     expect(w.find('.member-arrival').text()).toContain('No Stripe link')
+  })
+
+  it('shows their onboarding as the server states it, for this member', async () => {
+    const w = await mounted()
+    expect(training.getSpaceCourseOverview).toHaveBeenCalledWith('u-1')
+    const line = w.find('.member-onboarding')
+    expect(line.attributes('data-state')).toBe('incomplete')
+    expect(line.text()).toContain('1 of 2')
+  })
+
+  it('says complete only when the server says complete', async () => {
+    training.getSpaceCourseOverview.mockReturnValue(
+      ok(course('complete', ['completed', 'completed']))
+    )
+    const w = await mounted()
+    expect(w.find('.member-onboarding').text()).toContain('Complete: all 2')
+  })
+
+  it('says the space has no course, rather than complete, when there is none', async () => {
+    training.getSpaceCourseOverview.mockReturnValue(ok(course('no_course', [])))
+    const w = await mounted()
+    expect(w.find('.member-onboarding').text()).toContain('no onboarding course')
+  })
+
+  it('leaves onboarding out when it cannot be read', async () => {
+    training.getSpaceCourseOverview.mockReturnValue(fail('Forbidden'))
+    const w = await mounted()
+    expect(w.find('.member-onboarding').exists()).toBe(false)
+    expect(w.find('[role="alert"]').exists()).toBe(false)
   })
 })

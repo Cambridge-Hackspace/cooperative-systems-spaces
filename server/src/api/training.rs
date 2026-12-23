@@ -23,7 +23,12 @@ use crate::{
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CreateTrainingStepRequest {
-    pub tool_id: Uuid,
+    /// The tool whose course the step joins. Omitted for the space's course.
+    #[serde(default)]
+    pub tool_id: Option<Uuid>,
+    /// `"tool"` (the default) or `"space"` (#295).
+    #[serde(default)]
+    pub course: Option<String>,
     pub step_number: i32,
     pub step_name: String,
     pub description: Option<String>,
@@ -50,6 +55,9 @@ pub struct UpdateTrainingStepRequest {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct TrainingQuery {
     pub tool_id: Option<Uuid>,
+    /// `"tool"` or `"space"`: only steps of that kind of course.
+    #[serde(default)]
+    pub course: Option<String>,
     pub status: Option<TrainingStatus>,
     pub user_id: Option<Uuid>,
     pub instructor_id: Option<Uuid>,
@@ -132,6 +140,38 @@ fn reject_self_attestable_assessment(
     Ok(())
 }
 
+/// Which course a new step joins: a tool's (`tool_id`, course omitted or
+/// `"tool"`) or the space's (`course: "space"`, no `tool_id`). Anything else is
+/// refused by name rather than left for the database CHECK to answer with a
+/// 500 or a conflict.
+pub fn step_course(
+    tool_id: Option<Uuid>,
+    course: Option<&str>,
+) -> Result<(Option<Uuid>, &'static str), ApiError> {
+    use crate::models::{COURSE_SPACE, COURSE_TOOL};
+    match (course.unwrap_or(COURSE_TOOL), tool_id) {
+        (c, Some(tool)) if c == COURSE_TOOL => Ok((Some(tool), COURSE_TOOL)),
+        (c, None) if c == COURSE_TOOL => Err(ApiError::BadRequest(
+            "A tool's training step needs the tool it belongs to".to_string(),
+        )),
+        (c, None) if c == COURSE_SPACE => Ok((None, COURSE_SPACE)),
+        (c, Some(_)) if c == COURSE_SPACE => Err(ApiError::BadRequest(
+            "A step in the space's course belongs to no tool; leave the tool out".to_string(),
+        )),
+        _ => Err(ApiError::BadRequest(
+            "A training step's course is \"tool\" or \"space\"".to_string(),
+        )),
+    }
+}
+
+/// The audit target of a step: its tool, or the space's course.
+fn step_target(tool_id: Option<Uuid>) -> String {
+    tool_id.map_or_else(
+        || crate::models::COURSE_SPACE.to_string(),
+        |t| t.to_string(),
+    )
+}
+
 // ==================== ROUTER ====================
 
 pub fn training_router() -> Router<AppState> {
@@ -170,6 +210,12 @@ pub fn training_router() -> Router<AppState> {
             get(get_user_tool_training_overview),
         )
         .route("/tools/{tool_id}/steps", get(get_tool_training_steps))
+        // The space's own course (#295): onboarding.
+        .route("/space/overview/me", get(get_my_space_course_overview))
+        .route(
+            "/space/overview/{user_id}",
+            get(get_user_space_course_overview),
+        )
         // User Training Progress (All authenticated users for self, staff for others)
         .route("/progress", get(get_user_training_progress))
         .route(
@@ -300,9 +346,11 @@ async fn create_training_step(
     Json(payload): Json<CreateTrainingStepRequest>,
 ) -> Result<Json<ApiResponse<TrainingStep>>, ApiError> {
     reject_self_attestable_assessment(payload.self_attestable, payload.requires_assessment)?;
+    let (tool_id, course) = step_course(payload.tool_id, payload.course.as_deref())?;
 
     let new_step = NewTrainingStep {
-        tool_id: payload.tool_id,
+        tool_id,
+        course: course.to_string(),
         step_number: payload.step_number,
         step_name: payload.step_name.clone(),
         description: payload.description.clone(),
@@ -331,14 +379,15 @@ async fn create_training_step(
             None,
             Some(_staff.0.id),
             serde_json::json!({
-                "tool_id": payload.tool_id,
+                "tool_id": tool_id,
+                "course": course,
                 "step_id": step.id,
                 "step_number": payload.step_number,
                 "step_name": step_name,
                 "description": description,
                 "requires_assessment": payload.requires_assessment
             }),
-            Some(payload.tool_id.to_string()),
+            Some(step_target(tool_id)),
             Some(format!("Training step '{}' created", step_name)),
         )
         .await
@@ -466,12 +515,13 @@ async fn delete_training_step(
             Some(_staff.0.id),
             serde_json::json!({
                 "tool_id": step.tool_id,
+                "course": step.course,
                 "step_id": step_id,
                 "step_number": step.step_number,
                 "step_name": step.step_name,
                 "description": step.description
             }),
-            Some(step.tool_id.to_string()),
+            Some(step_target(step.tool_id)),
             Some(format!("Training step '{}' deleted", step.step_name)),
         )
         .await
@@ -633,6 +683,50 @@ async fn get_user_tool_training_overview(
             ApiError::from(e)
         })?;
 
+    Ok(Json(ApiResponse::success(overview)))
+}
+
+/// The caller's own progress on the space's course (#295).
+async fn get_my_space_course_overview(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> Result<Json<ApiResponse<crate::models::SpaceCourseOverview>>, ApiError> {
+    let overview = state
+        .db
+        .space_course_overview(user.0.id)
+        .map_err(|e| ApiError::from_db("Failed to load the space's course", e))?;
+    Ok(Json(ApiResponse::success(overview)))
+}
+
+/// A member's progress on the space's course: their own, or anyone's for a
+/// caller who may certify training -- the same rule as a tool's overview.
+async fn get_user_space_course_overview(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(target_user_id): Path<Uuid>,
+) -> Result<Json<ApiResponse<crate::models::SpaceCourseOverview>>, ApiError> {
+    if user.0.id != target_user_id
+        && !state
+            .db
+            .user_has_permission(user.0.id, "training.certify")
+            .map_err(ApiError::from)?
+    {
+        return Err(ApiError::Forbidden(
+            "Cannot view other users' training overview".to_string(),
+        ));
+    }
+    if state
+        .db
+        .find_user_by_id(target_user_id)
+        .map_err(ApiError::from)?
+        .is_none()
+    {
+        return Err(ApiError::NotFound("User not found".to_string()));
+    }
+    let overview = state
+        .db
+        .space_course_overview(target_user_id)
+        .map_err(|e| ApiError::from_db("Failed to load the space's course", e))?;
     Ok(Json(ApiResponse::success(overview)))
 }
 
@@ -1095,4 +1189,33 @@ async fn check_my_tool_access(
         })?;
 
     Ok(Json(ApiResponse::success(can_access)))
+}
+
+#[cfg(test)]
+mod step_course_tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_step_needs_its_tool() {
+        let tool = Uuid::new_v4();
+        assert_eq!(step_course(Some(tool), None).unwrap(), (Some(tool), "tool"));
+        assert_eq!(
+            step_course(Some(tool), Some("tool")).unwrap(),
+            (Some(tool), "tool")
+        );
+        assert!(step_course(None, None).is_err());
+        assert!(step_course(None, Some("tool")).is_err());
+    }
+
+    #[test]
+    fn a_space_step_has_no_tool() {
+        assert_eq!(step_course(None, Some("space")).unwrap(), (None, "space"));
+        assert!(step_course(Some(Uuid::new_v4()), Some("space")).is_err());
+    }
+
+    #[test]
+    fn any_other_course_is_refused() {
+        assert!(step_course(None, Some("door")).is_err());
+        assert!(step_course(Some(Uuid::new_v4()), Some("Space")).is_err());
+    }
 }

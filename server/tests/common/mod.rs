@@ -396,6 +396,8 @@ pub const ROUTES: &[R] = &[
     R("GET", "/api/training/tools/00000000-0000-4000-8000-000000000001/overview/00000000-0000-4000-8000-000000000001", Guard::Auth), // training::get_user_tool_training_overview
     R("GET", "/api/training/tools/00000000-0000-4000-8000-000000000001/overview/me", Guard::Auth), // training::get_my_tool_training_overview
     R("GET", "/api/training/tools/00000000-0000-4000-8000-000000000001/steps", Guard::Auth), // training::get_tool_training_steps
+    R("GET", "/api/training/space/overview/me", Guard::Auth), // training::get_my_space_course_overview
+    R("GET", "/api/training/space/overview/00000000-0000-4000-8000-000000000001", Guard::Auth), // training::get_user_space_course_overview
     R("GET", "/api/users", Guard::Admin), // users::list_users
     R("DELETE", "/api/users/00000000-0000-4000-8000-000000000001", Guard::Admin), // users::delete_user
     R("GET", "/api/users/00000000-0000-4000-8000-000000000001", Guard::Auth), // users::get_user_by_id

@@ -16,9 +16,14 @@ export enum AssessmentType {
   ObservationOnly = 'observation_only',
 }
 
+/** A tool's course, or the space's own (onboarding). */
+export type TrainingCourse = 'tool' | 'space'
+
 export interface TrainingStep {
   id: string
-  tool_id: string
+  // null for a step in the space's own course (onboarding), which has no tool.
+  tool_id: string | null
+  course: TrainingCourse
   step_number: number
   step_name: string // Changed from 'title' to match backend
   description: string
@@ -46,7 +51,9 @@ export interface TrainingStep {
 }
 
 export interface CreateTrainingStepRequest {
-  tool_id: string
+  // Omitted for the space's course.
+  tool_id?: string
+  course?: TrainingCourse
   step_number: number
   step_name: string // Changed from 'title' to match backend
   description: string
@@ -163,6 +170,7 @@ export interface ToolTrainingOverview {
 
 export interface TrainingQuery {
   tool_id?: string
+  course?: TrainingCourse
   user_id?: string
   instructor_id?: string
   status?: TrainingStatus
@@ -184,4 +192,15 @@ export interface ToolWithTraining {
   completed_steps_count: number
   created_at: string
   updated_at: string
+}
+
+/**
+ * Where a member stands on the space's course. `no_course` means the space has
+ * none yet -- not that there is nothing to do.
+ */
+export type OnboardingState = 'no_course' | 'incomplete' | 'complete'
+
+export interface SpaceCourseOverview {
+  state: OnboardingState
+  steps: TrainingStepWithProgress[]
 }

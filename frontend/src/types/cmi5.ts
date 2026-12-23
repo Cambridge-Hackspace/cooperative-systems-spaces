@@ -55,7 +55,8 @@ export interface Cmi5LearnerModule {
   au_title?: string | null
   course_id: string
   course_title?: string | null
-  tool_id: string
+  /** null when the step is in the space's own course (onboarding). */
+  tool_id: string | null
   training_step_id: string
   completed: boolean
 }

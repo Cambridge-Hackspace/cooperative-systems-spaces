@@ -137,13 +137,19 @@ impl diesel::deserialize::FromSql<crate::schema::sql_types::AssessmentType, dies
     }
 }
 
-/// Sequential training step for a tool
+/// The course a step belongs to: a tool's, or the space's own (#295).
+pub const COURSE_TOOL: &str = "tool";
+/// The space's course: onboarding (#294). Its steps have no tool.
+pub const COURSE_SPACE: &str = "space";
+
+/// Sequential training step for a tool, or for the space itself
 #[derive(Debug, Clone, Queryable, Selectable, Serialize, Deserialize)]
 #[diesel(table_name = crate::schema::training_steps)]
 #[diesel(check_for_backend(diesel::pg::Pg))]
 pub struct TrainingStep {
     pub id: Uuid,
-    pub tool_id: Uuid,
+    /// The tool whose course this step is in; `None` for the space's course.
+    pub tool_id: Option<Uuid>,
     pub step_number: i32,
     pub step_name: String,
     pub description: Option<String>,
@@ -163,13 +169,16 @@ pub struct TrainingStep {
     /// instructor for the step record its completion, and it may not be set on
     /// a step that requires an assessment.
     pub self_attestable: bool,
+    /// [`COURSE_TOOL`] or [`COURSE_SPACE`]; the database ties it to `tool_id`.
+    pub course: String,
 }
 
 /// New training step for creation
 #[derive(Debug, Clone, Insertable, Serialize, Deserialize)]
 #[diesel(table_name = crate::schema::training_steps)]
 pub struct NewTrainingStep {
-    pub tool_id: Uuid,
+    pub tool_id: Option<Uuid>,
+    pub course: String,
     pub step_number: i32,
     pub step_name: String,
     pub description: Option<String>,
@@ -387,5 +396,123 @@ impl UserTrainingProgress {
             TrainingStatus::Failed => 0.0,
             TrainingStatus::Expired => 0.0,
         }
+    }
+}
+
+/// Where a member stands on the space's course (#295): the one question the
+/// onboarding gate (#294) asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnboardingState {
+    /// The space has no course. Nothing can be completed, so nobody is
+    /// onboarded -- a gate must refuse to switch on rather than read this as
+    /// "nothing to do".
+    NoCourse,
+    /// At least one step is not completed, or its completion has expired.
+    Incomplete,
+    /// Every step completed and none expired.
+    Complete,
+}
+
+/// A course's completion from its steps and one member's progress on them:
+/// `(step id, status, expires at)`. Every step must be completed and unexpired
+/// at `now`; a course with no steps is [`OnboardingState::NoCourse`].
+pub fn course_state(
+    steps: &[Uuid],
+    progress: &[(Uuid, TrainingStatus, Option<DateTime<Utc>>)],
+    now: DateTime<Utc>,
+) -> OnboardingState {
+    if steps.is_empty() {
+        return OnboardingState::NoCourse;
+    }
+    let done = steps.iter().all(|step| {
+        progress.iter().any(|(id, status, expires)| {
+            id == step && status.is_completed() && expires.is_none_or(|at| at > now)
+        })
+    });
+    if done {
+        OnboardingState::Complete
+    } else {
+        OnboardingState::Incomplete
+    }
+}
+
+/// The member's view of the space's course: its steps with their progress,
+/// and the state they add up to.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpaceCourseOverview {
+    pub state: OnboardingState,
+    pub steps: Vec<TrainingStepWithProgress>,
+}
+
+#[cfg(test)]
+mod course_state_tests {
+    use super::*;
+    use chrono::Duration;
+
+    fn ids(n: usize) -> Vec<Uuid> {
+        (0..n).map(|_| Uuid::new_v4()).collect()
+    }
+
+    #[test]
+    fn no_steps_is_no_course_not_complete() {
+        assert_eq!(
+            course_state(&[], &[], Utc::now()),
+            OnboardingState::NoCourse
+        );
+    }
+
+    #[test]
+    fn every_step_completed_is_complete() {
+        let s = ids(2);
+        let now = Utc::now();
+        let p = vec![
+            (s[0], TrainingStatus::Completed, None),
+            (
+                s[1],
+                TrainingStatus::Completed,
+                Some(now + Duration::days(1)),
+            ),
+        ];
+        assert_eq!(course_state(&s, &p, now), OnboardingState::Complete);
+    }
+
+    #[test]
+    fn a_step_not_started_or_in_progress_is_incomplete() {
+        let s = ids(2);
+        let now = Utc::now();
+        let only_one = vec![(s[0], TrainingStatus::Completed, None)];
+        assert_eq!(
+            course_state(&s, &only_one, now),
+            OnboardingState::Incomplete
+        );
+        let started = vec![
+            (s[0], TrainingStatus::Completed, None),
+            (s[1], TrainingStatus::InProgress, None),
+        ];
+        assert_eq!(course_state(&s, &started, now), OnboardingState::Incomplete);
+    }
+
+    #[test]
+    fn an_expired_completion_is_incomplete() {
+        let s = ids(1);
+        let now = Utc::now();
+        let p = vec![(
+            s[0],
+            TrainingStatus::Completed,
+            Some(now - Duration::seconds(1)),
+        )];
+        assert_eq!(course_state(&s, &p, now), OnboardingState::Incomplete);
+    }
+
+    #[test]
+    fn progress_on_another_course_does_not_count() {
+        let s = ids(1);
+        let other = Uuid::new_v4();
+        let p = vec![(other, TrainingStatus::Completed, None)];
+        assert_eq!(
+            course_state(&s, &p, Utc::now()),
+            OnboardingState::Incomplete
+        );
     }
 }

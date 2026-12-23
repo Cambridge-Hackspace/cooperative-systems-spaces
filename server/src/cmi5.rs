@@ -171,7 +171,8 @@ pub struct LearnerModule {
     pub au_title: Option<String>,
     pub course_id: Uuid,
     pub course_title: Option<String>,
-    pub tool_id: Uuid,
+    /// `None` when the step is in the space's course (#295).
+    pub tool_id: Option<Uuid>,
     pub training_step_id: Uuid,
     pub completed: bool,
 }
@@ -185,7 +186,8 @@ pub struct GrantInfo {
     pub au_id: Uuid,
     pub registration_id: Uuid,
     pub training_step_id: Uuid,
-    pub tool_id: Uuid,
+    /// `None` for a step in the space's course (#295).
+    pub tool_id: Option<Uuid>,
     pub score: Option<i32>,
 }
 
@@ -969,10 +971,11 @@ impl Cmi5Service {
             .collect();
 
         let step_ids: Vec<Uuid> = aus.iter().filter_map(|a| a.3).collect();
-        let step_tools: HashMap<Uuid, Uuid> = training_steps::table
+        // A step in the space's course (#295) has no tool: `None`.
+        let step_tools: HashMap<Uuid, Option<Uuid>> = training_steps::table
             .filter(training_steps::id.eq_any(&step_ids))
             .select((training_steps::id, training_steps::tool_id))
-            .load::<(Uuid, Uuid)>(&mut conn)?
+            .load::<(Uuid, Option<Uuid>)>(&mut conn)?
             .into_iter()
             .collect();
 
