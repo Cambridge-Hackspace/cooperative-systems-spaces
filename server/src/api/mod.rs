@@ -11,6 +11,7 @@ pub mod errors;
 pub mod groupsio;
 pub mod home_links;
 pub mod instance;
+pub mod member_documents;
 pub mod membership;
 pub mod mfa;
 pub mod notify;
@@ -56,6 +57,7 @@ pub fn api_routes() -> Router<AppState> {
         .nest("/devices", devices::devices_routes())
         .nest("/cards", cards::routes())
         .nest("/waivers", waivers::routes())
+        .nest("/member-documents", member_documents::routes())
         .nest("/doors", doors::member_routes())
         .nest("/places", places::member_routes())
         .nest("/schedules", schedules::member_routes())

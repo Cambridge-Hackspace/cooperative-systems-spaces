@@ -100,8 +100,10 @@ fn enabled(state: &AppState) -> Result<(), ApiError> {
     }
 }
 
-async fn manager(state: &AppState, user: &AuthUser) -> Result<(), ApiError> {
-    enabled(state)?;
+/// Who may write the documents. Not gated on the kiosk being enabled: the
+/// pool also holds the documents members sign (#296), which a space without a
+/// visitor kiosk still needs.
+async fn doc_manager(state: &AppState, user: &AuthUser) -> Result<(), ApiError> {
     if !state.db.user_has_permission(user.0.id, MANAGE)? {
         return Err(ApiError::Forbidden(format!(
             "Writing the visitor documents needs {MANAGE}"
@@ -166,6 +168,8 @@ pub struct DocumentResponse {
     pub retired_at: Option<chrono::DateTime<Utc>>,
     pub created_at: chrono::DateTime<Utc>,
     pub updated_at: chrono::DateTime<Utc>,
+    pub audience: String,
+    pub members_sign_again: bool,
     pub current: VersionResponse,
 }
 
@@ -179,6 +183,8 @@ impl DocumentResponse {
             retired_at: d.retired_at,
             created_at: d.created_at,
             updated_at: d.updated_at,
+            audience: d.audience,
+            members_sign_again: d.members_sign_again,
             current: current.into(),
         }
     }
@@ -208,6 +214,12 @@ pub struct CreateDocumentRequest {
     pub position: i32,
     #[serde(default)]
     pub agreement_days: Option<i32>,
+    /// `visitors` (the default), `members` or `both` (#296).
+    #[serde(default)]
+    pub audience: Option<String>,
+    /// For members: a new version is signed again by everyone (the default).
+    #[serde(default)]
+    pub members_sign_again: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -224,6 +236,17 @@ pub struct UpdateDocumentRequest {
     #[serde(default, deserialize_with = "present")]
     pub agreement_days: Option<Option<i32>>,
     pub retired: Option<bool>,
+    pub audience: Option<String>,
+    pub members_sign_again: Option<bool>,
+}
+
+fn check_audience(a: Option<&str>) -> Result<(), ApiError> {
+    match a {
+        Some(a) if !crate::models::is_audience(a) => Err(ApiError::BadRequest(
+            r#"audience must be "visitors", "members" or "both""#.to_string(),
+        )),
+        _ => Ok(()),
+    }
 }
 
 /// A field that is present, even as null, is `Some`; one left out is `None`.
@@ -266,8 +289,8 @@ async fn list_documents(
     State(state): State<AppState>,
     user: AuthUser,
 ) -> Result<impl IntoResponse, ApiError> {
-    manager(&state, &user).await?;
-    let rows = state.db.list_visitor_documents(true)?;
+    doc_manager(&state, &user).await?;
+    let rows = state.db.list_visitor_documents(true, false)?;
     let resp: Vec<DocumentResponse> = rows
         .into_iter()
         .map(|(d, v)| DocumentResponse::new(d, v))
@@ -280,9 +303,10 @@ async fn create_document(
     user: AuthUser,
     Json(req): Json<CreateDocumentRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    manager(&state, &user).await?;
+    doc_manager(&state, &user).await?;
     docs::check_slug(&req.slug).map_err(ApiError::BadRequest)?;
     docs::check_agreement_days(req.agreement_days).map_err(ApiError::BadRequest)?;
+    check_audience(req.audience.as_deref())?;
     let text = prepare(&req.title, &req.kind, &req.body)?;
     let (doc, first) = state
         .db
@@ -292,6 +316,11 @@ async fn create_document(
                 position: req.position,
                 agreement_days: req.agreement_days,
                 created_by: Some(user.0.id),
+                audience: req
+                    .audience
+                    .clone()
+                    .unwrap_or_else(|| crate::models::AUDIENCE_VISITORS.to_string()),
+                members_sign_again: req.members_sign_again.unwrap_or(true),
             },
             text,
         )
@@ -319,10 +348,11 @@ async fn update_document(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateDocumentRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    manager(&state, &user).await?;
+    doc_manager(&state, &user).await?;
     if let Some(days) = req.agreement_days {
         docs::check_agreement_days(days).map_err(ApiError::BadRequest)?;
     }
+    check_audience(req.audience.as_deref())?;
     let doc = state.db.update_visitor_document(
         id,
         &UpdateVisitorDocument {
@@ -330,6 +360,8 @@ async fn update_document(
             agreement_days: req.agreement_days,
             retired_at: req.retired.map(|r| r.then(Utc::now)),
             updated_at: Some(Utc::now()),
+            audience: req.audience.clone(),
+            members_sign_again: req.members_sign_again,
         },
     )?;
     audit(
@@ -342,6 +374,8 @@ async fn update_document(
             "position": req.position,
             "agreement_days": req.agreement_days,
             "retired": req.retired,
+            "audience": req.audience,
+            "members_sign_again": req.members_sign_again,
         }),
     );
     let current = state.db.current_visitor_document_version(id)?;
@@ -355,7 +389,7 @@ async fn list_versions(
     user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<impl IntoResponse, ApiError> {
-    manager(&state, &user).await?;
+    doc_manager(&state, &user).await?;
     state.db.get_visitor_document(id)?;
     let versions: Vec<VersionResponse> = state
         .db
@@ -372,7 +406,7 @@ async fn publish_version(
     Path(id): Path<Uuid>,
     Json(req): Json<PublishRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    manager(&state, &user).await?;
+    doc_manager(&state, &user).await?;
     let doc = state.db.get_visitor_document(id)?;
     let text = prepare(&req.title, &req.kind, &req.body)?;
     // A version that changes nothing would only make every visitor agree
@@ -384,9 +418,14 @@ async fn publish_version(
             current.version
         )));
     }
-    let published = state
-        .db
-        .publish_visitor_document_version(id, text, Some(user.0.id))?;
+    // #296: a members' document whose new wording everyone must sign again
+    // takes every signing step that asks for it back to incomplete, for
+    // everyone, until they sign the new version.
+    let reopen = doc.audience != crate::models::AUDIENCE_VISITORS && doc.members_sign_again;
+    let (published, reopened) =
+        state
+            .db
+            .publish_visitor_document_version(id, text, Some(user.0.id), reopen)?;
     audit(
         &state,
         AuditEventType::VisitorDocumentPublished,
@@ -396,6 +435,7 @@ async fn publish_version(
             "slug": doc.slug,
             "version": published.version,
             "sha256": published.sha256,
+            "signing_progress_reopened": reopened,
         }),
     );
     Ok((
@@ -411,7 +451,7 @@ async fn preview_document(
     user: AuthUser,
     Json(req): Json<PreviewRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
-    manager(&state, &user).await?;
+    doc_manager(&state, &user).await?;
     if req.body.len() > docs::MAX_BODY_BYTES {
         return Err(ApiError::BadRequest(format!(
             "A document may be at most {} KB of text",
@@ -427,7 +467,7 @@ async fn current_documents(State(state): State<AppState>) -> Result<impl IntoRes
     enabled(&state)?;
     let resp: Vec<PublicDocument> = state
         .db
-        .list_visitor_documents(false)?
+        .list_visitor_documents(false, true)?
         .into_iter()
         .map(|(d, v)| PublicDocument {
             slug: d.slug,
@@ -492,7 +532,7 @@ fn photo_notice_current(state: &AppState) -> Result<bool, ApiError> {
         .clone();
     Ok(state
         .db
-        .list_visitor_documents(false)?
+        .list_visitor_documents(false, true)?
         .iter()
         .any(|(d, _)| d.slug == notice))
 }
@@ -600,7 +640,7 @@ async fn kiosk_view(
     let cfg = state.config_manager.get_config().visitors.clone();
     let documents: Vec<serde_json::Value> = state
         .db
-        .list_visitor_documents(false)?
+        .list_visitor_documents(false, true)?
         .into_iter()
         .map(|(d, v)| {
             serde_json::json!({
@@ -778,7 +818,7 @@ async fn record_visit(
     )
     .map_err(visit_error)?;
 
-    let documents = state.db.list_visitor_documents(false)?;
+    let documents = state.db.list_visitor_documents(false, true)?;
     let takes_photos =
         kiosk.take_photo && documents.iter().any(|(d, _)| d.slug == cfg.photo_notice);
     let photo = req
@@ -1374,7 +1414,7 @@ fn tap_json(
     let Some(member) = member else {
         return Ok(serde_json::json!({ "id": tap.id, "known": false }));
     };
-    let documents = state.db.list_visitor_documents(false)?;
+    let documents = state.db.list_visitor_documents(false, true)?;
     let carried: Vec<Uuid> = priors_for(state, member.id, &documents)?
         .into_iter()
         .map(|p| p.version_id)

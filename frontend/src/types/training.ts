@@ -19,11 +19,19 @@ export enum AssessmentType {
 /** A tool's course, or the space's own (onboarding). */
 export type TrainingCourse = 'tool' | 'space'
 
+/** How a step is completed: the ways that exist, or by signing documents. */
+export type TrainingStepKind = 'standard' | 'signature'
+/** How a signing step may be signed. */
+export type SignatureMethods = 'typed' | 'drawn' | 'either'
+
 export interface TrainingStep {
   id: string
   // null for a step in the space's own course (onboarding), which has no tool.
   tool_id: string | null
   course: TrainingCourse
+  // 'signature': completed only by signing its documents, on the page.
+  kind: TrainingStepKind
+  signature_methods: SignatureMethods
   step_number: number
   step_name: string // Changed from 'title' to match backend
   description: string
@@ -54,6 +62,8 @@ export interface CreateTrainingStepRequest {
   // Omitted for the space's course.
   tool_id?: string
   course?: TrainingCourse
+  kind?: TrainingStepKind
+  signature_methods?: SignatureMethods
   step_number: number
   step_name: string // Changed from 'title' to match backend
   description: string
@@ -203,4 +213,53 @@ export type OnboardingState = 'no_course' | 'incomplete' | 'complete'
 export interface SpaceCourseOverview {
   state: OnboardingState
   steps: TrainingStepWithProgress[]
+}
+
+/** A signature without the drawing, which is fetched on its own. */
+export interface SignatureSummary {
+  id: string
+  document_id: string
+  version_id: string
+  version: number
+  title: string
+  sha256: string
+  method: 'typed' | 'drawn'
+  typed_name: string | null
+  signed_at: string
+}
+
+/** One document on a signing step, as the member is asked to sign it. */
+export interface StepDocumentView {
+  document_id: string
+  version_id: string
+  version: number
+  title: string
+  html: string
+  sha256: string
+  signed: SignatureSummary | null
+}
+
+export interface SigningStepView {
+  step_id: string
+  step_name: string
+  signature_methods: SignatureMethods
+  documents: StepDocumentView[]
+  complete: boolean
+}
+
+/** What a member signed, exactly as it was, and how. */
+export interface SignedCopy {
+  signature: SignatureSummary
+  user_id: string
+  html: string
+  has_drawing: boolean
+  current: boolean
+}
+
+export interface SignRequest {
+  version_id: string
+  sha256: string
+  method: 'typed' | 'drawn'
+  typed_name?: string
+  drawing?: string
 }

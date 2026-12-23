@@ -2093,8 +2093,26 @@ stage_visitors() {
   assert_eq "visitors/tombstones-carry-no-name" "visit_id,kiosk_id,visited_at,removed_at,reason" \
     "$(sql_ro "SELECT string_agg(column_name, ',' ORDER BY ordinal_position) FROM information_schema.columns WHERE table_name = 'visit_tombstones'" | tr -d ' ')"
 
+  # #296: members sign documents from the same pool (signing.mjs), after the
+  # sweep so nothing above reads what it adds. The database is the second
+  # oracle: the signatures carry their versions' digests, and the trigger that
+  # refuses an edit to one is attached before UPDATE and DELETE (27, as above).
+  run_node signing.mjs >"${OUT}/logs/signing.log" 2>&1 || true
+  absorb_driver_cases || true
+  local signatures unmatched
+  signatures="$(sql_ro "SELECT count(*) FROM member_signatures" | tr -d ' ')"
+  if [[ ${signatures:-0} -lt 2 ]]; then
+    record_case "visitors/member-signatures-recorded" fail "only ${signatures:-0} signatures stored; the driver's signing did not land"
+  else
+    record_case "visitors/member-signatures-recorded" ok
+  fi
+  unmatched="$(sql_ro "SELECT count(*) FROM member_signatures s JOIN visitor_document_versions v ON v.id = s.version_id WHERE s.sha256 <> v.sha256 OR s.document_id <> v.document_id" | tr -d ' ')"
+  assert_eq "visitors/member-signatures-carry-their-versions-digests" "0" "${unmatched}"
+  assert_eq "visitors/member-signature-trigger-attached" "27" \
+    "$(sql_ro "SELECT tgtype FROM pg_trigger WHERE tgname = 'member_signatures_immutable' AND tgrelid = 'member_signatures'::regclass AND tgenabled = 'O'" | tr -d ' ')"
+
   collect_server_log
-  emit_junit visitors "driver=visitors.mjs"
+  emit_junit visitors "driver=visitors.mjs signing.mjs"
 }
 
 # ===========================================================================

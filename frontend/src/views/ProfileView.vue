@@ -85,6 +85,8 @@
     <!-- Mailing List subscription (own profile only, when the module is enabled) -->
     <MembershipCard v-if="isOwnProfile && membershipEnabled" class="mb-6" />
 
+    <SignedDocumentsCard v-if="isOwnProfile" class="mb-6" />
+
     <ToolBillingCard v-if="isOwnProfile && toolBillingEnabled" class="mb-6" />
 
     <MailingListCard v-if="isOwnProfile && groupsioEnabled" class="mb-6" />
@@ -113,6 +115,7 @@ import InstanceQrCard from '@/components/InstanceQrCard.vue'
 import EmailAddressesCard from '@/components/EmailAddressesCard.vue'
 import VisitorPassCard from '@/components/VisitorPassCard.vue'
 import StripeCustomersCard from '@/components/StripeCustomersCard.vue'
+import SignedDocumentsCard from '@/components/SignedDocumentsCard.vue'
 import { apiClient, mfaApi } from '@/utils/api'
 import type { User } from '@/types'
 

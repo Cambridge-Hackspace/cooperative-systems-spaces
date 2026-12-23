@@ -44,6 +44,7 @@ pub mod duplicates;
 pub mod groupsio;
 pub mod groupsio_sync;
 pub mod mail;
+pub mod member_signing;
 pub mod membership;
 pub mod membership_automation;
 pub mod membership_dues;

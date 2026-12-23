@@ -94,6 +94,9 @@ pub const PLAIN: &[(&str, &str)] = &[
     ("kiosk_card_registrations", "user_id"),
     // #256. The versions are otherwise immutable; their trigger lets
     // created_by alone change, for this and for ON DELETE SET NULL.
+    // #296: a member's signatures follow them. The table refuses every other
+    // change, and allows this one for exactly this reason.
+    ("member_signatures", "user_id"),
     ("visitor_document_versions", "created_by"),
     ("visitor_documents", "created_by"),
     ("webhook_auth_headers", "created_by"),

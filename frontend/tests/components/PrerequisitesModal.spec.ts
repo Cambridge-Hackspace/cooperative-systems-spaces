@@ -40,6 +40,8 @@ function step(id: string, over: Partial<TrainingStep> = {}): TrainingStep {
     id,
     tool_id: '3f2a91b0-1111-2222-3333-444455556666',
     course: 'tool',
+    kind: 'standard',
+    signature_methods: 'either',
     step_number: 1,
     step_name: `Step ${id}`,
     description: `Description for ${id}`,

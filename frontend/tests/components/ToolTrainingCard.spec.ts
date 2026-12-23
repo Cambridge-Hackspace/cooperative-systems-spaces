@@ -61,6 +61,8 @@ function step(n: number, over: Partial<TrainingStep> = {}): TrainingStep {
     id: `step-${n}`,
     tool_id: 'tool-1',
     course: 'tool',
+    kind: 'standard',
+    signature_methods: 'either',
     step_number: n,
     step_name: `Step ${n}`,
     description: `Description ${n}`,

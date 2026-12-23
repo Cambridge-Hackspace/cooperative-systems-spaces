@@ -244,6 +244,13 @@ pub const ROUTES: &[R] = &[
     R("GET", "/api/waivers/user/00000000-0000-4000-8000-000000000001", Guard::Admin), // waivers::list_user_waivers
     R("POST", "/api/waivers/user/00000000-0000-4000-8000-000000000001/tool/00000000-0000-4000-8000-000000000001", Guard::Admin), // waivers::grant_waiver
     R("DELETE", "/api/waivers/00000000-0000-4000-8000-000000000001", Guard::Admin), // waivers::revoke_waiver
+    R("GET", "/api/member-documents/steps/00000000-0000-4000-8000-000000000001", Guard::Auth), // member_documents::step_view
+    R("POST", "/api/member-documents/steps/00000000-0000-4000-8000-000000000001/sign", Guard::Auth), // member_documents::sign
+    R("PUT", "/api/member-documents/steps/00000000-0000-4000-8000-000000000001/documents", Guard::Staff), // member_documents::set_documents
+    R("GET", "/api/member-documents/signatures/me", Guard::Auth), // member_documents::my_signatures
+    R("GET", "/api/member-documents/signatures/00000000-0000-4000-8000-000000000001", Guard::Auth), // member_documents::signed_copy
+    R("GET", "/api/member-documents/signatures/00000000-0000-4000-8000-000000000001/drawing", Guard::Auth), // member_documents::drawing
+    R("GET", "/api/member-documents/users/00000000-0000-4000-8000-000000000001/signatures", Guard::Auth), // member_documents::member_signatures
     R("POST", "/api/doors/00000000-0000-4000-8000-000000000001/checkin", Guard::Auth), // doors::door_checkin
     R("GET", "/api/doors/00000000-0000-4000-8000-000000000001/info", Guard::Auth), // doors::door_info
     R("GET", "/api/groupsio/subscription", Guard::Auth), // groupsio::get_subscription

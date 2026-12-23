@@ -122,6 +122,16 @@
           </p>
         </template>
 
+        <template v-if="signatures.length">
+          <h4 class="font-medium mt-5">Signed documents</h4>
+          <ul class="text-xs divide-y divide-base-200" data-testid="member-signatures">
+            <li v-for="s in signatures" :key="s.id" class="py-1">
+              <router-link :to="`/signatures/${s.id}`" class="link">{{ s.title }}</router-link>
+              — version {{ s.version }}, {{ s.method }}, {{ fmt(s.signed_at) }}
+            </li>
+          </ul>
+        </template>
+
         <template v-if="auto">
           <h4 class="font-medium mt-5">Role changes</h4>
           <p class="text-xs text-base-content/60 member-arrival">
@@ -173,8 +183,9 @@
 // An override is a decision about one person, so it cannot be saved without a
 // reason; the server refuses it too.
 import { computed, onMounted, ref } from 'vue'
-import type { SpaceCourseOverview } from '@/types'
+import type { SignatureSummary, SpaceCourseOverview } from '@/types'
 import {
+  memberDocumentsApi,
   membershipAdminApi,
   trainingApi,
   type MemberDues,
@@ -195,6 +206,8 @@ const loading = ref(true)
 // read (a caller without training.certify), so the section is left out rather
 // than shown wrong.
 const onboarding = ref<SpaceCourseOverview | null>(null)
+// #296: what they have signed; empty when none, or it cannot be read.
+const signatures = ref<SignatureSummary[]>([])
 const busy = ref(false)
 const errorMessage = ref<string | null>(null)
 
@@ -286,12 +299,14 @@ const onboardingText = computed(() => {
 async function load() {
   loading.value = true
   errorMessage.value = null
-  const [mine, all, rules, course] = await Promise.all([
+  const [mine, all, rules, course, signed] = await Promise.all([
     membershipAdminApi.memberDues(props.userId),
     membershipAdminApi.listPlans(),
     membershipAdminApi.personAutomation(props.userId),
     trainingApi.getSpaceCourseOverview(props.userId),
+    memberDocumentsApi.ofMember(props.userId),
   ])
+  signatures.value = signed.success && signed.data ? signed.data : []
   onboarding.value = course.success && course.data ? course.data : null
   if (mine.success && mine.data) show(mine.data)
   else errorMessage.value = mine.error || 'Could not load this member'

@@ -8593,8 +8593,12 @@ impl DatabaseManager {
         document: uuid::Uuid,
         text: VisitorDocumentText,
         creator: Option<uuid::Uuid>,
-    ) -> Result<crate::models::VisitorDocumentVersion, DatabaseError> {
-        use crate::schema::{visitor_document_versions, visitor_documents};
+        reopen_signing: bool,
+    ) -> Result<(crate::models::VisitorDocumentVersion, usize), DatabaseError> {
+        use crate::schema::{
+            training_step_documents, user_training_progress, visitor_document_versions,
+            visitor_documents,
+        };
         let mut conn = self.get_connection()?;
         conn.transaction::<_, diesel::result::Error, _>(|conn| {
             visitor_documents::table
@@ -8622,7 +8626,29 @@ impl DatabaseManager {
             diesel::update(visitor_documents::table.find(document))
                 .set(visitor_documents::updated_at.eq(chrono::Utc::now()))
                 .execute(conn)?;
-            Ok(published)
+            // #296: in the same transaction, so no member is left complete on
+            // wording that is no longer the current one.
+            let reopened = if reopen_signing {
+                let steps = training_step_documents::table
+                    .filter(training_step_documents::document_id.eq(document))
+                    .select(training_step_documents::training_step_id);
+                diesel::update(
+                    user_training_progress::table
+                        .filter(user_training_progress::training_step_id.eq_any(steps))
+                        .filter(
+                            user_training_progress::status
+                                .eq(crate::models::TrainingStatus::Completed),
+                        ),
+                )
+                .set((
+                    user_training_progress::status.eq(crate::models::TrainingStatus::Expired),
+                    user_training_progress::updated_at.eq(chrono::Utc::now()),
+                ))
+                .execute(conn)?
+            } else {
+                0
+            };
+            Ok((published, reopened))
         })
         .map_err(DatabaseError::Diesel)
     }
@@ -8656,9 +8682,13 @@ impl DatabaseManager {
 
     /// Every document with its current version, in the order the kiosk
     /// shows them: retired ones too when `with_retired`.
+    /// `for_visitors`: only the documents a visitor reads (#296: audience
+    /// `visitors` or `both`). Every kiosk path asks for that; an admin's list
+    /// does not, as the pool now holds members' documents too.
     pub fn list_visitor_documents(
         &self,
         with_retired: bool,
+        for_visitors: bool,
     ) -> Result<
         Vec<(
             crate::models::VisitorDocument,
@@ -8677,6 +8707,12 @@ impl DatabaseManager {
             .into_boxed();
         if !with_retired {
             docs = docs.filter(visitor_documents::retired_at.is_null());
+        }
+        if for_visitors {
+            docs = docs.filter(visitor_documents::audience.eq_any([
+                crate::models::AUDIENCE_VISITORS,
+                crate::models::AUDIENCE_BOTH,
+            ]));
         }
         let docs: Vec<crate::models::VisitorDocument> =
             docs.load(&mut conn).map_err(DatabaseError::Diesel)?;
@@ -9873,5 +9909,231 @@ impl DatabaseManager {
             .select(diesel::dsl::max(audit_logs::created_at))
             .first(&mut conn)
             .map_err(DatabaseError::Diesel)
+    }
+}
+
+// ==================== MEMBER SIGNING (#296) ====================
+
+/// A document on a signing step, with its current version, in step order.
+pub type StepDocument = (
+    crate::models::VisitorDocument,
+    crate::models::VisitorDocumentVersion,
+);
+
+impl DatabaseManager {
+    /// The documents a signing step asks for, each with its current version,
+    /// in the step's order. Retired documents are left out: nobody can sign
+    /// one, so a step cannot wait on it.
+    pub fn step_documents(&self, step: uuid::Uuid) -> Result<Vec<StepDocument>, DatabaseError> {
+        use crate::schema::{
+            training_step_documents, visitor_document_versions, visitor_documents,
+        };
+        let mut conn = self.get_connection()?;
+        let docs: Vec<crate::models::VisitorDocument> = training_step_documents::table
+            .inner_join(visitor_documents::table)
+            .filter(training_step_documents::training_step_id.eq(step))
+            .filter(visitor_documents::retired_at.is_null())
+            .order((
+                training_step_documents::position.asc(),
+                visitor_documents::slug.asc(),
+            ))
+            .select(crate::models::VisitorDocument::as_select())
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)?;
+        let ids: Vec<uuid::Uuid> = docs.iter().map(|d| d.id).collect();
+        let current: Vec<crate::models::VisitorDocumentVersion> = visitor_document_versions::table
+            .filter(visitor_document_versions::document_id.eq_any(&ids))
+            .distinct_on(visitor_document_versions::document_id)
+            .order((
+                visitor_document_versions::document_id,
+                visitor_document_versions::version.desc(),
+            ))
+            .select(crate::models::VisitorDocumentVersion::as_select())
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)?;
+        Ok(docs
+            .into_iter()
+            .filter_map(|d| {
+                let v = current.iter().find(|v| v.document_id == d.id)?.clone();
+                Some((d, v))
+            })
+            .collect())
+    }
+
+    /// Replace the documents a step asks for, in the order given. Signatures
+    /// already made are untouched.
+    pub fn set_step_documents(
+        &self,
+        step: uuid::Uuid,
+        documents: &[uuid::Uuid],
+    ) -> Result<(), DatabaseError> {
+        use crate::schema::training_step_documents;
+        let mut conn = self.get_connection()?;
+        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            diesel::delete(
+                training_step_documents::table
+                    .filter(training_step_documents::training_step_id.eq(step)),
+            )
+            .execute(conn)?;
+            let rows: Vec<crate::models::TrainingStepDocument> = documents
+                .iter()
+                .enumerate()
+                .map(|(i, d)| crate::models::TrainingStepDocument {
+                    training_step_id: step,
+                    document_id: *d,
+                    position: i as i32,
+                })
+                .collect();
+            diesel::insert_into(training_step_documents::table)
+                .values(&rows)
+                .execute(conn)?;
+            Ok(())
+        })
+        .map_err(DatabaseError::Diesel)
+    }
+
+    /// A member's signatures to these documents, newest first.
+    pub fn signatures_for(
+        &self,
+        user: uuid::Uuid,
+        documents: &[uuid::Uuid],
+    ) -> Result<Vec<crate::models::MemberSignature>, DatabaseError> {
+        use crate::schema::member_signatures;
+        let mut conn = self.get_connection()?;
+        member_signatures::table
+            .filter(member_signatures::user_id.eq(user))
+            .filter(member_signatures::document_id.eq_any(documents))
+            .order(member_signatures::signed_at.desc())
+            .select(crate::models::MemberSignature::as_select())
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Every signature a member has made, newest first, each with the version
+    /// it was made to.
+    pub fn signatures_of(
+        &self,
+        user: uuid::Uuid,
+    ) -> Result<
+        Vec<(
+            crate::models::MemberSignature,
+            crate::models::VisitorDocumentVersion,
+        )>,
+        DatabaseError,
+    > {
+        use crate::schema::{member_signatures, visitor_document_versions};
+        let mut conn = self.get_connection()?;
+        member_signatures::table
+            .inner_join(visitor_document_versions::table)
+            .filter(member_signatures::user_id.eq(user))
+            .order(member_signatures::signed_at.desc())
+            .select((
+                crate::models::MemberSignature::as_select(),
+                crate::models::VisitorDocumentVersion::as_select(),
+            ))
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// One signature with the version it was made to.
+    pub fn signature(
+        &self,
+        id: uuid::Uuid,
+    ) -> Result<
+        Option<(
+            crate::models::MemberSignature,
+            crate::models::VisitorDocumentVersion,
+        )>,
+        DatabaseError,
+    > {
+        use crate::schema::{member_signatures, visitor_document_versions};
+        let mut conn = self.get_connection()?;
+        member_signatures::table
+            .inner_join(visitor_document_versions::table)
+            .filter(member_signatures::id.eq(id))
+            .select((
+                crate::models::MemberSignature::as_select(),
+                crate::models::VisitorDocumentVersion::as_select(),
+            ))
+            .first(&mut conn)
+            .optional()
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Record a signature and bring the member's progress on the step up to
+    /// date, in one transaction: complete (until the soonest of its
+    /// signatures expires) once every document has one that counts, in
+    /// progress until then. Returns the signature and whether the step is now
+    /// complete.
+    pub fn record_signature(
+        &self,
+        new: &crate::models::NewMemberSignature,
+        step: uuid::Uuid,
+    ) -> Result<(crate::models::MemberSignature, bool), DatabaseError> {
+        use crate::member_signing::{step_complete_until, DocTerms, SignedFact};
+        use crate::schema::{member_signatures, user_training_progress};
+        let docs = self.step_documents(step)?;
+        let mut conn = self.get_connection()?;
+        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            let sig = diesel::insert_into(member_signatures::table)
+                .values(new)
+                .returning(crate::models::MemberSignature::as_returning())
+                .get_result(conn)?;
+            let ids: Vec<uuid::Uuid> = docs.iter().map(|(d, _)| d.id).collect();
+            let facts: Vec<SignedFact> = member_signatures::table
+                .filter(member_signatures::user_id.eq(new.user_id))
+                .filter(member_signatures::document_id.eq_any(&ids))
+                .select((
+                    member_signatures::document_id,
+                    member_signatures::version_id,
+                    member_signatures::signed_at,
+                ))
+                .load::<(uuid::Uuid, uuid::Uuid, chrono::DateTime<chrono::Utc>)>(conn)?
+                .into_iter()
+                .map(|(document_id, version_id, signed_at)| SignedFact {
+                    document_id,
+                    version_id,
+                    signed_at,
+                })
+                .collect();
+            let terms: Vec<DocTerms> = docs
+                .iter()
+                .map(|(d, v)| DocTerms {
+                    document_id: d.id,
+                    current_version: v.id,
+                    members_sign_again: d.members_sign_again,
+                    agreement_days: d.agreement_days,
+                })
+                .collect();
+            let now = chrono::Utc::now();
+            let done = step_complete_until(&terms, &facts, now);
+            let (status, completed_at, expires_at) = match done {
+                Some(until) => (crate::models::TrainingStatus::Completed, Some(now), until),
+                None => (crate::models::TrainingStatus::InProgress, None, None),
+            };
+            diesel::insert_into(user_training_progress::table)
+                .values((
+                    user_training_progress::user_id.eq(new.user_id),
+                    user_training_progress::training_step_id.eq(step),
+                    user_training_progress::status.eq(status.clone()),
+                    user_training_progress::started_at.eq(now),
+                    user_training_progress::completed_at.eq(completed_at),
+                    user_training_progress::expires_at.eq(expires_at),
+                ))
+                .on_conflict((
+                    user_training_progress::user_id,
+                    user_training_progress::training_step_id,
+                ))
+                .do_update()
+                .set((
+                    user_training_progress::status.eq(status),
+                    user_training_progress::completed_at.eq(completed_at),
+                    user_training_progress::expires_at.eq(expires_at),
+                    user_training_progress::updated_at.eq(now),
+                ))
+                .execute(conn)?;
+            Ok((sig, done.is_some()))
+        })
+        .map_err(DatabaseError::Diesel)
     }
 }

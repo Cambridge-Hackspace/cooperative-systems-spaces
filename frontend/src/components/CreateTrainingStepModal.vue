@@ -56,6 +56,30 @@
           </div>
 
           <div class="form-group">
+            <label for="step_kind">Completed by:</label>
+            <select id="step_kind" v-model="form.kind" class="form-control select">
+              <option value="standard">A trainer, or the member confirming it</option>
+              <option value="signature">Signing documents on the page</option>
+            </select>
+          </div>
+
+          <div v-if="form.kind === 'signature'" class="form-group">
+            <label for="signature_methods">Signed by:</label>
+            <select
+              id="signature_methods"
+              v-model="form.signature_methods"
+              class="form-control select"
+            >
+              <option value="either">Typing a name or drawing</option>
+              <option value="typed">Typing a name only</option>
+              <option value="drawn">Drawing only</option>
+            </select>
+            <small class="field-hint"
+              >Pick the documents from the step's Documents button once it is made.</small
+            >
+          </div>
+
+          <div v-if="form.kind !== 'signature'" class="form-group">
             <label for="assessment_type">Assessment Type:</label>
             <select
               id="assessment_type"
@@ -70,7 +94,10 @@
             </select>
           </div>
 
-          <div v-if="form.assessment_type !== 'observation_only'" class="form-group">
+          <div
+            v-if="form.kind !== 'signature' && form.assessment_type !== 'observation_only'"
+            class="form-group"
+          >
             <label for="passing_score">Passing Score (%):</label>
             <input
               id="passing_score"
@@ -109,7 +136,7 @@
             >
           </div>
 
-          <div class="form-group">
+          <div v-if="form.kind !== 'signature'" class="form-group">
             <label class="checkbox-label">
               <input
                 id="self_attestable"
@@ -181,6 +208,8 @@ const form = reactive<CreateTrainingStepRequest>({
   expires_after_days: undefined,
   is_active: true,
   self_attestable: false,
+  kind: 'standard',
+  signature_methods: 'either',
 })
 
 // Methods
@@ -195,7 +224,12 @@ const createStep = async () => {
     loading.value = true
     error.value = ''
 
-    const { tool_id, ...rest } = form
+    const { tool_id, ...all } = form
+    // A signing step is completed by signing alone: never self-service.
+    const rest =
+      all.kind === 'signature'
+        ? { ...all, self_attestable: false }
+        : { ...all, kind: 'standard' as const }
     const request: CreateTrainingStepRequest =
       tool_id === SPACE ? { ...rest, course: 'space' } : { ...rest, tool_id, course: 'tool' }
     const response = await trainingApi.createTrainingStep(request)
