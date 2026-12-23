@@ -7,6 +7,8 @@ name: CI
 on:
   push:
     branches: [master, dev]
+    # A release tag builds every leg, macOS included (see `release-plan`).
+    tags: ['v*']
   pull_request:
     branches: [master, dev]
   # Manually runnable, and the reason is that without it this workflow could not
@@ -466,50 +468,71 @@ jobs:
             -t ${IMAGE_BASE}/edge:dev \
             --push .
 
-  release:
-    needs: [frontend, frontend-edge, rust, shell, stack, browser-fake]
-    # Three operating systems building three binaries each. Worth paying for at
-    # the gate and not on every push to every branch.
-    #
-    # Pull requests are included deliberately: the Windows and macOS legs are
-    # the only cross-platform coverage this project has, they break
-    # independently of the Linux build, and upstream's pipeline is red right now
-    # for exactly that reason. Catching it after the merge is catching it late.
+  # Which release legs this run builds. Linux and Windows always; macOS only
+  # on a release tag or a manual run (`gh workflow run CI --ref <ref>`).
+  #
+  # GitHub-hosted macOS arm64 runners are scarce. Through December 2026 the
+  # leg was cancelled on nearly every pull request and dev push -- "The job was
+  # not acquired by Runner of type hosted even after multiple attempts" -- so
+  # every run went red while nothing of this project's had failed, and a red
+  # run stopped meaning anything. The owner chose (2026-12-23) to build macOS
+  # where its binaries are the point, at a release, and not on every change.
+  #
+  # What that gives up: a change that breaks only the macOS build is found at
+  # the next tag or manual run, not on its pull request. Windows still runs on
+  # every pull request, so a platform break shared by the two is still caught.
+  #
+  # A job rather than an expression in the matrix, because a matrix built from
+  # `include:` entries cannot drop one conditionally: `exclude` does not apply
+  # to included entries.
+  release-plan:
+    name: release legs
     if: >-
       github.event_name == 'pull_request' ||
       github.event_name == 'workflow_dispatch' ||
+      github.ref_type == 'tag' ||
+      github.ref_name == 'master' || github.ref_name == 'dev'
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      macos: ${{ steps.plan.outputs.macos }}
+    steps:
+      - id: plan
+        env:
+          LINUX: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+          MACOS: ${{ github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' }}
+        run: |
+          set -Eeuo pipefail
+          leg() { # os artifact server cli edge build_server
+            printf '{"os":"%s","artifact_name":"%s","server_bin":"%s","cli_bin":"%s","edge_bin":"%s","build_server":%s}' "$@"
+          }
+          legs="$(leg "${LINUX}" linux css-server css-cli css-edge true)"
+          legs+=",$(leg windows-latest windows css-server.exe css-cli.exe css-edge.exe false)"
+          if [[ ${MACOS} == true ]]; then
+            legs+=",$(leg macos-latest macos css-server css-cli css-edge false)"
+          fi
+          echo "matrix={\"include\":[${legs}]}" >>"${GITHUB_OUTPUT}"
+          echo "macos=${MACOS}" >>"${GITHUB_OUTPUT}"
+          echo "release legs: [${legs}]"
+
+  release:
+    needs: [frontend, frontend-edge, rust, shell, stack, browser-fake, release-plan]
+    # Three operating systems building three binaries each (macOS only where
+    # `release-plan` says). Worth paying for at the gate and not on every push
+    # to every branch.
+    #
+    # Pull requests are included deliberately: the Windows leg is cross-platform
+    # coverage this project has nowhere else, it breaks independently of the
+    # Linux build, and catching that after the merge is catching it late.
+    if: >-
+      github.event_name == 'pull_request' ||
+      github.event_name == 'workflow_dispatch' ||
+      github.ref_type == 'tag' ||
       github.ref_name == 'master' || github.ref_name == 'dev'
     runs-on: ${{ matrix.os }}
-    # On a pull request the macOS leg may fail without failing the run, and the
-    # `macos-verdict` job below decides instead. GitHub-hosted macOS runners
-    # run short: when none is free the job is cancelled after fifteen minutes
-    # with no runner and no steps, and nothing of this project's has run. The
-    # verdict job passes that case on a pull request and fails everything else,
-    # a real build failure included, so this hides nothing it does not re-check.
-    # Pushes to dev and master are not covered: there the binaries are the point.
-    continue-on-error: ${{ matrix.os == 'macos-latest' && github.event_name == 'pull_request' }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
-            artifact_name: linux
-            server_bin: css-server
-            cli_bin: css-cli
-            edge_bin: css-edge
-            build_server: true
-          - os: windows-latest
-            artifact_name: windows
-            server_bin: css-server.exe
-            cli_bin: css-cli.exe
-            edge_bin: css-edge.exe
-            build_server: false
-          - os: macos-latest
-            artifact_name: macos
-            server_bin: css-server
-            cli_bin: css-cli
-            edge_bin: css-edge
-            build_server: false
+      matrix: ${{ fromJSON(needs.release-plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -729,8 +752,9 @@ jobs:
   # passing everything.
   macos-verdict:
     name: macOS build verdict
-    needs: release
-    if: always() && needs.release.result != 'skipped'
+    needs: [release-plan, release]
+    # Only where there is a macOS leg to judge.
+    if: always() && needs.release.result != 'skipped' && needs.release-plan.outputs.macos == 'true'
     runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
     permissions: { actions: read, contents: read }
     steps:
