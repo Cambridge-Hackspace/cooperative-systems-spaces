@@ -114,6 +114,42 @@
             </li>
           </ul>
         </template>
+
+        <template v-if="auto">
+          <h4 class="font-medium mt-5">Role changes</h4>
+          <p class="text-xs text-base-content/60 member-arrival">
+            {{ arrivalText }} What applies now: dues paid — {{ modeText(auto.effective.grant) }};
+            lapsed — {{ modeText(auto.effective.removal) }}.
+          </p>
+          <div class="grid gap-2 sm:grid-cols-2 mt-1">
+            <label class="form-control">
+              <span class="label-text text-xs">When their dues are paid</span>
+              <select v-model="personGrant" class="select select-bordered select-sm person-grant">
+                <option v-for="m in PERSON_MODES" :key="m.value" :value="m.value">
+                  {{ m.label }}
+                </option>
+              </select>
+            </label>
+            <label class="form-control">
+              <span class="label-text text-xs">When they lapse</span>
+              <select
+                v-model="personRemoval"
+                class="select select-bordered select-sm person-removal"
+              >
+                <option v-for="m in PERSON_MODES" :key="m.value" :value="m.value">
+                  {{ m.label }}
+                </option>
+              </select>
+            </label>
+          </div>
+          <button
+            class="btn btn-sm mt-2 save-person-automation"
+            :disabled="busy || (personGrant === auto.grant && personRemoval === auto.removal)"
+            @click="savePersonAutomation"
+          >
+            Save
+          </button>
+        </template>
       </template>
 
       <div class="modal-action">
@@ -134,6 +170,8 @@ import {
   membershipAdminApi,
   type MemberDues,
   type MembershipPlan,
+  type PersonAutomation,
+  type ScopeMode,
   type SetDuesOverride,
 } from '@/utils/api'
 
@@ -151,6 +189,56 @@ const kind = ref<'amount' | 'exempt'>('amount')
 const amount = ref('')
 const reason = ref('')
 const endsOn = ref('')
+
+// Cutover todo 5: this person's own rules for the role changes the
+// membership system makes on its own. They beat the rules for everyone and
+// for how the person arrived.
+const PERSON_MODES: { value: ScopeMode; label: string }[] = [
+  { value: 'inherit', label: 'As for others like them' },
+  { value: 'automatic', label: 'Make the change' },
+  { value: 'shadow', label: 'Propose it' },
+  { value: 'off', label: 'Do nothing' },
+]
+const auto = ref<PersonAutomation | null>(null)
+const personGrant = ref<ScopeMode>('inherit')
+const personRemoval = ref<ScopeMode>('inherit')
+
+const arrivalText = computed(() => {
+  switch (auto.value?.arrival) {
+    case 'checkout':
+      return 'Signed up through this site.'
+    case 'import':
+      return 'Brought over from Stripe by the import.'
+    default:
+      return 'No Stripe link.'
+  }
+})
+
+function modeText(m: string): string {
+  return { automatic: 'make the change', shadow: 'propose it', off: 'do nothing' }[m] ?? m
+}
+
+function showAutomation(a: PersonAutomation) {
+  auto.value = a
+  personGrant.value = a.grant
+  personRemoval.value = a.removal
+}
+
+async function savePersonAutomation() {
+  busy.value = true
+  errorMessage.value = null
+  const res = await membershipAdminApi.setPersonAutomation(props.userId, {
+    grant: personGrant.value,
+    removal: personRemoval.value,
+  })
+  if (res.success && res.data) {
+    showAutomation(res.data)
+    emit('changed')
+  } else {
+    errorMessage.value = res.error || 'Could not save their role-change rules'
+  }
+  busy.value = false
+}
 
 /** Plans this member can be moved to: live ones, and the one they are on. */
 const choosablePlans = computed(() =>
@@ -176,13 +264,15 @@ function show(view: MemberDues) {
 async function load() {
   loading.value = true
   errorMessage.value = null
-  const [mine, all] = await Promise.all([
+  const [mine, all, rules] = await Promise.all([
     membershipAdminApi.memberDues(props.userId),
     membershipAdminApi.listPlans(),
+    membershipAdminApi.personAutomation(props.userId),
   ])
   if (mine.success && mine.data) show(mine.data)
   else errorMessage.value = mine.error || 'Could not load this member'
   if (all.success && all.data) plans.value = all.data
+  if (rules.success && rules.data) showAutomation(rules.data)
   loading.value = false
 }
 

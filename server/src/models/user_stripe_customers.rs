@@ -25,6 +25,8 @@ pub struct UserStripeCustomer {
     pub subscription_status: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// How the link was made: [`LINK_CHECKOUT`] or [`LINK_IMPORT`].
+    pub link_source: String,
 }
 
 #[derive(Debug, Clone, Insertable)]
@@ -35,4 +37,10 @@ pub struct NewUserStripeCustomer {
     pub customer_id: String,
     pub subscription_id: Option<String>,
     pub subscription_status: Option<String>,
+    pub link_source: String,
 }
+
+/// Linked by the checkout webhook: the member signed up through CS:S.
+pub const LINK_CHECKOUT: &str = "checkout";
+/// Linked by the stripe-link import: an existing subscriber brought over.
+pub const LINK_IMPORT: &str = "import";

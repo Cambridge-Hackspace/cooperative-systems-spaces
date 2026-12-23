@@ -124,6 +124,11 @@ pub const SPECIAL: &[(&str, &str, &str)] = &[
         "user_id",
         "moved as secondaries; the absorbed primary is demoted",
     ),
+    (
+        "membership_automation_rules",
+        "scope_id",
+        "one rule per person and kind; the survivor's own rule wins",
+    ),
 ];
 
 /// References to `users` that are deliberately NOT moved: the rows die with
@@ -685,6 +690,29 @@ pub fn execute(
         )
         .bind::<SqlUuid, _>(a)
         .execute(conn)?;
+
+        // Cutover todo 5: a person's own automation rules. Where the survivor
+        // has a rule for a kind, the absorbed account's is dropped; the rest
+        // move, so a rule an administrator set on either account still holds.
+        diesel::sql_query(
+            "DELETE FROM membership_automation_rules a \
+             WHERE a.scope_kind = 'user' AND a.scope_id = $2 AND EXISTS ( \
+                 SELECT 1 FROM membership_automation_rules s \
+                 WHERE s.scope_kind = 'user' AND s.scope_id = $1 AND s.kind = a.kind)",
+        )
+        .bind::<SqlUuid, _>(s)
+        .bind::<SqlUuid, _>(a)
+        .execute(conn)?;
+        let n = diesel::sql_query(
+            "UPDATE membership_automation_rules SET scope_id = $1 \
+             WHERE scope_kind = 'user' AND scope_id = $2",
+        )
+        .bind::<SqlUuid, _>(s)
+        .bind::<SqlUuid, _>(a)
+        .execute(conn)?;
+        if n > 0 {
+            moved.insert("membership_automation_rules.scope_id".to_string(), n as i64);
+        }
 
         for (table, col) in PLAIN {
             let n = diesel::sql_query(plain_update_sql(table, col))

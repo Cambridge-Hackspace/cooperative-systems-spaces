@@ -391,8 +391,15 @@ fn handle_invoice_paid(state: &AppState, obj: &serde_json::Value) -> Result<bool
     // an old invoice moves nobody back.
     if posted {
         if let Some((price, quantity)) = crate::membership_prices::invoice_price(obj) {
-            svc.apply_stripe_price(user.id, &customer, &price, quantity, "invoice")
-                .map_err(ApiError::from)?;
+            svc.apply_stripe_price(
+                user.id,
+                &customer,
+                &price,
+                quantity,
+                Some(amount),
+                "invoice",
+            )
+            .map_err(ApiError::from)?;
         }
     }
     Ok(true)
@@ -453,7 +460,14 @@ fn handle_subscription_updated(
     if !ended {
         if let Some((price, quantity)) = crate::membership_prices::subscription_price(obj) {
             service(state)?
-                .apply_stripe_price(user.id, &customer, &price, quantity, "subscription")
+                .apply_stripe_price(
+                    user.id,
+                    &customer,
+                    &price,
+                    quantity,
+                    crate::membership_prices::subscription_amount(obj),
+                    "subscription",
+                )
                 .map_err(ApiError::from)?;
         }
     }

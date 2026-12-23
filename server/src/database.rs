@@ -5913,6 +5913,7 @@ impl DatabaseManager {
                         customer_id: customer.to_string(),
                         subscription_id: subscription.map(|s| s.to_string()),
                         subscription_status: status.map(|s| s.to_string()),
+                        link_source: crate::models::LINK_CHECKOUT.to_string(),
                     })
                     .execute(conn)?,
             };
@@ -9478,34 +9479,73 @@ impl DatabaseManager {
             .collect())
     }
 
-    /// Set the rule for everyone for one kind of change.
-    pub fn set_membership_automation_for_everyone(
+    /// Set or clear the rule for one scope and kind of change: the scope is
+    /// `everyone`, `checkout`, `import`, or `user` with the person's id.
+    /// `None` removes the rule, so the next scope out decides.
+    pub fn set_membership_automation(
         &self,
+        scope_kind: &str,
+        scope_id: Option<uuid::Uuid>,
         kind: crate::membership_automation::ChangeKind,
-        mode: crate::membership_automation::Mode,
+        mode: Option<crate::membership_automation::Mode>,
         actor: uuid::Uuid,
     ) -> Result<(), DatabaseError> {
-        use crate::membership_automation::EVERYONE;
         use crate::schema::membership_automation_rules as r;
         let mut conn = self.get_connection()?;
         conn.transaction::<(), diesel::result::Error, _>(|conn| {
-            diesel::delete(
-                r::table
-                    .filter(r::scope_kind.eq(EVERYONE))
-                    .filter(r::kind.eq(kind.as_str())),
-            )
-            .execute(conn)?;
-            diesel::insert_into(r::table)
-                .values((
-                    r::scope_kind.eq(EVERYONE),
-                    r::kind.eq(kind.as_str()),
-                    r::mode.eq(mode.as_str()),
-                    r::updated_by.eq(Some(actor)),
-                ))
-                .execute(conn)?;
+            let scoped = r::table
+                .filter(r::scope_kind.eq(scope_kind))
+                .filter(r::kind.eq(kind.as_str()));
+            match scope_id {
+                Some(id) => diesel::delete(scoped.filter(r::scope_id.eq(id))).execute(conn)?,
+                None => diesel::delete(scoped.filter(r::scope_id.is_null())).execute(conn)?,
+            };
+            if let Some(mode) = mode {
+                diesel::insert_into(r::table)
+                    .values((
+                        r::scope_kind.eq(scope_kind),
+                        r::scope_id.eq(scope_id),
+                        r::kind.eq(kind.as_str()),
+                        r::mode.eq(mode.as_str()),
+                        r::updated_by.eq(Some(actor)),
+                    ))
+                    .execute(conn)?;
+            }
             Ok(())
         })
         .map_err(DatabaseError::Diesel)
+    }
+
+    /// How a member arrived, from the sources of their Stripe links
+    /// (`membership_automation::arrival`).
+    pub fn member_arrival(&self, uid: uuid::Uuid) -> Result<Option<&'static str>, DatabaseError> {
+        use crate::schema::user_stripe_customers as c;
+        let mut conn = self.get_connection()?;
+        let sources: Vec<String> = c::table
+            .filter(c::user_id.eq(uid))
+            .select(c::link_source)
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)?;
+        Ok(crate::membership_automation::arrival(
+            sources.iter().map(String::as_str),
+        ))
+    }
+
+    /// The people with a rule of their own, with their name and address.
+    pub fn people_with_automation_rules(
+        &self,
+    ) -> Result<Vec<(uuid::Uuid, String, String)>, DatabaseError> {
+        use crate::schema::membership_automation_rules as r;
+        use crate::schema::users as u;
+        let mut conn = self.get_connection()?;
+        r::table
+            .inner_join(u::table.on(r::scope_id.eq(u::id.nullable())))
+            .filter(r::scope_kind.eq(crate::membership_automation::PERSON))
+            .select((u::id, u::full_name, u::email))
+            .distinct()
+            .order_by((u::full_name, u::id))
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)
     }
 
     /// The open proposal for one person and change, if any.

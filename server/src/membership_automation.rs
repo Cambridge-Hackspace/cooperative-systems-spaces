@@ -161,17 +161,48 @@ pub struct Rule {
     pub mode: Mode,
 }
 
-/// The scope a rule may have today. Role and person scopes come later
-/// (cutover todo 5); the table already allows them, the server does not.
+/// Scopes (cutover todo 5). A rule is for everyone, for the members who
+/// arrived one way -- signed up through CS:S checkout, or brought over by the
+/// stripe-link import -- or for one person. The two arrivals are the link
+/// sources of `user_stripe_customers`.
 pub const EVERYONE: &str = "everyone";
+pub const CHECKOUT: &str = "checkout";
+pub const IMPORT: &str = "import";
+pub const PERSON: &str = "user";
 
-/// The mode for a change of `kind`: the rule for everyone, or automatic where
-/// there is none, which is how the module behaved before rules existed.
-pub fn mode_for(rules: &[Rule], kind: ChangeKind) -> Mode {
-    rules
-        .iter()
-        .find(|r| r.kind == kind && r.scope_kind == EVERYONE)
-        .map(|r| r.mode)
+/// The scopes a rule may name without a person.
+pub const GROUPS: [&str; 3] = [EVERYONE, CHECKOUT, IMPORT];
+
+/// How a member arrived, from their Stripe links: checkout if any link was
+/// made by checkout (signing up here is the permanent road, and wins over an
+/// import), else import if any was imported, else neither (a member who pays
+/// by other means, or not yet).
+pub fn arrival<'a>(sources: impl IntoIterator<Item = &'a str>) -> Option<&'static str> {
+    let mut imported = false;
+    for s in sources {
+        match s {
+            CHECKOUT => return Some(CHECKOUT),
+            IMPORT => imported = true,
+            _ => {}
+        }
+    }
+    imported.then_some(IMPORT)
+}
+
+/// The mode for a change of `kind` to `person`, who arrived by `arrival`:
+/// their own rule, else the rule for how they arrived, else the rule for
+/// everyone, else automatic, which is how the module behaved before rules
+/// existed. The most specific rule wins, whatever it says.
+pub fn mode_for(rules: &[Rule], person: Uuid, arrival: Option<&str>, kind: ChangeKind) -> Mode {
+    let find = |scope: &str, id: Option<Uuid>| {
+        rules
+            .iter()
+            .find(|r| r.kind == kind && r.scope_kind == scope && r.scope_id == id)
+            .map(|r| r.mode)
+    };
+    find(PERSON, Some(person))
+        .or_else(|| arrival.and_then(|a| find(a, None)))
+        .or_else(|| find(EVERYONE, None))
         .unwrap_or(Mode::Automatic)
 }
 
@@ -275,34 +306,83 @@ mod tests {
         );
     }
 
+    const ME: Uuid = Uuid::from_u128(7);
+    const YOU: Uuid = Uuid::from_u128(8);
+
+    fn rule(scope: &str, id: Option<Uuid>, kind: ChangeKind, mode: Mode) -> Rule {
+        Rule {
+            scope_kind: scope.into(),
+            scope_id: id,
+            kind,
+            mode,
+        }
+    }
+
     #[test]
     fn with_no_rule_the_module_acts_as_it_always_did() {
         for k in ChangeKind::ALL {
-            assert_eq!(mode_for(&[], k), Mode::Automatic);
+            for a in [None, Some(CHECKOUT), Some(IMPORT)] {
+                assert_eq!(mode_for(&[], ME, a, k), Mode::Automatic);
+            }
         }
     }
 
     #[test]
     fn the_rule_for_everyone_decides_its_own_kind_only() {
-        let rules = [Rule {
-            scope_kind: EVERYONE.into(),
-            scope_id: None,
-            kind: ChangeKind::Removal,
-            mode: Mode::Shadow,
-        }];
-        assert_eq!(mode_for(&rules, ChangeKind::Removal), Mode::Shadow);
-        assert_eq!(mode_for(&rules, ChangeKind::Grant), Mode::Automatic);
+        let rules = [rule(EVERYONE, None, ChangeKind::Removal, Mode::Shadow)];
+        assert_eq!(
+            mode_for(&rules, ME, None, ChangeKind::Removal),
+            Mode::Shadow
+        );
+        assert_eq!(
+            mode_for(&rules, ME, None, ChangeKind::Grant),
+            Mode::Automatic
+        );
     }
 
     #[test]
-    fn a_rule_of_a_scope_not_yet_supported_decides_nothing() {
-        let rules = [Rule {
-            scope_kind: "role".into(),
-            scope_id: Some(Uuid::from_u128(9)),
-            kind: ChangeKind::Grant,
-            mode: Mode::Off,
-        }];
-        assert_eq!(mode_for(&rules, ChangeKind::Grant), Mode::Automatic);
+    fn how_they_arrived_beats_everyone_and_only_for_those_who_arrived_so() {
+        // The cutover's rule: imported members' lapses are held, everyone
+        // else's are made.
+        let rules = [
+            rule(EVERYONE, None, ChangeKind::Removal, Mode::Automatic),
+            rule(IMPORT, None, ChangeKind::Removal, Mode::Shadow),
+        ];
+        let r = ChangeKind::Removal;
+        assert_eq!(mode_for(&rules, ME, Some(IMPORT), r), Mode::Shadow);
+        assert_eq!(mode_for(&rules, ME, Some(CHECKOUT), r), Mode::Automatic);
+        assert_eq!(mode_for(&rules, ME, None, r), Mode::Automatic);
+        // With no rule for their arrival, everyone's decides.
+        let rules = [rule(EVERYONE, None, r, Mode::Off)];
+        assert_eq!(mode_for(&rules, ME, Some(IMPORT), r), Mode::Off);
+    }
+
+    #[test]
+    fn a_persons_rule_beats_everything_and_is_theirs_alone() {
+        let g = ChangeKind::Grant;
+        let rules = [
+            rule(EVERYONE, None, g, Mode::Off),
+            rule(IMPORT, None, g, Mode::Shadow),
+            rule(PERSON, Some(ME), g, Mode::Automatic),
+        ];
+        assert_eq!(mode_for(&rules, ME, Some(IMPORT), g), Mode::Automatic);
+        assert_eq!(mode_for(&rules, ME, None, g), Mode::Automatic);
+        assert_eq!(mode_for(&rules, YOU, Some(IMPORT), g), Mode::Shadow);
+        assert_eq!(mode_for(&rules, YOU, None, g), Mode::Off);
+        // And it wins when it is the stricter one too.
+        let rules = [
+            rule(IMPORT, None, g, Mode::Automatic),
+            rule(PERSON, Some(ME), g, Mode::Off),
+        ];
+        assert_eq!(mode_for(&rules, ME, Some(IMPORT), g), Mode::Off);
+    }
+
+    #[test]
+    fn signing_up_here_wins_over_an_import() {
+        assert_eq!(arrival([IMPORT, CHECKOUT]), Some(CHECKOUT));
+        assert_eq!(arrival([CHECKOUT, IMPORT]), Some(CHECKOUT));
+        assert_eq!(arrival([IMPORT, IMPORT]), Some(IMPORT));
+        assert_eq!(arrival([]), None);
     }
 
     #[test]

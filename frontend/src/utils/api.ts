@@ -906,10 +906,30 @@ export interface RoleProposal {
   resolved_at: string | null
 }
 export type AutomationMode = 'automatic' | 'shadow' | 'off'
-/** What the membership module may do on its own, per kind of change. */
+/** A scope's rule for one kind of change; `inherit` is no rule of its own. */
+export type ScopeMode = AutomationMode | 'inherit'
+/** Everyone, members who signed up through checkout, or those imported. */
+export type AutomationScope = 'everyone' | 'checkout' | 'import'
+export interface ScopeModes {
+  grant: ScopeMode
+  removal: ScopeMode
+}
+export interface PersonModes extends ScopeModes {
+  user_id: string
+  full_name: string
+  email: string
+}
+/** What the membership module may do on its own, by how a member arrived. */
 export interface MembershipAutomation {
-  grant: AutomationMode
-  removal: AutomationMode
+  everyone: ScopeModes
+  checkout: ScopeModes
+  import: ScopeModes
+  people: PersonModes[]
+}
+/** One person's rules, how they arrived, and what applies to them. */
+export interface PersonAutomation extends ScopeModes {
+  arrival: 'checkout' | 'import' | null
+  effective: { grant: AutomationMode; removal: AutomationMode }
 }
 export interface MemberDues {
   plan_id: string
@@ -983,8 +1003,14 @@ export const membershipAdminApi = withErrorGuard({
   automation() {
     return apiClient.get<MembershipAutomation>('/admin/membership/automation')
   },
-  setAutomation(body: MembershipAutomation) {
+  setAutomation(body: { scope: AutomationScope } & ScopeModes) {
     return apiClient.put<MembershipAutomation>('/admin/membership/automation', body)
+  },
+  personAutomation(userId: string) {
+    return apiClient.get<PersonAutomation>(`/admin/membership/users/${userId}/automation`)
+  },
+  setPersonAutomation(userId: string, body: ScopeModes) {
+    return apiClient.put<PersonAutomation>(`/admin/membership/users/${userId}/automation`, body)
   },
 })
 

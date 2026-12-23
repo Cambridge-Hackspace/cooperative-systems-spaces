@@ -4,8 +4,10 @@
 // the two modes that decide what it holds. Under test: each proposal is shown
 // as the change it is; Apply and Dismiss call through for that proposal and
 // the list is reloaded either way (the server closes one that no longer
-// fits); a refusal is shown; the modes load, and Save sends both and is only
-// offered once something changed.
+// fits); a refusal is shown; the rules load for everyone and for each way a
+// member arrives, Save sends only the rows that changed, each whole, and is
+// only offered once something changed; people with rules of their own are
+// listed.
 //
 // What this does NOT prove: that a held change is held, or that Apply makes
 // it. The e2e proposals driver carries that against a running server.
@@ -66,13 +68,24 @@ const list = () => [
   }),
 ]
 
+const automation = (over: Record<string, unknown> = {}) => ({
+  everyone: { grant: 'automatic', removal: 'automatic' },
+  checkout: { grant: 'inherit', removal: 'inherit' },
+  import: { grant: 'inherit', removal: 'shadow' },
+  people: [],
+  ...over,
+})
+
 beforeEach(() => {
   vi.clearAllMocks()
   api.listProposals.mockReturnValue(ok(list()))
-  api.automation.mockReturnValue(ok({ grant: 'automatic', removal: 'shadow' }))
+  api.automation.mockReturnValue(ok(automation()))
   api.applyProposal.mockReturnValue(ok(null))
   api.dismissProposal.mockReturnValue(ok(null))
-  api.setAutomation.mockImplementation((body: unknown) => ok(body))
+  api.setAutomation.mockImplementation(
+    ({ scope, grant, removal }: { scope: string; grant: string; removal: string }) =>
+      ok(automation({ [scope]: { grant, removal } }))
+  )
 })
 
 async function mounted() {
@@ -136,18 +149,51 @@ describe('MembershipProposals', () => {
     expect(w.emitted('changed')).toBeUndefined()
   })
 
-  it('loads the modes, and saves both once one changed', async () => {
+  it('loads each row, and saves only the rows that changed, each whole', async () => {
     const w = await mounted()
-    const grant = w.find('.automation-grant').element as HTMLSelectElement
-    const removal = w.find('.automation-removal').element as HTMLSelectElement
-    expect(grant.value).toBe('automatic')
-    expect(removal.value).toBe('shadow')
+    const sel = (row: string, kind: string) =>
+      w.find(`.automation-${row} .automation-${kind}`).element as HTMLSelectElement
+    expect(sel('everyone', 'grant').value).toBe('automatic')
+    expect(sel('import', 'grant').value).toBe('inherit')
+    expect(sel('import', 'removal').value).toBe('shadow')
+    expect(sel('checkout', 'removal').value).toBe('inherit')
+    // Everyone has nothing to inherit from; the groups do.
+    expect(w.find('.automation-everyone option[value="inherit"]').exists()).toBe(false)
+    expect(w.find('.automation-import option[value="inherit"]').exists()).toBe(true)
     expect(w.find('.save-automation').attributes('disabled')).toBeDefined()
-    await w.find('.automation-grant').setValue('off')
+    await w.find('.automation-import .automation-grant').setValue('shadow')
     expect(w.find('.save-automation').attributes('disabled')).toBeUndefined()
     await w.find('.save-automation').trigger('click')
     await flushPromises()
-    expect(api.setAutomation).toHaveBeenCalledWith({ grant: 'off', removal: 'shadow' })
+    expect(api.setAutomation).toHaveBeenCalledTimes(1)
+    expect(api.setAutomation).toHaveBeenCalledWith({
+      scope: 'import',
+      grant: 'shadow',
+      removal: 'shadow',
+    })
     expect(w.find('.save-automation').attributes('disabled')).toBeDefined()
+  })
+
+  it('lists the people who have rules of their own', async () => {
+    api.automation.mockReturnValue(
+      ok(
+        automation({
+          people: [
+            {
+              user_id: 'u-9',
+              full_name: 'Ida Imported',
+              email: 'ida@example.invalid',
+              grant: 'inherit',
+              removal: 'automatic',
+            },
+          ],
+        })
+      )
+    )
+    const w = await mounted()
+    const row = w.find('.automation-person')
+    expect(row.text()).toContain('Ida Imported')
+    expect(row.text()).toContain('lapsed: make the change')
+    expect(row.text()).toContain('paid: as their group')
   })
 })

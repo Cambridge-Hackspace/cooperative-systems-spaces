@@ -109,6 +109,8 @@ pub const ROUTES: &[R] = &[
     R("POST", "/api/admin/membership/proposals/00000000-0000-4000-8000-000000000001/dismiss", Guard::Admin), // membership::admin_dismiss_proposal
     R("GET", "/api/admin/membership/automation", Guard::Admin), // membership::admin_get_automation
     R("PUT", "/api/admin/membership/automation", Guard::Admin), // membership::admin_set_automation
+    R("GET", "/api/admin/membership/users/00000000-0000-4000-8000-000000000001/automation", Guard::Admin), // membership::admin_get_user_automation
+    R("PUT", "/api/admin/membership/users/00000000-0000-4000-8000-000000000001/automation", Guard::Admin), // membership::admin_set_user_automation
     R("GET", "/api/admin/tool-billing/status", Guard::Admin), // tool_billing::admin_status
     R("GET", "/api/admin/tool-billing/users/00000000-0000-4000-8000-000000000001/sessions", Guard::Admin), // tool_billing::admin_user_sessions
     R("GET", "/api/admin/device-bindings", Guard::Admin), // tool_modules::list_modules

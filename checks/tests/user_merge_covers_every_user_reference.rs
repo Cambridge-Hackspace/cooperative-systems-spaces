@@ -36,6 +36,20 @@ fn references_from_migrations() -> BTreeSet<(String, String)> {
 
 /// One migration's effect on the set of `users(id)` references: the columns
 /// it adds that reference users, less the ones it drops.
+/// The column a table-level `FOREIGN KEY (col) REFERENCES users` names, from
+/// one upper-cased line. A key added as a constraint rather than with its
+/// column (cutover todo 5 added one to an existing column) reads this way,
+/// and so does one declared at the end of a CREATE TABLE.
+fn foreign_key_column(upper: &str) -> Option<String> {
+    if !upper.contains("REFERENCES USERS") {
+        return None;
+    }
+    let after = upper.split_once("FOREIGN KEY")?.1.trim_start();
+    let inside = after.strip_prefix('(')?.split(')').next()?;
+    // A composite key is not a reference to one user.
+    (!inside.contains(',')).then(|| inside.trim().to_ascii_lowercase())
+}
+
 fn scan_migration(sql: &str, refs: &mut BTreeSet<(String, String)>) {
     {
         let mut current_table: Option<String> = None;
@@ -87,6 +101,8 @@ fn scan_migration(sql: &str, refs: &mut BTreeSet<(String, String)>) {
                         table.clone(),
                         words.get(2).unwrap_or(&"").to_ascii_lowercase(),
                     ));
+                } else if let Some(col) = foreign_key_column(&upper) {
+                    refs.insert((table.clone(), col));
                 }
                 if line.ends_with(';') {
                     current_alter = None;
@@ -116,16 +132,23 @@ fn scan_migration(sql: &str, refs: &mut BTreeSet<(String, String)>) {
                 {
                     let col = rest.get(2).unwrap_or(&"").to_ascii_lowercase();
                     refs.insert((table, col));
+                } else if let Some(col) = foreign_key_column(&upper) {
+                    refs.insert((table, col));
+                } else if !line.ends_with(';') {
+                    // `ALTER TABLE x ADD CONSTRAINT c` with the key on the
+                    // lines below: read on until the `;`.
+                    current_alter = Some(table);
                 }
                 continue;
             }
             if upper.contains("REFERENCES USERS") {
                 if let Some(table) = &current_table {
-                    let col = line
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
+                    let col = foreign_key_column(&upper).unwrap_or_else(|| {
+                        line.split_whitespace()
+                            .next()
+                            .unwrap_or("")
+                            .to_ascii_lowercase()
+                    });
                     refs.insert((table.clone(), col));
                 }
             }
@@ -241,6 +264,29 @@ fn the_scan_discriminates() {
         dropped.is_empty(),
         "a column dropped in a multi-line ALTER TABLE is still reported"
     );
+    // A key added as a constraint on a column that already exists, on the
+    // ALTER's next lines or its own; and one declared at a CREATE TABLE's end.
+    for sql in [
+        "ALTER TABLE rules\n    DROP CONSTRAINT rules_scope,\n    ADD CONSTRAINT rules_scope_id_fkey\n        FOREIGN KEY (scope_id) REFERENCES users (id) ON DELETE CASCADE;\n",
+        "ALTER TABLE rules ADD CONSTRAINT rules_scope_id_fkey FOREIGN KEY (scope_id) REFERENCES users (id);\n",
+        "ALTER TABLE rules ADD CONSTRAINT rules_scope_id_fkey\n    FOREIGN KEY (scope_id) REFERENCES users (id);\n",
+        "CREATE TABLE rules (\n    id UUID PRIMARY KEY,\n    scope_id UUID,\n    FOREIGN KEY (scope_id) REFERENCES users (id)\n);\n",
+    ] {
+        let mut fk = BTreeSet::new();
+        scan_migration(sql, &mut fk);
+        assert_eq!(
+            fk.into_iter().collect::<Vec<_>>(),
+            vec![("rules".to_string(), "scope_id".to_string())],
+            "a FOREIGN KEY constraint was not read as a reference: {sql}"
+        );
+    }
+    // A key to another table is not one to users.
+    let mut other = BTreeSet::new();
+    scan_migration(
+        "ALTER TABLE rules ADD CONSTRAINT r FOREIGN KEY (role_id) REFERENCES roles (id);\n",
+        &mut other,
+    );
+    assert!(other.is_empty(), "a key to roles was read as one to users");
     // Downward: a table dropped later is not reported. training_records was
     // created with two user references and dropped in 2026-09-13.
     assert!(

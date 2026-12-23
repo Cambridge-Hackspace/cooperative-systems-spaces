@@ -3,7 +3,9 @@
 // One member's membership as an admin sees it. Under test: what they owe is
 // shown against what their plan charges; moving them names the chosen plan; an
 // override cannot be sent without a reason, and is sent as the API expects;
-// removing one calls through; history is listed apart from the one in force.
+// removing one calls through; history is listed apart from the one in force;
+// the person's own role-change rules show how they arrived and what applies,
+// and Save sends both, offered only once one changed.
 //
 // What this does NOT prove: that an override changes what is charged. The
 // unit tests of `dues_for_period` and the e2e stripe stage carry that.
@@ -17,6 +19,8 @@ const api = vi.hoisted(() => ({
   setMemberPlan: vi.fn(),
   setMemberOverride: vi.fn(),
   clearMemberOverride: vi.fn(),
+  personAutomation: vi.fn(),
+  setPersonAutomation: vi.fn(),
 }))
 vi.mock('@/utils/api', () => ({ membershipAdminApi: api }))
 
@@ -67,7 +71,21 @@ beforeEach(() => {
     ok(dues({ in_force: override(), due_amount: '10.00', history: [override()] }))
   )
   api.clearMemberOverride.mockReturnValue(ok(dues()))
+  api.personAutomation.mockReturnValue(ok(rules()))
+  api.setPersonAutomation.mockImplementation(({ grant, removal }: Record<string, string>) =>
+    ok(rules({ grant, removal, effective: { grant: 'automatic', removal: 'automatic' } }))
+  )
 })
+
+function rules(over: Record<string, unknown> = {}) {
+  return {
+    arrival: 'import',
+    grant: 'inherit',
+    removal: 'inherit',
+    effective: { grant: 'automatic', removal: 'shadow' },
+    ...over,
+  }
+}
 
 async function mounted() {
   const w = mount(MemberMembershipModal, { props: { userId: 'u-1', username: 'ada' } })
@@ -212,5 +230,32 @@ describe('MemberMembershipModal', () => {
     await flushPromises()
     expect(w.find('[role="alert"]').text()).toContain('greater than zero')
     expect((w.find('.override-reason').element as HTMLInputElement).value).toBe('free')
+  })
+
+  it('shows how they arrived and what applies, and saves their own rules', async () => {
+    const w = mount(MemberMembershipModal, { props: { userId: 'u-1', username: 'ida' } })
+    await flushPromises()
+    const arrival = w.find('.member-arrival').text()
+    expect(arrival).toContain('Brought over from Stripe')
+    expect(arrival).toContain('lapsed — propose it')
+    expect((w.find('.person-removal').element as HTMLSelectElement).value).toBe('inherit')
+    expect(w.find('.save-person-automation').attributes('disabled')).toBeDefined()
+    await w.find('.person-removal').setValue('automatic')
+    expect(w.find('.save-person-automation').attributes('disabled')).toBeUndefined()
+    await w.find('.save-person-automation').trigger('click')
+    await flushPromises()
+    expect(api.setPersonAutomation).toHaveBeenCalledWith('u-1', {
+      grant: 'inherit',
+      removal: 'automatic',
+    })
+    expect(w.find('.member-arrival').text()).toContain('lapsed — make the change')
+    expect(w.emitted('changed')).toHaveLength(1)
+  })
+
+  it('says so when they have no Stripe link', async () => {
+    api.personAutomation.mockReturnValue(ok(rules({ arrival: null })))
+    const w = mount(MemberMembershipModal, { props: { userId: 'u-1', username: 'nell' } })
+    await flushPromises()
+    expect(w.find('.member-arrival').text()).toContain('No Stripe link')
   })
 })

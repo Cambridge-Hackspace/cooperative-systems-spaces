@@ -1443,7 +1443,8 @@ stage_groupsio() {
 # different roles, while the default plan still charges what [membership] says.
 # Then the Stripe link import (stripe_link_cases), and proposed role changes
 # (proposals.mjs): a role change held for an administrator, applied, dismissed,
-# superseded, and counted in the daily digest.
+# superseded, and counted in the daily digest. Last, rules by how a member
+# arrived (scopes.mjs): imported, signed up through checkout, or one person.
 stage_stripe() {
   cases_begin stripe
   stack_paths
@@ -1472,6 +1473,20 @@ stage_stripe() {
   # are left as they are, because the modes it sets are site-wide.
   run_node proposals.mjs >"${OUT}/logs/proposals.log" 2>&1 || true
   absorb_driver_cases || true
+
+  # Rules by how a member arrived (cutover todo 5). The real import links
+  # three of scopes.mjs's people, so their arrival is the import's own doing;
+  # the driver links its checkout members through the webhook. The database
+  # is the second oracle for both; the driver reads the same through the API.
+  run_node scopes.mjs setup >"${OUT}/logs/scopes-setup.log" 2>&1 || true
+  absorb_driver_cases || true
+  run_stripe_link --commit >"${OUT}/logs/scopes-import.log" 2>&1 || true
+  assert_eq "stripe/link/the-import-marks-its-links-as-imports" "import import import" \
+    "$(sql_ro "SELECT coalesce(string_agg(link_source, ' '), '') FROM user_stripe_customers WHERE customer_id ~ '^cus_scope_(ivo|ida|pat)_'" | tr -d '\n')"
+  run_node scopes.mjs main >"${OUT}/logs/scopes.log" 2>&1 || true
+  absorb_driver_cases || true
+  assert_eq "stripe/checkout-marks-its-links-as-checkout" "checkout checkout" \
+    "$(sql_ro "SELECT coalesce(string_agg(link_source, ' '), '') FROM user_stripe_customers WHERE customer_id ~ '^cus_scope_(cara|cid)_'" | tr -d '\n')"
 
   collect_server_log
   emit_junit stripe "driver=stripe.mjs"

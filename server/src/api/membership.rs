@@ -81,6 +81,10 @@ pub fn admin_routes() -> Router<AppState> {
         .route("/plans/{id}/archive", post(admin_archive_plan))
         .route("/plans/{id}/prices", put(admin_set_plan_prices))
         .route("/plans/{id}/roles", put(admin_set_plan_roles))
+        .route(
+            "/users/{id}/automation",
+            get(admin_get_user_automation).put(admin_set_user_automation),
+        )
         .route("/proposals", get(admin_list_proposals))
         .route("/proposals/{id}/apply", post(admin_apply_proposal))
         .route("/proposals/{id}/dismiss", post(admin_dismiss_proposal))
@@ -1418,24 +1422,162 @@ async fn admin_dismiss_proposal(
     Ok(Json(ApiResponse::success(())))
 }
 
-/// What the membership module may do on its own, per kind of change.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct AutomationView {
-    /// `automatic`, `shadow` or `off`.
+/// The rules for one scope, per kind of change: `automatic`, `shadow`, `off`,
+/// or `inherit` -- no rule here, so the next scope out decides (for
+/// everyone, the default: automatic). Both kinds are always named, so a
+/// request says the whole of a scope's policy.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ScopeModes {
     pub grant: String,
     pub removal: String,
 }
 
+/// A person with a rule of their own.
+#[derive(Debug, Serialize)]
+pub struct PersonModes {
+    pub user_id: Uuid,
+    pub full_name: String,
+    pub email: String,
+    #[serde(flatten)]
+    pub modes: ScopeModes,
+}
+
+/// What the membership module may do on its own (cutover todo 5): the rules
+/// for everyone, for members who signed up through checkout, for members
+/// brought over by the stripe-link import, and for each person who has one.
+#[derive(Debug, Serialize)]
+pub struct AutomationView {
+    pub everyone: ScopeModes,
+    pub checkout: ScopeModes,
+    pub import: ScopeModes,
+    pub people: Vec<PersonModes>,
+}
+
+/// The stored rule for a scope and kind, as `ScopeModes` spells it.
+fn stored_mode(
+    rules: &[crate::membership_automation::Rule],
+    scope: &str,
+    id: Option<Uuid>,
+    kind: crate::membership_automation::ChangeKind,
+) -> String {
+    rules
+        .iter()
+        .find(|r| r.scope_kind == scope && r.scope_id == id && r.kind == kind)
+        .map(|r| r.mode.as_str())
+        .unwrap_or(INHERIT)
+        .to_string()
+}
+
+const INHERIT: &str = "inherit";
+
+fn scope_modes(
+    rules: &[crate::membership_automation::Rule],
+    scope: &str,
+    id: Option<Uuid>,
+) -> ScopeModes {
+    use crate::membership_automation::ChangeKind;
+    ScopeModes {
+        grant: stored_mode(rules, scope, id, ChangeKind::Grant),
+        removal: stored_mode(rules, scope, id, ChangeKind::Removal),
+    }
+}
+
 fn automation_view(state: &AppState) -> Result<AutomationView, ApiError> {
-    use crate::membership_automation::{mode_for, ChangeKind};
+    use crate::membership_automation::{Mode, CHECKOUT, EVERYONE, IMPORT, PERSON};
     let rules = state
         .db
         .membership_automation_rules()
         .map_err(ApiError::from)?;
+    let people = state
+        .db
+        .people_with_automation_rules()
+        .map_err(ApiError::from)?
+        .into_iter()
+        .map(|(user_id, full_name, email)| PersonModes {
+            user_id,
+            full_name,
+            email,
+            modes: scope_modes(&rules, PERSON, Some(user_id)),
+        })
+        .collect();
+    // Everyone's is the last scope: with no rule, the module is automatic.
+    let everyone = scope_modes(&rules, EVERYONE, None);
+    let or_default = |m: String| {
+        if m == INHERIT {
+            Mode::Automatic.as_str().to_string()
+        } else {
+            m
+        }
+    };
     Ok(AutomationView {
-        grant: mode_for(&rules, ChangeKind::Grant).as_str().to_string(),
-        removal: mode_for(&rules, ChangeKind::Removal).as_str().to_string(),
+        everyone: ScopeModes {
+            grant: or_default(everyone.grant),
+            removal: or_default(everyone.removal),
+        },
+        checkout: scope_modes(&rules, CHECKOUT, None),
+        import: scope_modes(&rules, IMPORT, None),
+        people,
     })
+}
+
+/// A mode as a request names it: a rule, or `inherit` for none.
+fn requested_mode(s: &str) -> Result<Option<crate::membership_automation::Mode>, ApiError> {
+    if s == INHERIT {
+        return Ok(None);
+    }
+    crate::membership_automation::Mode::parse(s)
+        .map(Some)
+        .ok_or_else(|| {
+            ApiError::BadRequest(format!(
+                "{s:?} is not a mode: automatic, shadow, off or inherit"
+            ))
+        })
+}
+
+/// Write a scope's two rules and audit the change from what it was.
+fn set_scope(
+    state: &AppState,
+    actor: Uuid,
+    scope: &str,
+    id: Option<Uuid>,
+    req: &ScopeModes,
+) -> Result<ScopeModes, ApiError> {
+    use crate::membership_automation::ChangeKind;
+    let (grant, removal) = (requested_mode(&req.grant)?, requested_mode(&req.removal)?);
+    let rules = state
+        .db
+        .membership_automation_rules()
+        .map_err(ApiError::from)?;
+    let before = scope_modes(&rules, scope, id);
+    for (kind, mode) in [(ChangeKind::Grant, grant), (ChangeKind::Removal, removal)] {
+        state
+            .db
+            .set_membership_automation(scope, id, kind, mode, actor)
+            .map_err(ApiError::from)?;
+    }
+    let rules = state
+        .db
+        .membership_automation_rules()
+        .map_err(ApiError::from)?;
+    let after = scope_modes(&rules, scope, id);
+    let log = NewAuditLog {
+        event_type: AuditEventType::MembershipAutomationChanged
+            .as_str()
+            .to_string(),
+        user_id: id,
+        actor_id: Some(actor),
+        event_data: serde_json::json!({
+            "scope": scope,
+            "from": before,
+            "to": after,
+        }),
+        ip_address: None,
+        user_agent: None,
+    };
+    if let Err(e) = state.db.create_audit_log(&log) {
+        tracing::error!("Failed to write membership automation audit: {e}");
+    }
+    Ok(after)
 }
 
 /// GET /api/admin/membership/automation
@@ -1447,45 +1589,109 @@ async fn admin_get_automation(
     Ok(Json(ApiResponse::success(automation_view(&state)?)))
 }
 
-/// PUT /api/admin/membership/automation -- set the mode for everyone, per
-/// kind. Both kinds are required, so a request says the whole policy.
+/// A scope's rules as PUT names them.
+#[derive(Debug, Deserialize)]
+pub struct SetScopeRequest {
+    /// `everyone`, `checkout` or `import`. A person's rules are set on the
+    /// person: PUT /users/{id}/automation.
+    pub scope: String,
+    #[serde(flatten)]
+    pub modes: ScopeModes,
+}
+
+/// PUT /api/admin/membership/automation -- set one group's rules.
 async fn admin_set_automation(
     admin: AdminUser,
     State(state): State<AppState>,
-    Json(req): Json<AutomationView>,
+    Json(req): Json<SetScopeRequest>,
 ) -> Result<Json<ApiResponse<AutomationView>>, ApiError> {
-    use crate::membership_automation::{ChangeKind, Mode};
     require_enabled(&state)?;
-    let parse = |s: &str| {
-        Mode::parse(s).ok_or_else(|| {
-            ApiError::BadRequest(format!("{s:?} is not a mode: automatic, shadow or off"))
-        })
+    let Some(scope) = crate::membership_automation::GROUPS
+        .into_iter()
+        .find(|g| *g == req.scope)
+    else {
+        return Err(ApiError::BadRequest(format!(
+            "{:?} is not a scope: everyone, checkout or import",
+            req.scope
+        )));
     };
-    let (grant, removal) = (parse(&req.grant)?, parse(&req.removal)?);
-    let before = automation_view(&state)?;
-    for (kind, mode) in [(ChangeKind::Grant, grant), (ChangeKind::Removal, removal)] {
-        state
-            .db
-            .set_membership_automation_for_everyone(kind, mode, admin.0.id)
-            .map_err(ApiError::from)?;
+    // Nothing is further out than everyone, so it has nothing to inherit.
+    if scope == crate::membership_automation::EVERYONE
+        && (req.modes.grant == INHERIT || req.modes.removal == INHERIT)
+    {
+        return Err(ApiError::BadRequest(
+            "everyone's rule cannot inherit: it is automatic, shadow or off".to_string(),
+        ));
     }
-    let after = automation_view(&state)?;
-    let log = NewAuditLog {
-        event_type: AuditEventType::MembershipAutomationChanged
-            .as_str()
-            .to_string(),
-        user_id: None,
-        actor_id: Some(admin.0.id),
-        event_data: serde_json::json!({
-            "scope": crate::membership_automation::EVERYONE,
-            "from": before,
-            "to": after,
-        }),
-        ip_address: None,
-        user_agent: None,
-    };
-    if let Err(e) = state.db.create_audit_log(&log) {
-        tracing::error!("Failed to write membership automation audit: {e}");
+    set_scope(&state, admin.0.id, scope, None, &req.modes)?;
+    Ok(Json(ApiResponse::success(automation_view(&state)?)))
+}
+
+/// One person's rules, how they arrived, and what applies to them.
+#[derive(Debug, Serialize)]
+pub struct PersonAutomationView {
+    /// `checkout`, `import`, or null for a member with no Stripe link.
+    pub arrival: Option<&'static str>,
+    /// Their own rules (`inherit` where they have none).
+    #[serde(flatten)]
+    pub modes: ScopeModes,
+    /// What the module does with each kind of change to them, all scopes
+    /// considered: `automatic`, `shadow` or `off`.
+    pub effective: ScopeModes,
+}
+
+fn person_automation(state: &AppState, id: Uuid) -> Result<PersonAutomationView, ApiError> {
+    use crate::membership_automation::{mode_for, ChangeKind, PERSON};
+    if state
+        .db
+        .find_user_by_id(id)
+        .map_err(ApiError::from)?
+        .is_none()
+    {
+        return Err(ApiError::NotFound("User not found".to_string()));
     }
-    Ok(Json(ApiResponse::success(after)))
+    let rules = state
+        .db
+        .membership_automation_rules()
+        .map_err(ApiError::from)?;
+    let arrival = state.db.member_arrival(id).map_err(ApiError::from)?;
+    let effective = |k| mode_for(&rules, id, arrival, k).as_str().to_string();
+    Ok(PersonAutomationView {
+        arrival,
+        modes: scope_modes(&rules, PERSON, Some(id)),
+        effective: ScopeModes {
+            grant: effective(ChangeKind::Grant),
+            removal: effective(ChangeKind::Removal),
+        },
+    })
+}
+
+/// GET /api/admin/membership/users/{id}/automation
+async fn admin_get_user_automation(
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ApiResponse<PersonAutomationView>>, ApiError> {
+    require_enabled(&state)?;
+    Ok(Json(ApiResponse::success(person_automation(&state, id)?)))
+}
+
+/// PUT /api/admin/membership/users/{id}/automation -- set or clear one
+/// person's rules. They beat every group's.
+async fn admin_set_user_automation(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<ScopeModes>,
+) -> Result<Json<ApiResponse<PersonAutomationView>>, ApiError> {
+    require_enabled(&state)?;
+    person_automation(&state, id)?;
+    set_scope(
+        &state,
+        admin.0.id,
+        crate::membership_automation::PERSON,
+        Some(id),
+        &req,
+    )?;
+    Ok(Json(ApiResponse::success(person_automation(&state, id)?)))
 }

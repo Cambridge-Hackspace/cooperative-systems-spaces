@@ -447,7 +447,12 @@ impl MembershipService {
         if origin == Origin::Admin {
             return Ok(true);
         }
-        let mode = mode_for(&self.db.membership_automation_rules()?, change.kind);
+        let mode = mode_for(
+            &self.db.membership_automation_rules()?,
+            uid,
+            self.db.member_arrival(uid)?,
+            change.kind,
+        );
         match mode {
             Mode::Automatic => {
                 self.db.settle_role_change(uid, &change.key)?;
@@ -926,15 +931,21 @@ impl MembershipService {
     /// move them to the plan that claims it, or, where it cannot be resolved,
     /// leave their plan alone and raise an alert naming the customer and the
     /// price. Never a guess. The caller has already credited the money.
+    ///
+    /// `paid` is what the payment came to, in minor units, where it is known:
+    /// a member brought over by the import who paid at least the default
+    /// plan's dues is on it whatever their legacy price
+    /// (`membership_prices::standard_for_import`).
     pub fn apply_stripe_price(
         &self,
         uid: Uuid,
         customer: &str,
         price: &str,
         quantity: i64,
+        paid: Option<i64>,
         source: &str,
     ) -> Result<(), DatabaseError> {
-        use crate::membership_prices::{price_decision, PriceDecision};
+        use crate::membership_prices::{price_decision, standard_for_import, PriceDecision};
         let Some(user) = self.db.find_user_by_id(uid)? else {
             return Ok(());
         };
@@ -949,7 +960,24 @@ impl MembershipService {
             "price": price,
             "quantity": quantity,
         });
-        match price_decision(&map, current.id, price, quantity, has_amount_override) {
+        let imported = self.db.member_arrival(uid)? == Some(crate::membership_automation::IMPORT);
+        let asked = price_decision(&map, current.id, price, quantity, has_amount_override);
+        let decision = standard_for_import(
+            asked.clone(),
+            imported,
+            current.is_default,
+            paid,
+            // The plan's terms, not its row: the default plan's dues are
+            // `[membership]`'s, and its own columns are ignored.
+            decimal_to_minor_units(&plan_terms(&current, &self.config.get_config().membership).due),
+        );
+        if decision != asked {
+            info!(
+                "membership: {source}: imported member {uid} paid {paid:?} at legacy price \
+                 {price} x{quantity}; taken as the standard dues"
+            );
+        }
+        match decision {
             PriceDecision::Keep => {}
             PriceDecision::Move(plan_id) => match self.db.membership_plan(plan_id)? {
                 Some(target) => {
@@ -1028,6 +1056,7 @@ impl MembershipService {
                                                     &customer,
                                                     price,
                                                     *qty,
+                                                    Some(inv.amount_paid),
                                                     "reconcile",
                                                 ) {
                                                     outcome.errors += 1;
