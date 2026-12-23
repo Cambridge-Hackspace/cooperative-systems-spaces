@@ -12,6 +12,7 @@
             <label for="tool_id">Tool:</label>
             <select id="tool_id" v-model="form.tool_id" class="form-control select" required>
               <option value="">Select a tool</option>
+              <option :value="SPACE">The space (onboarding)</option>
               <option v-for="tool in tools" :key="tool.id" :value="tool.id">
                 {{ tool.name }}
               </option>
@@ -162,6 +163,9 @@ const emit = defineEmits<{
   created: [step: TrainingStep]
 }>()
 
+// The select's value for the space's own course, which has no tool.
+const SPACE = '__space__'
+
 // State
 const loading = ref(false)
 const error = ref('')
@@ -191,7 +195,10 @@ const createStep = async () => {
     loading.value = true
     error.value = ''
 
-    const response = await trainingApi.createTrainingStep(form)
+    const { tool_id, ...rest } = form
+    const request: CreateTrainingStepRequest =
+      tool_id === SPACE ? { ...rest, course: 'space' } : { ...rest, tool_id, course: 'tool' }
+    const response = await trainingApi.createTrainingStep(request)
 
     if (response.success && response.data) {
       emit('created', response.data)

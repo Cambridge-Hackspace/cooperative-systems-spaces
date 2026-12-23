@@ -449,9 +449,11 @@ async fn the_offline_device_surface_is_exactly_this_narrow() {
     // and the automation modes, read and set at /api/admin/membership/automation.
     // 275 = 273 + cutover todo 5's two (both Admin): one person's automation
     // rules, read and set at /api/admin/membership/users/{id}/automation.
-    assert_eq!(jwt_routes, 275, "JWT-authenticated routes");
+    // 277 = 275 + #295's two (both Auth): the space's course, the caller's
+    // own at /api/training/space/overview/me and a member's at .../{user_id}.
+    assert_eq!(jwt_routes, 277, "JWT-authenticated routes");
     assert_eq!(CREDS.iter().filter(|c| c.shape_only).count(), 3);
-    assert_eq!(asserted_pairs(), 275 * 7 + (27 + 6) * 3);
+    assert_eq!(asserted_pairs(), 277 * 7 + (27 + 6) * 3);
 
     // And the rows that are *not* asserted here have somewhere to be. They are
     // the live-database tier's: a device or session token can only be rejected

@@ -10,6 +10,7 @@
             @change="loadTrainingSteps"
           >
             <option value="">All Tools</option>
+            <option :value="SPACE">Space onboarding</option>
             <option v-for="tool in tools" :key="tool.id" :value="tool.id">
               {{ tool.name }}
             </option>
@@ -147,6 +148,8 @@ const tools = ref<Tool[]>([])
 const loading = ref(false)
 const error = ref('')
 const searchQuery = ref('')
+// The filter's value for the space's own course (onboarding), which has no tool.
+const SPACE = '__space__'
 const selectedTool = ref('')
 const showCreateModal = ref(false)
 const editingStep = ref<TrainingStep | null>(null)
@@ -177,7 +180,8 @@ const loadTrainingSteps = async () => {
     error.value = ''
 
     const query: any = {}
-    if (selectedTool.value) query.tool_id = selectedTool.value
+    if (selectedTool.value === SPACE) query.course = 'space'
+    else if (selectedTool.value) query.tool_id = selectedTool.value
 
     const response = await trainingApi.getTrainingSteps(query)
 
@@ -211,7 +215,8 @@ const loadTrainingSteps = async () => {
   }
 }
 
-const getToolName = (toolId: string): string => {
+const getToolName = (toolId: string | null): string => {
+  if (toolId === null) return 'Space onboarding'
   const tool = tools.value.find((t) => t.id === toolId)
   return tool ? tool.name : 'Unknown Tool'
 }

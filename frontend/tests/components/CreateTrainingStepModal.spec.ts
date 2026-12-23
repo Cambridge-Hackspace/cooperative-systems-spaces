@@ -70,11 +70,12 @@ async function fillMinimum(w: ReturnType<typeof modal>) {
 }
 
 describe('the tool list', () => {
-  it('offers every tool plus an explicit prompt', () => {
+  it('offers the space, every tool and an explicit prompt', () => {
     const options = modal().find('#tool_id').findAll('option')
-    expect(options).toHaveLength(TOOLS.length + 1)
+    expect(options).toHaveLength(TOOLS.length + 2)
     expect(options[0].text()).toBe('Select a tool')
-    expect(options.slice(1).map((o) => o.text())).toEqual(['Lathe', 'Laser cutter'])
+    expect(options[1].text()).toBe('The space (onboarding)')
+    expect(options.slice(2).map((o) => o.text())).toEqual(['Lathe', 'Laser cutter'])
   })
 })
 
@@ -122,6 +123,7 @@ describe('submitting', () => {
     expect(createTrainingStep).toHaveBeenCalledTimes(1)
     const sent = createTrainingStep.mock.calls[0][0] as Record<string, unknown>
     expect(sent.tool_id).toBe('t1')
+    expect(sent.course).toBe('tool')
     expect(sent.step_name).toBe('Safety orientation')
     // `v-model.number`. Without the modifier this is the string "1", and the
     // server takes an integer — a mismatch the form cannot show.
@@ -129,6 +131,21 @@ describe('submitting', () => {
     expect(sent.is_active).toBe(true)
 
     expect(w.emitted('created')?.[0]).toEqual([created])
+  })
+
+  it('sends a space step with no tool at all', async () => {
+    // #295. The server refuses a space step that names a tool, so the select's
+    // stand-in value must not reach it as one.
+    createTrainingStep.mockResolvedValue({ success: true, data: { id: 'step-2' } })
+    const w = modal()
+    const space = w.find('#tool_id').findAll('option')[1].element as HTMLOptionElement
+    await w.find('#tool_id').setValue(space.value)
+    await w.find('#step_name').setValue('Sign the membership documents')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    const sent = createTrainingStep.mock.calls[0][0] as Record<string, unknown>
+    expect(sent.course).toBe('space')
+    expect('tool_id' in sent).toBe(false)
   })
 
   it('reports a refusal in the server’s own words', async () => {

@@ -39,6 +39,7 @@ function step(id: string, over: Partial<TrainingStep> = {}): TrainingStep {
   return {
     id,
     tool_id: '3f2a91b0-1111-2222-3333-444455556666',
+    course: 'tool',
     step_number: 1,
     step_name: `Step ${id}`,
     description: `Description for ${id}`,

@@ -27,6 +27,7 @@ import type {
   CertifyInstructorRequest,
   ToolTrainingOverview,
   TrainingQuery,
+  SpaceCourseOverview,
 } from '@/types'
 import { useAuthStore } from '@/stores/auth'
 
@@ -1341,6 +1342,16 @@ export const toolsApi = {
 // Training API functions
 export const trainingApi = {
   // === Training Steps ===
+
+  // The space's own course (onboarding): the caller's progress, or a member's
+  // for someone who may certify training.
+  getSpaceCourseOverview(userId?: string): Promise<ApiResponse<SpaceCourseOverview>> {
+    const path = userId ? `/training/space/overview/${userId}` : '/training/space/overview/me'
+    return apiClient.get<SpaceCourseOverview>(path).catch((error) => {
+      console.error('Error fetching the space course:', error)
+      return envelopeError(error, "Failed to load the space's course")
+    })
+  },
 
   // Get training steps
   getTrainingSteps(query?: TrainingQuery): Promise<ApiResponse<TrainingStep[]>> {

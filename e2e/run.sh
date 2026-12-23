@@ -1826,8 +1826,18 @@ stage_waivers() {
   run_node waivers.mjs >"${OUT}/logs/waivers.log" 2>&1 || true
   absorb_driver_cases || true
 
+  # #295: the space's own course (spacecourse.mjs). The database is the second
+  # oracle: the driver's two space steps belong to no tool, and the constraint
+  # tying course to tool is in place, so no step can be both or neither.
+  run_node spacecourse.mjs >"${OUT}/logs/spacecourse.log" 2>&1 || true
+  absorb_driver_cases || true
+  assert_eq "waivers/space-steps-belong-to-no-tool" "2 0" \
+    "$(sql_ro "SELECT count(*) || ' ' || count(tool_id) FROM training_steps WHERE course = 'space'" | tr -d '\n')"
+  assert_eq "waivers/course-and-tool-are-tied-by-the-database" "1" \
+    "$(sql_ro "SELECT count(*) FROM pg_constraint WHERE conname = 'training_steps_course_matches_tool' AND pg_get_constraintdef(oid) LIKE '%course%tool%tool_id IS NOT NULL%'" | tr -d ' ')"
+
   collect_server_log
-  emit_junit waivers "driver=waivers.mjs"
+  emit_junit waivers "driver=waivers.mjs spacecourse.mjs"
 }
 
 # ===========================================================================

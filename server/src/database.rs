@@ -2600,6 +2600,9 @@ impl DatabaseManager {
         if let Some(tool_id_filter) = query.tool_id {
             diesel_query = diesel_query.filter(tool_id.eq(tool_id_filter));
         }
+        if let Some(course_filter) = &query.course {
+            diesel_query = diesel_query.filter(course.eq(course_filter.clone()));
+        }
 
         let steps = diesel_query
             .order(step_number.asc())
@@ -3343,6 +3346,62 @@ impl DatabaseManager {
         }
 
         Ok(result)
+    }
+
+    /// The space's course (#295) with one member's progress on each step, and
+    /// the state it adds up to.
+    pub fn space_course_overview(
+        &self,
+        user_id_param: uuid::Uuid,
+    ) -> Result<crate::models::SpaceCourseOverview, DatabaseError> {
+        use crate::schema::{training_steps, user_training_progress};
+
+        let mut conn = self.get_connection()?;
+        let steps: Vec<crate::models::TrainingStep> = training_steps::table
+            .filter(training_steps::course.eq(crate::models::COURSE_SPACE))
+            .order(training_steps::step_number.asc())
+            .select(crate::models::TrainingStep::as_select())
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)?;
+        let step_ids: Vec<uuid::Uuid> = steps.iter().map(|s| s.id).collect();
+        let progress: Vec<crate::models::UserTrainingProgress> = user_training_progress::table
+            .filter(user_training_progress::user_id.eq(user_id_param))
+            .filter(user_training_progress::training_step_id.eq_any(&step_ids))
+            .select(crate::models::UserTrainingProgress::as_select())
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)?;
+        let tuples: Vec<_> = progress
+            .iter()
+            .map(|p| (p.training_step_id, p.status.clone(), p.expires_at))
+            .collect();
+        let state = crate::models::course_state(&step_ids, &tuples, chrono::Utc::now());
+        let steps = steps
+            .into_iter()
+            .map(|step| {
+                let user_progress = progress
+                    .iter()
+                    .find(|p| p.training_step_id == step.id)
+                    .cloned();
+                let instructor_required = step.requires_instructor();
+                crate::models::TrainingStepWithProgress {
+                    step,
+                    prerequisites: Vec::new(),
+                    user_progress,
+                    is_available: true,
+                    instructor_required,
+                }
+            })
+            .collect();
+        Ok(crate::models::SpaceCourseOverview { state, steps })
+    }
+
+    /// Whether a member has completed the space's course (#295): every step
+    /// completed and none expired. The one question onboarding (#294) asks.
+    pub fn onboarding_state(
+        &self,
+        user_id_param: uuid::Uuid,
+    ) -> Result<crate::models::OnboardingState, DatabaseError> {
+        Ok(self.space_course_overview(user_id_param)?.state)
     }
 
     /// Check if user can start a training step (no prerequisites - all steps available)

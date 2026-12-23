@@ -458,7 +458,7 @@ diesel::table! {
 
     training_steps (id) {
         id -> Uuid,
-        tool_id -> Uuid,
+        tool_id -> Nullable<Uuid>,
         step_number -> Int4,
         step_name -> Varchar,
         description -> Nullable<Text>,
@@ -471,6 +471,7 @@ diesel::table! {
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
         self_attestable -> Bool,
+        course -> Text,
     }
 }
 
