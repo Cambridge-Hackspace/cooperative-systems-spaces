@@ -70,6 +70,24 @@ background_color = "#ffffff"
 text_color = "#212529"
 dark_mode_enabled = true
 
+# #304: who the space is, as data. The third link is a `javascript:` URL on
+# purpose: /config/public must not pass it to the browser, and the pages stage
+# asserts that end to end. Names are fixture names, not any real space's.
+[branding]
+contact_email = "hello@space.example"
+
+[[branding.links]]
+label = "Events"
+url = "https://events.space.example/"
+
+[[branding.links]]
+label = "Not a link"
+url = "javascript:alert(1)"
+
+[[branding.links]]
+label = "Write to us"
+url = "mailto:hello@space.example"
+
 [stripe]
 publishable_key = "pk_test_e2e"
 secret_key = "e2e-stripe-secret"

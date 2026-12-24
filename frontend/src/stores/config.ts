@@ -91,6 +91,24 @@ export interface PublicAuthConfig {
   require_email_verification: boolean
 }
 
+/** One `[[branding.links]]` entry (#304). The server passes only http(s)/mailto. */
+export interface PublicBrandLink {
+  label: string
+  url: string
+}
+
+/** Who the space is (#304): contact details and links the space supplies. */
+export interface PublicBrandingConfig {
+  contact_email: string
+  links: PublicBrandLink[]
+}
+
+/** The parts of `[theme]` the SPA reads. Logo and favicon are branding assets. */
+export interface PublicThemeConfig {
+  logo_url?: string | null
+  favicon_url?: string | null
+}
+
 export interface PublicConfig {
   // Optional for the same reason as the flags below: a server older than this
   // change emits no auth block, and the login page must not offer recovery it
@@ -100,6 +118,10 @@ export interface PublicConfig {
   tools: PublicToolConfig
   site: PublicSiteConfig
   pages: PublicPagesConfig
+  // Optional: a server older than #304 sends neither, and the pages then show
+  // their neutral fallbacks and the name as a text wordmark.
+  theme?: PublicThemeConfig
+  branding?: PublicBrandingConfig
   // Feature flags surfaced from server config.toml. All default to false on
   // older servers that don't yet emit these blocks.
   doors?: PublicDoorsConfig
@@ -273,6 +295,20 @@ export const useConfigStore = defineStore('config', () => {
     return config.value?.site?.site_short_name || siteName()
   }
 
+  // #304: who the space is, as the space configured it. Empty means "leave it
+  // out", never a placeholder.
+  function contactEmail(): string {
+    return config.value?.branding?.contact_email?.trim() || ''
+  }
+
+  function brandLinks(): PublicBrandLink[] {
+    return config.value?.branding?.links ?? []
+  }
+
+  function logoUrl(): string {
+    return config.value?.theme?.logo_url?.trim() || ''
+  }
+
   // Name of the profile field that holds the user's RFID/NFC card id, if
   // the server has one configured. Shared between ToolGuard and door access.
   function cardIdField(): string | null {
@@ -301,6 +337,9 @@ export const useConfigStore = defineStore('config', () => {
     visitorsEnabled,
     siteName,
     siteShortName,
+    contactEmail,
+    brandLinks,
+    logoUrl,
     cardIdField,
   }
 })

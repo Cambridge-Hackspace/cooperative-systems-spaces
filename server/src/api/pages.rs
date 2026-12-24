@@ -62,6 +62,7 @@ pub fn pages_routes() -> Router<AppState> {
         .route("/page", get(list_site_pages))
         .route("/page/index", get(get_site_index))
         .route("/page/{*slug}", get(get_site_page))
+        .route("/page-asset/{*path}", get(get_site_asset))
         .route("/navigation", get(get_navigation))
 }
 
@@ -140,6 +141,36 @@ async fn list_site_pages(
 }
 
 /// Get the site index page
+/// An image from the site repository (#304), for pages that show one.
+///
+/// Public like the pages themselves. Everything that is not plainly an image
+/// file inside the checkout is a 404 -- the same answer as a missing file, so
+/// the route says nothing about what else the checkout holds. `nosniff` so a
+/// browser takes the declared image type at its word.
+async fn get_site_asset(
+    State(state): State<AppState>,
+    Path(path): Path<String>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let pages_service = state.pages_service.read().await;
+    match pages_service.get_site_asset(path.trim_start_matches('/')) {
+        Some((bytes, content_type)) => (
+            [
+                (axum::http::header::CONTENT_TYPE, content_type),
+                (axum::http::header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (axum::http::header::CACHE_CONTROL, "public, max-age=300"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "success": false, "error": "Asset not found" })),
+        )
+            .into_response(),
+    }
+}
+
 async fn get_site_index(
     State(state): State<AppState>,
 ) -> Result<Json<PageResponse>, (StatusCode, Json<serde_json::Value>)> {

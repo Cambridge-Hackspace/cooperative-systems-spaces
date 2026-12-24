@@ -58,7 +58,14 @@
           </ul>
         </div>
         <router-link to="/" class="btn btn-ghost">
-          <img src="/images/nav_logo.png" :alt="siteName" class="h-10 w-auto" />
+          <img
+            v-if="logoSrc"
+            :src="logoSrc"
+            :alt="siteName"
+            class="h-10 w-auto"
+            @error="logoFailed = true"
+          />
+          <span v-else class="text-lg font-bold">{{ siteName }}</span>
         </router-link>
       </div>
 
@@ -382,6 +389,23 @@ const canSeeAlerts = computed(() => authStore.hasPermission('alerts.view'))
 // Organization display name, configurable via server config. Falls back to the
 // historical label until the config loads, so the header/footer never flash empty.
 const siteName = computed(() => configStore.siteName())
+
+// #304: the space's logo is the space's, not the bundle's. `theme.logo_url`
+// when the space set one; otherwise `images/logo.png` from its site-pages
+// repository if it has one; otherwise (or if the image fails to load) the
+// name as a text wordmark -- never a broken image and never another space's.
+const SITE_REPO_LOGO = '/api/pages/page-asset/images/logo.png'
+const logoFailed = ref(false)
+const logoSrc = computed(() => {
+  if (logoFailed.value) return ''
+  return configStore.logoUrl() || (configStore.config?.pages?.site_enabled ? SITE_REPO_LOGO : '')
+})
+watch(
+  () => configStore.logoUrl(),
+  () => {
+    logoFailed.value = false
+  }
+)
 
 // `tests/unit/config-store.spec.ts` asserts the two links are decided
 // independently.

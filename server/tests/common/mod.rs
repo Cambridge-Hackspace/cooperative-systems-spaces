@@ -267,6 +267,7 @@ pub const ROUTES: &[R] = &[
     R("GET", "/api/pages/page", Guard::Public), // pages::list_site_pages
     R("GET", "/api/pages/page/index", Guard::Public), // pages::get_site_index
     R("GET", "/api/pages/page/some/slug", Guard::Public), // pages::get_site_page
+    R("GET", "/api/pages/page-asset/some/slug", Guard::Public), // pages::get_site_asset (#304)
     R("GET", "/api/pages/wiki", Guard::Public), // pages::list_wiki_pages
     R("GET", "/api/pages/wiki/some/slug", Guard::Public), // pages::get_wiki_page
     R("GET", "/api/places", Guard::Auth), // places::list_places_member

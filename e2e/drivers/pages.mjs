@@ -215,6 +215,29 @@ async function replacedFixture() {
   assertEq('pages/a-page-the-replacement-dropped-is-not-found', 404, gone.status)
 }
 
+// #304: who the space is reaches the browser as data, filtered. The stack
+// config's branding block carries a `javascript:` link on purpose.
+//
+// What this does NOT prove: serving a real image from a site repository. The
+// stack keeps `site_repo` null on purpose (the null case is covered here), so
+// the asset route's file rules are proved by server/src/pages.rs's
+// site_asset_tests against real directories, symlinks included, and only its
+// "no repository" answer is asserted over HTTP.
+async function branding() {
+  const res = await GET('/api/config/public')
+  const b = (res.json?.data ?? res.json)?.branding
+  assertEq('branding/contact-email-is-served', 'hello@space.example', b?.contact_email)
+  assertEq(
+    'branding/only-web-and-mail-links-reach-the-browser-in-order',
+    JSON.stringify(['Events', 'Write to us']),
+    JSON.stringify((b?.links ?? []).map((l) => l.label))
+  )
+  const asset = await GET('/api/pages/page-asset/images/logo.png')
+  assertEq('branding/no-site-repository-means-no-asset', 404, asset.status)
+  const page = await GET('/api/pages/page/about')
+  assertEq('branding/a-space-page-that-does-not-exist-is-a-404', 404, page.status)
+}
+
 main(async () => {
   // `replaced` runs against generation 2 of the fixture; anything else is the
   // first phase, against generation 1 as bring-up built it.
@@ -223,4 +246,5 @@ main(async () => {
     return
   }
   await initialFixture()
+  await branding()
 })

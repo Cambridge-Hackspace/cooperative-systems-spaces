@@ -60,6 +60,29 @@ pub struct PublicThemeConfig {
     pub dark_mode_enabled: bool,
 }
 
+/// `[branding]` as the SPA sees it (#304). Only links with an http(s) URL or
+/// a mailto are passed on: the SPA renders them as anchors, and a
+/// `javascript:` URL in a config file is not something to hand a browser.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicBrandingConfig {
+    pub contact_email: String,
+    pub links: Vec<crate::config::BrandLink>,
+}
+
+fn public_brand_links(links: &[crate::config::BrandLink]) -> Vec<crate::config::BrandLink> {
+    links
+        .iter()
+        .filter(|l| {
+            let u = l.url.trim().to_ascii_lowercase();
+            !l.label.trim().is_empty()
+                && (u.starts_with("https://")
+                    || u.starts_with("http://")
+                    || u.starts_with("mailto:"))
+        })
+        .cloned()
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PublicDoorsConfig {
     pub enabled: bool,
@@ -146,6 +169,7 @@ pub struct PublicConfig {
     pub site: PublicSiteConfig,
     pub pages: PublicPagesConfig,
     pub theme: PublicThemeConfig,
+    pub branding: PublicBrandingConfig,
     pub doors: PublicDoorsConfig,
     pub calendar: PublicCalendarConfig,
     pub toolguard: PublicToolGuardConfig,
@@ -199,6 +223,10 @@ fn build_public_config(state: &AppState) -> PublicConfig {
             logo_url: config.theme.logo_url.clone(),
             favicon_url: config.theme.favicon_url.clone(),
             dark_mode_enabled: config.theme.dark_mode_enabled,
+        },
+        branding: PublicBrandingConfig {
+            contact_email: config.branding.contact_email.trim().to_string(),
+            links: public_brand_links(&config.branding.links),
         },
         doors: PublicDoorsConfig {
             enabled: config.door.enabled,
@@ -264,4 +292,48 @@ async fn get_public_config(
     State(state): State<AppState>,
 ) -> Result<Json<ApiResponse<PublicConfig>>, ApiError> {
     Ok(Json(ApiResponse::success(build_public_config(&state))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::public_brand_links;
+    use crate::config::BrandLink;
+
+    fn link(label: &str, url: &str) -> BrandLink {
+        BrandLink {
+            label: label.to_string(),
+            url: url.to_string(),
+        }
+    }
+
+    #[test]
+    fn only_web_and_mail_links_reach_the_browser_in_their_order() {
+        let given = vec![
+            link("Events", "https://example.org/events"),
+            link("Script", "javascript:alert(1)"),
+            link("Shouting", "  JavaScript:alert(1)"),
+            link("Mail", "mailto:hello@example.org"),
+            link("", "https://example.org/unlabelled"),
+            link("Data", "data:text/html,hi"),
+            link("Plain", "http://example.org/"),
+            link("Relative", "/somewhere"),
+        ];
+        let kept: Vec<String> = public_brand_links(&given)
+            .into_iter()
+            .map(|l| l.label)
+            .collect();
+        assert_eq!(kept, vec!["Events", "Mail", "Plain"]);
+    }
+
+    #[test]
+    fn an_absent_branding_block_parses_to_nothing_shown() {
+        let cfg: crate::config::BrandingConfig = toml::from_str("").unwrap();
+        assert!(cfg.contact_email.is_empty());
+        assert!(cfg.links.is_empty());
+        let cfg: crate::config::BrandingConfig = toml::from_str(
+            "contact_email = \"a@b.c\"\n[[links]]\nlabel = \"Events\"\nurl = \"https://e.example\"\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.links, vec![link("Events", "https://e.example")]);
+    }
 }
