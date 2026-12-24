@@ -112,10 +112,7 @@ const toolsWithTraining = ref<Set<string>>(new Set()) // Track which tools have 
 const trainingOverviews = ref<Map<string, any>>(new Map()) // Cache training data
 
 // Computed
-const canManageTools = computed(() => {
-  const userRole = auth.user?.role?.toLowerCase()
-  return userRole === 'staff' || userRole === 'admin'
-})
+const canManageTools = computed(() => auth.isStaff) // staff access, not a role name (#301)
 
 const categories: ToolCategory[] = [
   ToolCategory.Saw,

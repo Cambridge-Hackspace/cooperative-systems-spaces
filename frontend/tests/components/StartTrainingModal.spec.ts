@@ -23,20 +23,38 @@ import { flushPromises, mount } from '@vue/test-utils'
 
 // `vi.hoisted` and direct references, not forwarding arrows -- `vi.mock` is
 // hoisted above every top-level `const`, and a forwarding wrapper returns `any`.
-const mocks = vi.hoisted(() => ({ startTrainingSession: vi.fn(), getAllUsers: vi.fn() }))
+const mocks = vi.hoisted(() => ({
+  startTrainingSession: vi.fn(),
+  getAllUsers: vi.fn(),
+  tiers: vi.fn(),
+}))
 const startTrainingSession = mocks.startTrainingSession
 const getAllUsers = mocks.getAllUsers
 
 vi.mock('@/utils/api', () => ({
   trainingApi: { startTrainingSession: mocks.startTrainingSession },
   userApi: { getAllUsers: mocks.getAllUsers },
+  rolesApi: { tiers: mocks.tiers },
 }))
 
+import { createPinia, setActivePinia } from 'pinia'
+import type { Tier } from '@/types'
+
+/** The seed's tiers, renamed where it proves the point (#301): an instructor
+ *  is anyone whose tier carries staff access, whatever it is called. */
+const TIERS: Tier[] = [
+  { name: 'guest', display_name: null, level: 10, member: false, staff: false, admin: false },
+  { name: 'historical', display_name: null, level: 20, member: false, staff: false, admin: false },
+  { name: 'active', display_name: null, level: 30, member: true, staff: false, admin: false },
+  { name: 'crew', display_name: null, level: 40, member: true, staff: true, admin: false },
+  { name: 'admin', display_name: null, level: 50, member: true, staff: true, admin: true },
+]
+
 import StartTrainingModal from '@/components/StartTrainingModal.vue'
-import { UserRole, type User } from '@/types'
+import { type User } from '@/types'
 import { AssessmentType, type TrainingStep } from '@/types/training'
 
-function user(id: string, role: UserRole, over: Partial<User> = {}): User {
+function user(id: string, role: string, over: Partial<User> = {}): User {
   return {
     id,
     username: `u-${id}`,
@@ -52,7 +70,7 @@ function user(id: string, role: UserRole, over: Partial<User> = {}): User {
   }
 }
 
-const TRAINEE = user('trainee', UserRole.Active)
+const TRAINEE = user('trainee', 'active')
 
 function step(over: Partial<TrainingStep> = {}): TrainingStep {
   return {
@@ -74,6 +92,9 @@ function step(over: Partial<TrainingStep> = {}): TrainingStep {
 }
 
 beforeEach(() => {
+  setActivePinia(createPinia())
+  mocks.tiers.mockReset()
+  mocks.tiers.mockResolvedValue({ success: true, data: TIERS })
   startTrainingSession.mockReset()
   getAllUsers.mockReset()
   // Every test mounts, and mounting fetches the roster. A default keeps each
@@ -140,11 +161,11 @@ describe('what the step summary shows', () => {
 
 describe('who is offered as an instructor', () => {
   it('offers staff and admins and nobody else', async () => {
-    // Exhaustive over UserRole: one user per role, and the assertion names
-    // exactly which roles may appear. A new role defaults to "not an
-    // instructor" here, and this test is where that decision has to be made
-    // again rather than inherited by accident.
-    const everyone = Object.values(UserRole).map((role) => user(role, role))
+    // Exhaustive over the tiers: one user per tier, plus one holding a name
+    // that is not a tier. The staff tier is called "crew" here, so a
+    // component that still matched the name "staff" would offer nobody but
+    // the admin.
+    const everyone = [...TIERS.map((t) => user(t.name, t.name)), user('staff', 'staff')]
     getAllUsers.mockResolvedValue({ success: true, data: { items: everyone } })
 
     const w = await modal()
@@ -153,7 +174,7 @@ describe('who is offered as an instructor', () => {
       .map((o) => o.attributes('value'))
       .filter((v) => v !== '')
 
-    expect(offered.sort()).toEqual([UserRole.Admin, UserRole.Staff].sort())
+    expect(offered.sort()).toEqual(['admin', 'crew'].sort())
   })
 
   it('labels an instructor by full name, falling back to the username', async () => {
@@ -161,8 +182,8 @@ describe('who is offered as an instructor', () => {
       success: true,
       data: {
         items: [
-          user('a', UserRole.Staff, { full_name: 'Ada Lovelace' }),
-          user('b', UserRole.Admin, { full_name: '', username: 'grace' }),
+          user('a', 'crew', { full_name: 'Ada Lovelace' }),
+          user('b', 'admin', { full_name: '', username: 'grace' }),
         ],
       },
     })
@@ -260,7 +281,7 @@ describe('what the form sends', () => {
     // against an empty dropdown.
     getAllUsers.mockResolvedValue({
       success: true,
-      data: { items: [user('inst-1', UserRole.Staff)] },
+      data: { items: [user('inst-1', 'crew')] },
     })
     startTrainingSession.mockResolvedValue({ success: true })
     const w = await modal()
@@ -299,7 +320,7 @@ describe('what the form sends', () => {
   it('sends the chosen instructor and the notes', async () => {
     getAllUsers.mockResolvedValue({
       success: true,
-      data: { items: [user('inst', UserRole.Staff)] },
+      data: { items: [user('inst', 'crew')] },
     })
     startTrainingSession.mockResolvedValue({ success: true })
     const w = await modal()

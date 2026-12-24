@@ -49,7 +49,9 @@ const BUDGET: &[(&str, usize)] = &[
     // `users::change_own_password` is one of the three already counted here.
     // Every database error on the reset path goes through `ApiError::from_db`,
     // which keeps the classification.
-    ("auth.rs", 4),
+    // +1 (#301): registration with no tier in the roles table to give the new
+    // account is a deployment fault, not the caller's -- a genuine 500.
+    ("auth.rs", 5),
     ("calendar.rs", 0),
     // 0 -> 3 with the #108 masked-read response. The list/issue/disable/release
     // handlers still propagate every DatabaseError with `?`, so a duplicate code

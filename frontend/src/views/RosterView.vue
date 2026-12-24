@@ -162,86 +162,19 @@
         </div>
       </div>
 
-      <!-- Role Distribution Stats -->
+      <!-- How many hold each tier: one card per tier the server lists (#301) -->
       <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4 mb-6">
-        <div class="stat bg-base-100 shadow rounded-lg">
-          <div class="stat-figure text-info">
-            <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"
-              />
-            </svg>
+        <div
+          v-for="tier in tiersStore.tiers"
+          :key="tier.name"
+          class="stat bg-base-100 shadow rounded-lg"
+          :data-tier="tier.name"
+        >
+          <div class="stat-title">{{ tiersStore.label(tier.name) }}</div>
+          <div class="stat-value" :class="statTextClass(tier.name)">
+            {{ roleStats[tier.name] ?? 0 }}
           </div>
-          <div class="stat-title">Guests</div>
-          <div class="stat-value text-info">{{ roleStats.guest }}</div>
-          <div class="stat-desc">Logged in, not members</div>
-        </div>
-
-        <div class="stat bg-base-100 shadow rounded-lg">
-          <div class="stat-figure text-neutral">
-            <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"
-              />
-            </svg>
-          </div>
-          <div class="stat-title">Historical</div>
-          <div class="stat-value text-neutral">{{ roleStats.historical }}</div>
-          <div class="stat-desc">Lapsed members</div>
-        </div>
-
-        <div class="stat bg-base-100 shadow rounded-lg">
-          <div class="stat-figure text-success">
-            <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-              />
-            </svg>
-          </div>
-          <div class="stat-title">Active</div>
-          <div class="stat-value text-success">{{ roleStats.active }}</div>
-          <div class="stat-desc">Current members</div>
-        </div>
-
-        <div class="stat bg-base-100 shadow rounded-lg">
-          <div class="stat-figure text-warning">
-            <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M12 9v3m0 0v3m0-3h3m-3 0H9m12 0a9 9 0 11-18 0 9 9 0 0118 0z"
-              />
-            </svg>
-          </div>
-          <div class="stat-title">Staff</div>
-          <div class="stat-value text-warning">{{ roleStats.staff }}</div>
-          <div class="stat-desc">Staff members</div>
-        </div>
-
-        <div class="stat bg-base-100 shadow rounded-lg">
-          <div class="stat-figure text-error">
-            <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M5.121 17.804A13.937 13.937 0 0112 16c2.5 0 4.847.655 6.879 1.804M15 10a3 3 0 11-6 0 3 3 0 016 0zm6 2a9 9 0 11-18 0 9 9 0 0118 0z"
-              />
-            </svg>
-          </div>
-          <div class="stat-title">Admins</div>
-          <div class="stat-value text-error">{{ roleStats.admin }}</div>
-          <div class="stat-desc">Administrators</div>
+          <div class="stat-desc">{{ tierMeaning(tier) }}</div>
         </div>
       </div>
 
@@ -260,8 +193,8 @@ import { useAuthStore } from '@/stores/auth'
 import { userApi } from '@/utils/api'
 import RosterTable from '@/components/RosterTable.vue'
 import DuplicateCandidates from '@/components/DuplicateCandidates.vue'
-import type { User } from '@/types'
-import { UserRole } from '@/types'
+import type { Tier, User } from '@/types'
+import { useTiersStore } from '@/stores/tiers'
 
 // Store
 const authStore = useAuthStore()
@@ -270,13 +203,17 @@ const authStore = useAuthStore()
 const successMessage = ref<string | null>(null)
 const errorMessage = ref<string | null>(null)
 const isRefreshing = ref(false)
-const roleStats = ref({
-  guest: 0,
-  historical: 0,
-  active: 0,
-  staff: 0,
-  admin: 0,
-})
+const tiersStore = useTiersStore()
+/** Members per tier name. */
+const roleStats = ref<Record<string, number>>({})
+
+/** The stat's colour, from the same meaning as the roster's badge. */
+const statTextClass = (name: string): string =>
+  tiersStore.badgeClass(name).replace('badge-ghost', 'text-base-content').replace('badge-', 'text-')
+
+/** What the tier gives, said from what it carries. */
+const tierMeaning = (tier: Tier): string =>
+  tier.admin ? 'Administrators' : tier.staff ? 'Staff' : tier.member ? 'Members' : 'Not members'
 
 // Template refs
 const rosterTable = ref<InstanceType<typeof RosterTable> | null>(null)
@@ -344,13 +281,9 @@ const loadRoleStats = async () => {
 
     if (response.success && response.data) {
       const users = response.data.items
-      roleStats.value = {
-        guest: users.filter((u: User) => u.role === UserRole.Guest).length,
-        historical: users.filter((u: User) => u.role === UserRole.Historical).length,
-        active: users.filter((u: User) => u.role === UserRole.Active).length,
-        staff: users.filter((u: User) => u.role === UserRole.Staff).length,
-        admin: users.filter((u: User) => u.role === UserRole.Admin).length,
-      }
+      const counts: Record<string, number> = {}
+      for (const u of users as User[]) counts[u.role] = (counts[u.role] ?? 0) + 1
+      roleStats.value = counts
     }
   } catch (error) {
     // Silently fail for stats - not critical
@@ -362,6 +295,7 @@ const loadRoleStats = async () => {
 onMounted(() => {
   if (canAccessRoster.value) {
     void loadRoleStats()
+    void tiersStore.load()
   }
 })
 </script>

@@ -551,12 +551,10 @@ impl MembershipService {
                 return self.stale(id, format!("their tier is now {now}"));
             }
             let to = p.to_role.as_deref().unwrap_or_default();
-            let ceiling = graph
-                .level_of_name(crate::models::role::ACTIVE)
-                .unwrap_or(0);
-            match graph.level_of_name(to) {
-                Some(level) if level <= ceiling => {}
-                _ => return Err(ApplyError::Refused(format!("{to:?} is above active"))),
+            // A tier billing may give (#301): never staff or admin, never
+            // above the member tier, whatever either is called.
+            if let Some(why) = crate::membership_plans::billing_tier_error(&graph, to) {
+                return Err(ApplyError::Refused(why));
             }
             self.claim(id, actor)?;
             if let Err(e) = self.write_tier(p.user_id, &change, Some((id, actor))) {

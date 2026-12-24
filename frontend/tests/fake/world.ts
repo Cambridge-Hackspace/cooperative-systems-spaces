@@ -35,7 +35,7 @@
 
 // Relative, not aliased: this module is reachable from the Vite plugin, which
 // Node evaluates before the `@/` alias exists.
-import { ProfileFieldType, UserRole, type ProfileField, type User } from '../../src/types'
+import { ProfileFieldType, type ProfileField, type User } from '../../src/types'
 
 export type Injection = 'failNext' | 'abortNext' | 'hangNext' | 'malformNext'
 
@@ -91,7 +91,7 @@ function user(over: Partial<User> = {}): User {
     email: 'member@fake.invalid',
     full_name: 'A Member',
     is_active: true,
-    role: UserRole.Active,
+    role: 'active',
     created_at: '2026-01-01T00:00:00Z',
     updated_at: '2026-01-01T00:00:00Z',
     mfa_enrolled_at: null,
@@ -134,13 +134,13 @@ export class World {
 
   reset() {
     this.users = [
-      user({ id: 'admin-1', username: 'ada', email: 'ada@fake.invalid', role: UserRole.Admin }),
+      user({ id: 'admin-1', username: 'ada', email: 'ada@fake.invalid', role: 'admin' }),
       user({ id: 'member-1', username: 'grace', email: 'grace@fake.invalid' }),
       user({
         id: 'newbie-1',
         username: 'alan',
         email: 'alan@fake.invalid',
-        role: UserRole.Guest,
+        role: 'guest',
       }),
       // The only user in the world with a second factor. Without one, the
       // browser tier never takes the challenge branch of `/auth/login` --

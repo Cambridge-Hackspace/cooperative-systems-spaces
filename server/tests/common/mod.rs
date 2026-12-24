@@ -61,6 +61,7 @@ impl R {
 /// Every method × path the API router registers.
 pub const ROUTES: &[R] = &[
     R("GET", "/api/admin/audit-logs", Guard::Admin), // admin::get_audit_logs
+    R("GET", "/api/roles/tiers", Guard::Auth), // rbac_admin::list_tiers (#301)
     R("GET", "/api/admin/rbac", Guard::Admin), // rbac_admin::get_rbac
     R("POST", "/api/admin/rbac/roles", Guard::Admin), // rbac_admin::create_role
     R("PATCH", "/api/admin/rbac/roles/00000000-0000-4000-8000-000000000001", Guard::Admin), // rbac_admin::update_role

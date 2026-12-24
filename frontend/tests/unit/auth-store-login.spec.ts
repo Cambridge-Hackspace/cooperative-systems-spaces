@@ -31,14 +31,14 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/utils/api', () => ({ apiClient: mocks }))
 
 import { useAuthStore } from '@/stores/auth'
-import { UserRole, type User, type MfaChallenge } from '@/types'
+import { type User, type MfaChallenge } from '@/types'
 
 const USER: User = {
   id: 'u1',
   username: 'ada',
   email: 'ada@example.invalid',
   full_name: 'Ada Lovelace',
-  role: UserRole.Active,
+  role: 'active',
   is_active: true,
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
@@ -98,7 +98,7 @@ describe('a password that is not enough on its own', () => {
     expect(auth.isAdmin).toBe(false)
     expect(auth.isStaff).toBe(false)
     expect(auth.isMember).toBe(false)
-    expect(auth.hasRole(UserRole.Active)).toBe(false)
+    expect(auth.permissions).toEqual([])
   })
 
   it('carries the methods and the token the challenge form needs', async () => {
@@ -219,13 +219,52 @@ describe('a login that fails', () => {
   })
 })
 
+// #301: the access getters and the route guard read permissions, so signing in
+// is not finished until /auth/me has said what they are -- on either path.
+describe('permissions are part of signing in', () => {
+  it('a password sign-in loads them', async () => {
+    mocks.post.mockResolvedValue({ success: true, data: { token: 't', user: USER, expires_in: 1 } })
+    mocks.get.mockResolvedValue({
+      success: true,
+      data: { ...USER, roles: ['crew'], permissions: ['member.access', 'staff.access'] },
+    })
+    const auth = useAuthStore()
+    expect(await auth.login({ username_or_email: 'ada', password: 'pw' })).toBe('ok')
+
+    expect(mocks.get).toHaveBeenCalledWith('/auth/me')
+    expect([auth.isAdmin, auth.isStaff, auth.isMember]).toEqual([false, true, true])
+  })
+
+  it('a second factor loads them', async () => {
+    mocks.get.mockResolvedValue({
+      success: true,
+      data: { ...USER, permissions: ['member.access'] },
+    })
+    const auth = useAuthStore()
+    await auth.completeMfa({ token: 't', user: USER, expires_in: 1 })
+
+    expect(mocks.get).toHaveBeenCalledWith('/auth/me')
+    expect(auth.isMember).toBe(true)
+  })
+
+  it('a failed /auth/me leaves every gate closed', async () => {
+    mocks.post.mockResolvedValue({ success: true, data: { token: 't', user: USER, expires_in: 1 } })
+    mocks.get.mockRejectedValue(new Error('network'))
+    const auth = useAuthStore()
+    await auth.login({ username_or_email: 'ada', password: 'pw' })
+
+    expect(auth.isAuthenticated).toBe(true)
+    expect([auth.isAdmin, auth.isStaff, auth.isMember]).toEqual([false, false, false])
+  })
+})
+
 describe('completing the second factor', () => {
   it('signs the user in with what /verify returned', async () => {
     const auth = useAuthStore()
     mocks.post.mockResolvedValue({ success: true, data: CHALLENGE })
     await auth.login({ username_or_email: 'ada', password: 'pw' })
 
-    auth.completeMfa({ token: 'jwt-after-mfa', user: USER, expires_in: 86400 })
+    await auth.completeMfa({ token: 'jwt-after-mfa', user: USER, expires_in: 86400 })
 
     // #135: /verify set the httpOnly cookie; the store keeps only the user and
     // never writes the token to JS-readable storage.
@@ -235,12 +274,12 @@ describe('completing the second factor', () => {
     expect(auth.pendingMfa, 'the spent challenge must not linger').toBeNull()
   })
 
-  it('carries the enrollment demand through the second factor too', () => {
+  it('carries the enrollment demand through the second factor too', async () => {
     // A user whose role newly requires MFA but who logged in with a passkey
     // they already had: the server still says enroll, and the redirect after
     // /verify is the only place that is read.
     const auth = useAuthStore()
-    auth.completeMfa({
+    await auth.completeMfa({
       token: 't',
       user: USER,
       expires_in: 1,

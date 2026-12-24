@@ -248,6 +248,16 @@ fn capture_level(part: &str) -> Option<i64> {
     assign_pos(part, "level").and_then(|k| int_at(part, k))
 }
 
+/// `level = level * N` in a SET clause: every role it touches is rescaled
+/// (#301 spreads the ladder out by ten). `None` for any other assignment.
+fn capture_level_scale(part: &str) -> Option<i64> {
+    let k = assign_pos(part, "level")?;
+    let rest = part[k..].trim_start().to_lowercase();
+    let rest = rest.strip_prefix("level")?.trim_start();
+    let rest = rest.strip_prefix('*')?.trim_start();
+    int_at(rest, 0)
+}
+
 /// A tiny, ordered interpreter over the RBAC-relevant migration statements.
 ///
 /// It replays INSERT/UPDATE/DELETE against `roles`, `role_permissions` and
@@ -404,7 +414,18 @@ fn parse_seed(
                 Some(w) => (&raw[..w], &raw[w..]),
                 None => (raw, ""),
             };
-            if let Some(target) = capture_name(where_part) {
+            if let Some(factor) = capture_level_scale(set_part) {
+                // A rescale names no single role: with no WHERE it is every
+                // role; one with a WHERE is not a shape the seed uses, so it
+                // is refused rather than misread.
+                assert!(
+                    where_part.is_empty(),
+                    "a scoped level rescale is not interpreted: {raw}"
+                );
+                for lvl in l.level.values_mut() {
+                    *lvl *= factor;
+                }
+            } else if let Some(target) = capture_name(where_part) {
                 let new_name = capture_name(set_part);
                 let new_level = capture_level(set_part);
                 l.update_role(&target, new_name.as_deref(), new_level);
@@ -442,15 +463,16 @@ fn seed_reproduces_the_tier_ladder() {
     let sql = seed_sql();
     let (levels, own, edges) = parse_seed(&sql);
 
-    // Anti-vacuity: the five tier roles with their #77 ladder levels. `guest`
-    // (1) is the signed-in baseline that replaced `newbie`/`unknown`;
-    // `historical` (2) is a lapsed member; `active` (3) holds member.access.
+    // Anti-vacuity: the five tier roles with their #77 ladder levels, spread
+    // out by ten in #301 so a tier can sit between two. `guest` (10) is the
+    // signed-in baseline that replaced `newbie`/`unknown`; `historical` (20)
+    // is a lapsed member; `active` (30) holds member.access.
     let expected_levels: HashMap<&str, i64> = [
-        ("guest", 1),
-        ("historical", 2),
-        ("active", 3),
-        ("staff", 4),
-        ("admin", 5),
+        ("guest", 10),
+        ("historical", 20),
+        ("active", 30),
+        ("staff", 40),
+        ("admin", 50),
     ]
     .into_iter()
     .collect();

@@ -66,6 +66,9 @@
 import { ref, onMounted } from 'vue'
 import { trainingApi, userApi } from '../utils/api'
 import type { TrainingStep, StartTrainingRequest, AssessmentType, User } from '../types'
+import { useTiersStore } from '@/stores/tiers'
+
+const tiersStore = useTiersStore()
 
 interface Props {
   step: TrainingStep
@@ -94,14 +97,15 @@ const form = ref<StartTrainingRequest>({
 const loadInstructors = async () => {
   try {
     // In a real implementation, you'd have an endpoint to get certified instructors
-    // For now, we'll get staff/admin users as potential instructors
-    const response = await userApi.getAllUsers()
+    // For now, we'll get staff/admin users as potential instructors: those whose
+    // tier carries staff access, whatever it is called (#301).
+    const [response] = await Promise.all([userApi.getAllUsers(), tiersStore.load()])
 
     if (response.success && response.data?.items) {
-      availableInstructors.value = response.data.items.filter((user: User) => {
-        const role = user.role?.toLowerCase()
-        return role === 'staff' || role === 'admin'
-      })
+      const staffTiers = new Set(tiersStore.tiers.filter((t) => t.staff).map((t) => t.name))
+      availableInstructors.value = response.data.items.filter((user: User) =>
+        staffTiers.has(user.role)
+      )
     }
   } catch (err) {
     console.error('Error loading instructors:', err)

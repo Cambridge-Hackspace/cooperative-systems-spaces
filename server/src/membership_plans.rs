@@ -118,9 +118,11 @@ pub fn plan_terms(plan: &MembershipPlan, cfg: &MembershipConfig) -> PlanTerms {
 /// one of the three, and the lapsed role is a tier strictly below the plan's
 /// member role, so a lapse always takes something away.
 ///
-/// The member role (#271) is a tier no higher than `active`: paying dues never
-/// makes anyone staff or an admin, whatever a plan is edited to say.
+/// The member role (#271) is a tier no higher than the member tier: paying
+/// dues never makes anyone staff or an admin, whatever a plan is edited to
+/// say. See [`membership_roles_error`].
 pub fn plan_fields_error(
+    graph: &crate::rbac::RoleGraph,
     name: &str,
     due_amount: &str,
     due_period: &str,
@@ -157,30 +159,72 @@ pub fn plan_fields_error(
             "due_period {due_period:?} must be monthly, quarterly or yearly"
         ));
     }
-    let member_rank = match crate::models::role::tier_rank(member_role) {
-        None => return Some(format!("member_role {member_role:?} is not a tier role")),
-        Some(rank) if rank > BILLING_CEILING_RANK => {
-            return Some(format!(
-                "member_role {member_role:?} is above active; dues never grant staff or admin"
-            ))
-        }
-        Some(rank) => rank,
+    membership_roles_error(graph, member_role, lapsed_role)
+}
+
+/// The member tier (#301): the lowest tier carrying "member.access", found by
+/// what it carries rather than what it is called. It is billing's ceiling.
+pub fn member_tier(graph: &crate::rbac::RoleGraph) -> Option<String> {
+    graph.lowest_tier_with("member.access")
+}
+
+/// Why billing may not make `role` someone's tier, or `None` (#301).
+///
+/// Paying dues never makes anyone staff or an admin: the role is a tier,
+/// carries neither "staff.access" nor "admin.access", and ranks no higher
+/// than the member tier. Applied to a plan when it is saved, to
+/// `[membership]` at boot and on reload, and to a proposed tier change when
+/// it is applied.
+pub fn billing_tier_error(graph: &crate::rbac::RoleGraph, role: &str) -> Option<String> {
+    let Some(level) = graph.level_of_name(role) else {
+        return Some(format!("no role named {role:?}"));
     };
-    match crate::models::role::tier_rank(lapsed_role) {
-        None => Some(format!("lapsed_role {lapsed_role:?} is not a tier role")),
-        Some(rank) if rank >= member_rank => Some(format!(
+    if !graph.is_tier(role) {
+        return Some(format!("{role:?} is not a tier role"));
+    }
+    if graph.carries_any(role, &["staff.access", "admin.access"]) {
+        return Some(format!(
+            "{role:?} carries staff or admin access; dues never grant staff or admin"
+        ));
+    }
+    let Some(ceiling) = member_tier(graph) else {
+        return Some(
+            "there is no member tier (a tier carrying member.access) to measure against"
+                .to_string(),
+        );
+    };
+    if level > graph.level_of_name(&ceiling).unwrap_or(i16::MIN) {
+        return Some(format!(
+            "{role:?} ranks above the member tier {ceiling:?}; dues never grant staff or admin"
+        ));
+    }
+    None
+}
+
+/// Why a member role and a lapsed role cannot be billing's pair, or `None`:
+/// the member role passes [`billing_tier_error`], and the lapsed role is a
+/// tier strictly below it, so a lapse always takes something away.
+pub fn membership_roles_error(
+    graph: &crate::rbac::RoleGraph,
+    member_role: &str,
+    lapsed_role: &str,
+) -> Option<String> {
+    if let Some(why) = billing_tier_error(graph, member_role) {
+        return Some(format!("member_role: {why}"));
+    }
+    let member_level = graph.level_of_name(member_role).unwrap_or(i16::MIN);
+    match graph.level_of_name(lapsed_role) {
+        None => Some(format!("lapsed_role: no role named {lapsed_role:?}")),
+        Some(_) if !graph.is_tier(lapsed_role) => {
+            Some(format!("lapsed_role {lapsed_role:?} is not a tier role"))
+        }
+        Some(level) if level >= member_level => Some(format!(
             "lapsed_role {lapsed_role:?} must rank below the member role, so a lapse \
              takes something away"
         )),
         Some(_) => None,
     }
 }
-
-/// The highest tier rank a plan may grant: `active`'s, 3 on the ladder
-/// `models::role::TIERS` (guest, historical, active, staff, admin). Written
-/// as a number on purpose: a reordered ladder must not quietly move the
-/// ceiling, and the test below pins it to the name.
-const BILLING_CEILING_RANK: usize = 3;
 
 /// The tier to write when an enrolled member moves between plans, or when
 /// their plan's member role is edited (#271); `None` for no change.
@@ -208,14 +252,15 @@ pub fn plan_change_tier(
 ///
 /// One rule, applied when a plan is saved, at boot, and at every grant: an
 /// extra role carries nothing, directly or through inheritance, that the
-/// `active` tier does not -- no permission it lacks and no higher level.
+/// member tier ([`member_tier`]) does not -- no permission it lacks and no
+/// higher level.
 /// Billing never grants staff or admin, by tier or by the side door. A tier
 /// role is refused too: a plan's tier is its member role, managed by level.
 ///
-/// With no `active` role in the graph there is nothing to measure against,
-/// so every role is refused.
+/// With no member tier in the graph there is nothing to measure against, so
+/// every role is refused.
 pub fn extra_role_error(graph: &crate::rbac::RoleGraph, role: &str) -> Option<String> {
-    if crate::models::role::is_tier(role) {
+    if graph.is_tier(role) {
         return Some(format!(
             "{role:?} is a tier; a plan's tier is its member role, not an extra role"
         ));
@@ -223,8 +268,15 @@ pub fn extra_role_error(graph: &crate::rbac::RoleGraph, role: &str) -> Option<St
     let Some(id) = graph.role_id(role) else {
         return Some(format!("no role named {role:?}"));
     };
-    let Some(ceiling) = graph.role_id(crate::models::role::ACTIVE) else {
-        return Some("there is no active role to measure an extra role against".to_string());
+    let Some(tier) = member_tier(graph) else {
+        return Some(
+            "there is no member tier (a tier carrying member.access) to measure an extra \
+             role against"
+                .to_string(),
+        );
+    };
+    let Some(ceiling) = graph.role_id(&tier) else {
+        return Some(format!("no role named {tier:?}"));
     };
     let allowed = graph.effective_permissions(&[ceiling]);
     let mut above: Vec<String> = graph
@@ -235,13 +287,13 @@ pub fn extra_role_error(graph: &crate::rbac::RoleGraph, role: &str) -> Option<St
     if !above.is_empty() {
         above.sort();
         return Some(format!(
-            "{role:?} carries {} which active does not; dues never grant staff or admin",
+            "{role:?} carries {} which {tier} does not; dues never grant staff or admin",
             above.join(", ")
         ));
     }
     if graph.effective_level(&[id]) > graph.effective_level(&[ceiling]) {
         return Some(format!(
-            "{role:?} ranks above active; dues never grant staff or admin"
+            "{role:?} ranks above {tier}; dues never grant staff or admin"
         ));
     }
     None
@@ -384,17 +436,18 @@ mod tests {
 
     #[test]
     fn a_well_formed_plan_is_accepted() {
+        let g = graph();
         assert_eq!(
-            plan_fields_error("Student", "20.00", "yearly", "active", "historical"),
+            plan_fields_error(&g, "Student", "20.00", "yearly", "active", "historical"),
             None
         );
         assert_eq!(
-            plan_fields_error("Student", "5", "monthly", "active", "guest"),
+            plan_fields_error(&g, "Student", "5", "monthly", "active", "guest"),
             None
         );
         // A supporter plan: less than a full membership, still above a lapse.
         assert_eq!(
-            plan_fields_error("Supporter", "0.01", "quarterly", "historical", "guest"),
+            plan_fields_error(&g, "Supporter", "0.01", "quarterly", "historical", "guest"),
             None
         );
     }
@@ -403,22 +456,51 @@ mod tests {
     // tier. The lapsed role is judged against the plan's own member role, not
     // the configuration's.
     #[test]
-    fn a_plan_never_grants_above_active() {
+    fn a_plan_never_grants_above_the_member_tier() {
+        let g = graph();
         let why = |member: &str, lapsed: &str| {
-            plan_fields_error("S", "20.00", "monthly", member, lapsed)
+            plan_fields_error(&g, "S", "20.00", "monthly", member, lapsed)
                 .unwrap_or_else(|| panic!("accepted member {member:?} lapsed {lapsed:?}"))
         };
-        assert!(why("staff", "historical").contains("above active"));
-        assert!(why("admin", "historical").contains("above active"));
-        assert!(why("member", "guest").contains("member_role"));
+        assert!(why("staff", "historical").contains("staff or admin access"));
+        assert!(why("admin", "historical").contains("staff or admin access"));
+        assert!(why("member", "guest").contains("no role named"));
+        assert!(why("wood-shop", "guest").contains("not a tier"));
         assert!(why("historical", "historical").contains("rank below"));
+        assert!(why("active", "wood-shop").contains("not a tier"));
         // Nothing ranks below guest, so no plan can grant it.
         assert!(why("guest", "guest").contains("rank below"));
-        // The ceiling is `active` by name, not merely the number 3.
-        assert_eq!(
-            crate::models::role::tier_rank("active"),
-            Some(BILLING_CEILING_RANK)
-        );
+        // A tier above the member tier that carries no staff permission is
+        // still above the ceiling.
+        assert!(why("tall-tier", "historical").contains("ranks above the member tier"));
+    }
+
+    // #301. The ceiling is whatever tier carries member.access, not a name:
+    // the same ladder with every tier renamed gives the same answers.
+    #[test]
+    fn the_billing_ceiling_follows_member_access_not_a_name() {
+        let id = |n: u128| Uuid::from_u128(n);
+        let g = crate::rbac::RoleGraph::from_rows(
+            &[
+                (id(1), "newcomer".to_string(), 10),
+                (id(2), "lapsed".to_string(), 20),
+                (id(3), "full-member".to_string(), 30),
+                (id(4), "crew".to_string(), 40),
+            ],
+            &[
+                (id(3), "member.access".to_string()),
+                (id(4), "staff.access".to_string()),
+            ],
+            &[(id(4), id(3)), (id(3), id(2))],
+        )
+        .with_tiers(&[id(1), id(2), id(3), id(4)]);
+        assert_eq!(member_tier(&g).as_deref(), Some("full-member"));
+        assert_eq!(membership_roles_error(&g, "full-member", "lapsed"), None);
+        assert!(billing_tier_error(&g, "crew").is_some_and(|w| w.contains("staff or admin")));
+        // No tier carries member.access: nothing to measure against, refused.
+        let none = crate::rbac::RoleGraph::from_rows(&[(id(1), "x".to_string(), 10)], &[], &[])
+            .with_tiers(&[id(1)]);
+        assert!(billing_tier_error(&none, "x").is_some_and(|w| w.contains("no member tier")));
     }
 
     // #271. Levels as seeded: guest 1, historical 2, active 3, staff 4.
@@ -450,8 +532,9 @@ mod tests {
 
     #[test]
     fn a_plan_is_refused_for_each_thing_wrong_with_it() {
+        let g = graph();
         let bad = |name: &str, due: &str, period: &str, lapsed: &str| {
-            plan_fields_error(name, due, period, "active", lapsed)
+            plan_fields_error(&g, name, due, period, "active", lapsed)
                 .unwrap_or_else(|| panic!("accepted {name:?} {due:?} {period:?} {lapsed:?}"))
         };
         assert!(bad("  ", "20.00", "monthly", "historical").contains("name"));
@@ -465,7 +548,7 @@ mod tests {
         assert!(bad("S", "10000000000", "monthly", "historical").contains("too large"));
         assert!(bad("S", "20.00", "weekly", "historical").contains("due_period"));
         assert!(bad("S", "20.00", "Monthly", "historical").contains("due_period"));
-        assert!(bad("S", "20.00", "monthly", "member").contains("not a tier"));
+        assert!(bad("S", "20.00", "monthly", "member").contains("no role named"));
         // A lapse must take something away: not the member role, not above it.
         assert!(bad("S", "20.00", "monthly", "active").contains("rank below"));
         assert!(bad("S", "20.00", "monthly", "admin").contains("rank below"));
@@ -561,6 +644,7 @@ mod tests {
             (id(14), "admin-ish".to_string(), 0),
             (id(15), "like-active".to_string(), 0),
             (id(16), "member-perm".to_string(), 0),
+            (id(17), "tall-tier".to_string(), 4),
         ];
         let perms = vec![
             (id(2), "member.history".to_string()),
@@ -578,7 +662,14 @@ mod tests {
             (id(12), id(4)),
             (id(15), id(3)),
         ];
-        crate::rbac::RoleGraph::from_rows(&roles, &perms, &edges)
+        crate::rbac::RoleGraph::from_rows(&roles, &perms, &edges).with_tiers(&[
+            id(1),
+            id(2),
+            id(3),
+            id(4),
+            id(5),
+            id(17),
+        ])
     }
 
     #[test]
@@ -610,6 +701,7 @@ mod tests {
     fn an_extra_role_ranked_above_active_is_refused() {
         let why = extra_role_error(&graph(), "tall").expect("refused");
         assert!(why.contains("ranks above active"), "{why}");
+        // The tier it is measured against is named by what it carries.
     }
 
     #[test]
@@ -622,7 +714,7 @@ mod tests {
     }
 
     #[test]
-    fn with_no_active_role_every_extra_role_is_refused() {
+    fn with_no_member_tier_every_extra_role_is_refused() {
         let g = crate::rbac::RoleGraph::from_rows(
             &[(Uuid::from_u128(10), "wood-shop".to_string(), 0)],
             &[],

@@ -165,7 +165,7 @@
             <li>
               <router-link :to="`/profile/me`" class="justify-between">
                 My Profile
-                <span class="badge">{{ authStore.user?.role }}</span>
+                <span class="badge">{{ tiersStore.label(authStore.user?.role) }}</span>
               </router-link>
             </li>
             <li><router-link :to="`/profile/me`">Settings</router-link></li>
@@ -299,8 +299,8 @@ import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useConfigStore } from '@/stores/config'
+import { useTiersStore } from '@/stores/tiers'
 import type { Notification } from '@/types'
-import { UserRole as UserRoleEnum } from '@/types'
 import { resolveTheme, onSystemThemeChange } from '@/utils/theme'
 
 const router = useRouter()
@@ -309,6 +309,16 @@ const router = useRouter()
 const currentRoute = useRoute()
 const bare = computed(() => currentRoute.meta.bare === true)
 const authStore = useAuthStore()
+// The signed-in user's tier is shown by its label (#301); the tiers are read
+// once someone is signed in, since the list is for members.
+const tiersStore = useTiersStore()
+watch(
+  () => authStore.user?.id,
+  (id) => {
+    if (id) void tiersStore.load()
+  },
+  { immediate: true }
+)
 const configStore = useConfigStore()
 
 // Local state
@@ -363,15 +373,10 @@ function onEscape(event: KeyboardEvent) {
 }
 
 // Computed properties
-const canAccessStaff = computed(() => {
-  const user = authStore.user
-  return user && (user.role === UserRoleEnum.Staff || user.role === UserRoleEnum.Admin)
-})
+// Staff and admin are what a role carries, not what it is called (#301).
+const canAccessStaff = computed(() => authStore.isStaff)
 
-const canAccessAdmin = computed(() => {
-  const user = authStore.user
-  return user && user.role === UserRoleEnum.Admin
-})
+const canAccessAdmin = computed(() => authStore.isAdmin)
 
 // A permission, not a role (#87): whoever holds alerts.view sees the feed.
 const canSeeAlerts = computed(() => authStore.hasPermission('alerts.view'))

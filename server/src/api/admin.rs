@@ -270,8 +270,23 @@ async fn reload_config(
     _admin_user: AdminUser, // Ensures only admin users can access
     State(state): State<AppState>,
 ) -> Result<Json<ApiResponse<serde_json::Value>>, ApiError> {
-    // Attempt to reload the configuration
-    match state.config_manager.reload_config() {
+    // Attempt to reload the configuration. Billing's roles are checked
+    // against the roles table before the new file takes effect (#301).
+    let graph = state.db.rbac();
+    let checked = state.config_manager.reload_config_checked(|c| {
+        if !c.membership.enabled {
+            return Ok(());
+        }
+        match crate::membership_plans::membership_roles_error(
+            &graph,
+            &c.membership.member_role,
+            &c.membership.lapsed_role,
+        ) {
+            Some(why) => Err(anyhow::anyhow!("[membership] {why}")),
+            None => Ok(()),
+        }
+    });
+    match checked {
         Ok(()) => {
             let new_config = state.config_manager.get_config();
             Ok(Json(ApiResponse::success_with_message(
@@ -350,7 +365,7 @@ async fn update_user_role(
     let target = user.ok_or_else(|| ApiError::NotFound("User not found".to_string()))?;
 
     // The role must be one of the assignable tier roles.
-    if !crate::models::role::is_tier(&payload.role) {
+    if !state.db.rbac().is_tier(&payload.role) {
         return Err(ApiError::BadRequest(format!(
             "unknown role: {}",
             payload.role

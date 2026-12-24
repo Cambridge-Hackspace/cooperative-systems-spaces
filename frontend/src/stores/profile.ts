@@ -7,7 +7,6 @@ import type {
   UpdateProfileRequest,
   UpdateProfileConfigRequest,
 } from '@/types'
-import { UserRole } from '@/types'
 import { useAuthStore } from './auth'
 import { validateProfileAgainst, type ValidationResult } from '@/lib/profileValidation'
 
@@ -35,8 +34,9 @@ export const useProfileStore = defineStore('profile', () => {
       // Users can edit their own profile
       if (currentUser.id === targetUserId) return true
 
-      // Staff and admin can edit any profile
-      return currentUser.role === UserRole.Staff || currentUser.role === UserRole.Admin
+      // Staff and admin can edit any profile: what the role carries, not its
+      // name (#301).
+      return authStore.isStaff
     }
   })
 
@@ -45,7 +45,7 @@ export const useProfileStore = defineStore('profile', () => {
     const currentUser = authStore.user
 
     if (!currentUser) return false
-    return currentUser.role === UserRole.Admin
+    return authStore.isAdmin
   })
 
   const isProfilesEnabled = computed(() => {

@@ -160,11 +160,13 @@ async fn update_user(
 
     // A requested role must be one of the assignable tier roles.
     if let Some(ref new_role) = payload.role {
-        if !crate::models::role::is_tier(new_role) {
+        let graph = state.db.rbac();
+        if !graph.is_tier(new_role) {
             return Err(ApiError::BadRequest(format!("unknown role: {new_role}")));
         }
-        // Only admins can grant the admin role.
-        if new_role == crate::models::role::ADMIN
+        // Only admins can grant a tier that carries admin access, whatever it
+        // is called (#301).
+        if graph.carries_any(new_role, &["admin.access"])
             && !state
                 .db
                 .user_has_permission(auth_user.0.id, "admin.access")

@@ -41,6 +41,8 @@ const resources = vi.hoisted(() => ({
 // #271: the rules panel's editor names roles from the catalog, people from the
 // roster and windows from the schedules.
 const rbac = vi.hoisted(() => ({ config: vi.fn() }))
+// #301: a role rule's choices are the server's tiers.
+const roles = vi.hoisted(() => ({ tiers: vi.fn() }))
 const client = vi.hoisted(() => ({ get: vi.fn() }))
 const schedules = vi.hoisted(() => ({ list: vi.fn() }))
 
@@ -53,11 +55,21 @@ vi.mock('@/utils/api', () => ({
   resourcesApi: resources,
   oauthAdminApi: oauthAdmin,
   rbacApi: rbac,
+  rolesApi: roles,
   apiClient: client,
   schedulesApi: schedules,
 }))
 
 import ResourceWiring from '@/components/ResourceWiring.vue'
+import { createPinia, setActivePinia } from 'pinia'
+/** The seed's tiers as `GET /api/roles/tiers` sends them (#301). */
+const SEED_TIERS = [
+  { name: 'guest', display_name: null, level: 10, member: false, staff: false, admin: false },
+  { name: 'historical', display_name: null, level: 20, member: false, staff: false, admin: false },
+  { name: 'active', display_name: null, level: 30, member: true, staff: false, admin: false },
+  { name: 'staff', display_name: null, level: 40, member: true, staff: true, admin: false },
+  { name: 'admin', display_name: null, level: 50, member: true, staff: true, admin: true },
+]
 
 function snapshot(overrides: Record<string, unknown> = {}) {
   return {
@@ -133,6 +145,8 @@ function doorEntry() {
 
 describe('ResourceWiring', () => {
   beforeEach(() => {
+    setActivePinia(createPinia())
+    roles.tiers.mockResolvedValue({ success: true, data: SEED_TIERS })
     vi.clearAllMocks()
     toolModules.state.mockResolvedValue(snapshot())
     tools.getTools.mockResolvedValue({

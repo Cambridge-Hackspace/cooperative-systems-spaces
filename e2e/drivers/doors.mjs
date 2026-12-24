@@ -151,8 +151,8 @@ main(async () => {
   const memberB = await account('doors_member_b')
   ok('doors/second-door-created', !!doorB.id, `-> ${doorB.status}`)
   if (doorB.id) {
-    // A freshly registered account holds `guest` (level 1). An `admin` rule
-    // (level 5) must therefore refuse it: role rules compare tiers, and a rule
+    // A freshly registered account holds `guest` (level 10). An `admin` rule
+    // (level 50) must therefore refuse it: role rules compare tiers, and a rule
     // that matched any authenticated user would be a hole this proves closed.
     // (`admin` rather than `staff` because every door is seeded with a standing
     // staff grant, and re-adding it would collide with the rules' UNIQUE key.)

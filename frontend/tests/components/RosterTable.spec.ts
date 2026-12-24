@@ -17,9 +17,10 @@
 // button did nothing at all. It was invisible because the failure was silent
 // and the list happened to be right most of the time.
 //
-// THE ROLE VOCABULARY. Five roles, each with a label and a badge class, mapped
-// twice by hand. A `Record<UserRole, string>` makes the compiler check that both
-// maps are total, but not that they agree with the server's five.
+// THE ROLE VOCABULARY (#301). The component keeps no list of roles: labels,
+// badges and the editor's choices come from the tiers the server lists. The
+// tiers below are written out here, seed-shaped, plus a tier the seed does
+// not have, so a component that fell back to names of its own would show.
 //
 // WHAT THIS DOES NOT PROVE. That an admin actually may change a role. The
 // permission is enforced server-side and asserted by the contract tier; here
@@ -33,7 +34,7 @@ import { nextTick } from 'vue'
 import RosterTable from '@/components/RosterTable.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useConfigStore } from '@/stores/config'
-import { UserRole, type User } from '@/types'
+import { type Tier, type User } from '@/types'
 
 // Typed rather than `vi.fn()`. An untyped mock returns `any`, which makes every
 // forwarding wrapper an unsafe return and -- more to the point -- makes a
@@ -80,7 +81,7 @@ vi.mock('@/utils/api', () => ({
 // the product would never send.
 const getAllUsers = mocks.getAllUsers as unknown as ReturnType<typeof vi.fn<() => Envelope>>
 const updateUserRole = mocks.updateUserRole as unknown as ReturnType<
-  typeof vi.fn<(id: string, role: UserRole) => Envelope>
+  typeof vi.fn<(id: string, role: string) => Envelope>
 >
 const activateUser = mocks.activateUser as unknown as ReturnType<
   typeof vi.fn<(id: string) => Envelope>
@@ -118,7 +119,7 @@ function user(overrides: Partial<User> = {}): User {
     email: 'member@example.invalid',
     full_name: 'A Member',
     is_active: true,
-    role: UserRole.Active,
+    role: 'active',
     created_at: '2026-01-01T00:00:00Z',
     updated_at: '2026-01-01T00:00:00Z',
     mfa_enrolled_at: null,
@@ -128,14 +129,52 @@ function user(overrides: Partial<User> = {}): User {
   }
 }
 
+/** The seed's tiers as `GET /api/roles/tiers` sends them, plus an onboarding
+ *  tier between historical and active that the seed does not have. */
+const TIERS: Tier[] = [
+  { name: 'guest', display_name: 'Guest', level: 10, member: false, staff: false, admin: false },
+  {
+    name: 'historical',
+    display_name: 'Historical',
+    level: 20,
+    member: false,
+    staff: false,
+    admin: false,
+  },
+  {
+    name: 'onboarding-member',
+    display_name: 'Onboarding member',
+    level: 25,
+    member: false,
+    staff: false,
+    admin: false,
+  },
+  {
+    name: 'active',
+    display_name: 'Active member',
+    level: 30,
+    member: true,
+    staff: false,
+    admin: false,
+  },
+  { name: 'staff', display_name: null, level: 40, member: true, staff: true, admin: false },
+  { name: 'admin', display_name: 'Admin', level: 50, member: true, staff: true, admin: true }, // A second admin tier under another name: a badge chosen by the name
+  // "admin" would miss it.
+  { name: 'trustee', display_name: 'Trustee', level: 60, member: true, staff: true, admin: true },
+]
+
 /** Mount with a signed-in viewer of the given role and a roster of `users`. */
-async function mountRoster(role: UserRole, users: User[], membershipModuleOn = false) {
-  const pinia = createTestingPinia({ createSpy: vi.fn, stubActions: true })
+async function mountRoster(role: string, users: User[], membershipModuleOn = false) {
+  const pinia = createTestingPinia({
+    createSpy: vi.fn,
+    stubActions: true,
+    initialState: { tiers: { tiers: TIERS, loaded: true } },
+  })
   vi.mocked(useConfigStore(pinia).membershipEnabled).mockReturnValue(membershipModuleOn)
   const auth = useAuthStore(pinia)
   auth.user = user({ id: ADMIN_ID, username: 'viewer', role })
   // `isAdmin` is a getter; @pinia/testing makes getters writable.
-  ;(auth as { isAdmin: boolean }).isAdmin = role === UserRole.Admin
+  ;(auth as { isAdmin: boolean }).isAdmin = role === 'admin'
 
   getAllUsers.mockResolvedValue({
     success: true,
@@ -172,7 +211,7 @@ describe('the refresh seam', () => {
     // undefined off the instance. That is not a type error at the call site --
     // the ref is typed loosely -- and it is not a runtime error either if the
     // caller guards; it is simply a refresh button that does nothing.
-    const { wrapper } = await mountRoster(UserRole.Admin, [user()])
+    const { wrapper } = await mountRoster('admin', [user()])
     const exposed = wrapper.vm as unknown as { fetchUsers?: () => Promise<void> }
 
     expect(
@@ -183,7 +222,7 @@ describe('the refresh seam', () => {
   })
 
   it('actually refetches when the parent calls it', async () => {
-    const { wrapper } = await mountRoster(UserRole.Admin, [user()])
+    const { wrapper } = await mountRoster('admin', [user()])
     expect(getAllUsers).toHaveBeenCalledTimes(1)
 
     await (wrapper.vm as unknown as { fetchUsers: () => Promise<void> }).fetchUsers()
@@ -195,8 +234,8 @@ describe('what an admin cannot do to themselves', () => {
   it('offers no role editor on the viewer’s own row', async () => {
     // Neither action has a confirmation dialog, so this is the entire guard.
     // An admin who demotes themselves loses the control that would undo it.
-    const { wrapper } = await mountRoster(UserRole.Admin, [
-      user({ id: ADMIN_ID, username: 'viewer', role: UserRole.Admin }),
+    const { wrapper } = await mountRoster('admin', [
+      user({ id: ADMIN_ID, username: 'viewer', role: 'admin' }),
       user({ id: 'other', username: 'other' }),
     ])
 
@@ -208,8 +247,8 @@ describe('what an admin cannot do to themselves', () => {
   })
 
   it('offers no deactivate control on the viewer’s own row', async () => {
-    const { wrapper } = await mountRoster(UserRole.Admin, [
-      user({ id: ADMIN_ID, username: 'viewer', role: UserRole.Admin }),
+    const { wrapper } = await mountRoster('admin', [
+      user({ id: ADMIN_ID, username: 'viewer', role: 'admin' }),
       user({ id: 'other', username: 'other' }),
     ])
     const rows = wrapper.findAll('tbody tr')
@@ -221,15 +260,13 @@ describe('what an admin cannot do to themselves', () => {
   it('compares ids as strings, so a numeric id still matches', async () => {
     // `canToggleStatus` coerces both sides with String(). Comparing a numeric id
     // to a string one with === is false, and the guard silently stops guarding.
-    const { wrapper } = await mountRoster(UserRole.Admin, [
-      user({ id: ADMIN_ID, username: 'viewer' }),
-    ])
+    const { wrapper } = await mountRoster('admin', [user({ id: ADMIN_ID, username: 'viewer' })])
     expect(wrapper.find('button[title^="Deactivate"]').exists()).toBe(false)
   })
 })
 
 describe('what a non-admin sees', () => {
-  it.each([UserRole.Guest, UserRole.Active, UserRole.Staff])(
+  it.each(['guest', 'active', 'staff'])(
     'offers %s no role, status or MFA control',
     async (role) => {
       const { wrapper } = await mountRoster(role, [user({ id: 'other', mfa_enrolled_at: 'x' })])
@@ -244,7 +281,7 @@ describe('what a non-admin sees', () => {
   it('still shows them the roster itself', async () => {
     // The controls are gated, not the page. A member who can see nothing at all
     // is a different bug from one who can see everything.
-    const { wrapper } = await mountRoster(UserRole.Active, [user(), user({ id: 'b' })])
+    const { wrapper } = await mountRoster('active', [user(), user({ id: 'b' })])
     expect(wrapper.findAll('tbody tr')).toHaveLength(2)
   })
 })
@@ -254,25 +291,25 @@ describe('the membership control', () => {
   const other = () => user({ id: 'other', username: 'ada' })
 
   it('is offered to an admin where the membership module is on', async () => {
-    const { wrapper } = await mountRoster(UserRole.Admin, [other()], true)
+    const { wrapper } = await mountRoster('admin', [other()], true)
     expect(wrapper.find('[data-manage-membership="other"]').exists()).toBe(true)
     // Closed until asked for.
     expect(wrapper.find('[data-testid="membership-modal"]').exists()).toBe(false)
   })
 
   it('is not offered where the module is off', async () => {
-    const { wrapper } = await mountRoster(UserRole.Admin, [other()], false)
+    const { wrapper } = await mountRoster('admin', [other()], false)
     expect(wrapper.find('[data-manage-membership]').exists()).toBe(false)
   })
 
   it('is not offered to staff: the endpoints behind it are admin-only', async () => {
-    const { wrapper } = await mountRoster(UserRole.Staff, [other()], true)
+    const { wrapper } = await mountRoster('staff', [other()], true)
     expect(wrapper.find('[data-manage-membership]').exists()).toBe(false)
   })
 
   it('opens for the member whose row was pressed', async () => {
     const { wrapper } = await mountRoster(
-      UserRole.Admin,
+      'admin',
       [user({ id: 'first', username: 'bruno' }), other()],
       true
     )
@@ -282,38 +319,44 @@ describe('the membership control', () => {
 })
 
 describe('the role vocabulary', () => {
-  const EXPECTED: Array<[UserRole, string, string]> = [
-    [UserRole.Guest, 'Guest', 'badge-ghost'],
-    [UserRole.Historical, 'Historical', 'badge-info'],
-    [UserRole.Active, 'Active', 'badge-success'],
-    [UserRole.Staff, 'Staff', 'badge-warning'],
-    [UserRole.Admin, 'Admin', 'badge-error'],
+  // Label: the display name, else the name. Badge: by what the tier carries
+  // (admin, staff, member access, else below membership: the lowest tier
+  // plain, any other informational) -- never by the name.
+  const EXPECTED: Array<[string, string, string]> = [
+    ['guest', 'Guest', 'badge-ghost'],
+    ['historical', 'Historical', 'badge-info'],
+    ['onboarding-member', 'Onboarding member', 'badge-info'],
+    ['active', 'Active member', 'badge-success'],
+    ['staff', 'staff', 'badge-warning'],
+    ['admin', 'Admin', 'badge-error'],
+    ['trustee', 'Trustee', 'badge-error'],
+    ['not-a-tier', 'not-a-tier', 'badge-ghost'],
   ]
 
-  it('covers every role the enum declares', () => {
-    // The table is hand-written so it is an independent statement. This is what
-    // stops it falling behind the enum.
-    expect(EXPECTED.map(([r]) => r).sort()).toEqual(Object.values(UserRole).sort())
-  })
-
   it.each(EXPECTED)('renders %s as %s with %s', async (role, label, badge) => {
-    const { wrapper } = await mountRoster(UserRole.Active, [user({ id: 'x', role })])
+    const { wrapper } = await mountRoster('active', [user({ id: 'x', role })])
     const cell = wrapper.findAll('tbody td')[2]
     expect(cell.find('.badge').text()).toBe(label)
     expect(cell.find('.badge').classes()).toContain(badge)
   })
 
-  it('offers exactly the five tier roles in the editor, and nothing else', async () => {
-    // Every value in the taxonomy is a real, assignable tier (the old `Unknown`
-    // error sentinel is gone). The editor must offer all five and nothing that
-    // is not a tier -- offering a non-tier would let an admin assign a value the
-    // server would reject.
-    const { wrapper } = await mountRoster(UserRole.Admin, [user({ id: 'other' })])
+  it('offers exactly the tiers the server lists in the editor, lowest first', async () => {
+    // Offering a non-tier would let an admin assign a value the server would
+    // reject; leaving one out would make a tier unassignable from the roster.
+    const { wrapper } = await mountRoster('admin', [user({ id: 'other' })])
     await wrapper.find('button[title="Edit role"]').trigger('click')
 
-    const options = wrapper.findAll('option').map((o) => o.text())
-    expect(options).toEqual(['Guest', 'Historical', 'Active', 'Staff', 'Admin'])
-    expect(options).not.toContain('Unknown')
+    const options = wrapper.findAll('option')
+    expect(options.map((o) => o.attributes('value'))).toEqual(TIERS.map((t) => t.name))
+    expect(options.map((o) => o.text())).toEqual([
+      'Guest',
+      'Historical',
+      'Onboarding member',
+      'Active member',
+      'staff',
+      'Admin',
+      'Trustee',
+    ])
   })
 })
 
@@ -324,7 +367,7 @@ describe('initials', () => {
     ['Ada Byron King', 'AK'],
     ['  Padded  Name  ', 'PN'],
   ])('%s becomes %s', async (full_name, expected) => {
-    const { wrapper } = await mountRoster(UserRole.Active, [user({ full_name })])
+    const { wrapper } = await mountRoster('active', [user({ full_name })])
     expect(wrapper.find('.avatar span').text()).toBe(expected)
   })
 })
@@ -396,7 +439,7 @@ describe('the search box (#281)', () => {
   }
 
   it('narrows by username, by name and by email, ignoring case', async () => {
-    const { wrapper } = await mountRoster(UserRole.Admin, roster())
+    const { wrapper } = await mountRoster('admin', roster())
     expect(usernames(wrapper)).toEqual(['ada', 'grace', 'alan'])
 
     await search(wrapper, 'grace')
@@ -413,7 +456,7 @@ describe('the search box (#281)', () => {
   })
 
   it('says nothing matched, and the clear button brings everyone back', async () => {
-    const { wrapper } = await mountRoster(UserRole.Admin, roster())
+    const { wrapper } = await mountRoster('admin', roster())
     await search(wrapper, 'nobody-by-this-name')
     expect(wrapper.find('table').exists()).toBe(false)
     expect(wrapper.text()).toContain('No users match your search criteria.')
@@ -424,7 +467,7 @@ describe('the search box (#281)', () => {
   })
 
   it('filters what it already has instead of refetching the whole roster per keystroke', async () => {
-    const { wrapper } = await mountRoster(UserRole.Admin, roster())
+    const { wrapper } = await mountRoster('admin', roster())
     await search(wrapper, 'ada')
     await search(wrapper, '')
     await search(wrapper, 'grace')
@@ -434,7 +477,7 @@ describe('the search box (#281)', () => {
   })
 
   it('keeps the total at the whole roster while a search is narrowing it', async () => {
-    const { wrapper } = await mountRoster(UserRole.Admin, roster())
+    const { wrapper } = await mountRoster('admin', roster())
     await search(wrapper, 'ada')
     expect(wrapper.find('.stat-value').text()).toBe('3')
   })
@@ -446,13 +489,13 @@ describe('status changes', () => {
     deactivateUser.mockResolvedValue({ success: true, data: user({ is_active: false }) })
     activateUser.mockResolvedValue({ success: true, data: user({ is_active: true }) })
 
-    const active = await mountRoster(UserRole.Admin, [user({ id: 'x', is_active: true })])
+    const active = await mountRoster('admin', [user({ id: 'x', is_active: true })])
     await active.wrapper.find('button[title="Deactivate user"]').trigger('click')
     await flushPromises()
     expect(deactivateUser).toHaveBeenCalledWith('x')
     expect(activateUser).not.toHaveBeenCalled()
 
-    const inactive = await mountRoster(UserRole.Admin, [user({ id: 'y', is_active: false })])
+    const inactive = await mountRoster('admin', [user({ id: 'y', is_active: false })])
     await inactive.wrapper.find('button[title="Activate user"]').trigger('click')
     await flushPromises()
     expect(activateUser).toHaveBeenCalledWith('y')
@@ -464,10 +507,10 @@ describe('status changes', () => {
     // explanation.
     deactivateUser.mockResolvedValue({
       success: true,
-      data: user({ id: 'x', is_active: false, role: UserRole.Historical }),
+      data: user({ id: 'x', is_active: false, role: 'historical' }),
     })
-    const { wrapper } = await mountRoster(UserRole.Admin, [
-      user({ id: 'x', is_active: true, role: UserRole.Active }),
+    const { wrapper } = await mountRoster('admin', [
+      user({ id: 'x', is_active: true, role: 'active' }),
     ])
     await wrapper.find('button[title="Deactivate user"]').trigger('click')
     await flushPromises()
@@ -488,7 +531,7 @@ describe('status changes', () => {
     // separate is the fix, and the assertion that the table is still there is
     // the part that would have caught it.
     deactivateUser.mockResolvedValue({ success: false, error: 'Cannot deactivate the last admin' })
-    const { wrapper } = await mountRoster(UserRole.Admin, [user({ id: 'x', is_active: true })])
+    const { wrapper } = await mountRoster('admin', [user({ id: 'x', is_active: true })])
     await wrapper.find('button[title="Deactivate user"]').trigger('click')
     await flushPromises()
 
@@ -499,9 +542,9 @@ describe('status changes', () => {
 
   it('surfaces a refused role change without destroying the roster either', async () => {
     updateUserRole.mockResolvedValue({ success: false, error: 'Not permitted' })
-    const { wrapper } = await mountRoster(UserRole.Admin, [user({ id: 'x' })])
+    const { wrapper } = await mountRoster('admin', [user({ id: 'x' })])
     await wrapper.find('button[title="Edit role"]').trigger('click')
-    await wrapper.find('select').setValue(UserRole.Staff)
+    await wrapper.find('select').setValue('staff')
     await flushPromises()
 
     expect(wrapper.emitted('error')?.[0]?.[0]).toBe('Not permitted')
@@ -511,8 +554,8 @@ describe('status changes', () => {
 
 describe('the multi-role editor', () => {
   it('offers a "Manage roles" control on other rows for an admin, but not on the own row', async () => {
-    const { wrapper } = await mountRoster(UserRole.Admin, [
-      user({ id: ADMIN_ID, username: 'viewer', role: UserRole.Admin }),
+    const { wrapper } = await mountRoster('admin', [
+      user({ id: ADMIN_ID, username: 'viewer', role: 'admin' }),
       user({ id: 'other', username: 'other' }),
     ])
     const rows = wrapper.findAll('tbody tr')
@@ -540,9 +583,7 @@ describe('the multi-role editor', () => {
     })
     assignUserRole.mockResolvedValue({ success: true })
 
-    const { wrapper } = await mountRoster(UserRole.Admin, [
-      user({ id: 'other', username: 'other' }),
-    ])
+    const { wrapper } = await mountRoster('admin', [user({ id: 'other', username: 'other' })])
     await wrapper.find('button[title="Manage roles"]').trigger('click')
     await flushPromises()
     // Panel is open and the catalog loaded.
@@ -578,9 +619,7 @@ describe('the multi-role editor', () => {
     })
     mocks.unassignUserRole.mockResolvedValue({ success: true })
 
-    const { wrapper } = await mountRoster(UserRole.Admin, [
-      user({ id: 'other', username: 'other' }),
-    ])
+    const { wrapper } = await mountRoster('admin', [user({ id: 'other', username: 'other' })])
     await wrapper.find('button[title="Manage roles"]').trigger('click')
     await flushPromises()
 
@@ -606,7 +645,7 @@ describe('the multi-role editor', () => {
         { id: 'r-key', name: 'keyholder', by_hand: true, by_plan: false },
       ],
     })
-    const { wrapper } = await mountRoster(UserRole.Admin, [user({ id: 'other' })])
+    const { wrapper } = await mountRoster('admin', [user({ id: 'other' })])
     await wrapper.find('button[title="Manage roles"]').trigger('click')
     await flushPromises()
 
@@ -622,12 +661,12 @@ describe('the multi-role editor', () => {
     expect(chip('keyholder').find('button').exists()).toBe(true)
   })
 
-  it('does not open the manage panel on mount, so the role editor still offers exactly five roles', async () => {
+  it('does not open the manage panel on mount, so the role editor still offers exactly the tiers', async () => {
     // Guards the existing "assignable tier roles" assertion: the manage panel's
     // own <select> must not leak options into the primary role editor.
-    const { wrapper } = await mountRoster(UserRole.Admin, [user({ id: 'other' })])
+    const { wrapper } = await mountRoster('admin', [user({ id: 'other' })])
     await wrapper.find('button[title="Edit role"]').trigger('click')
-    const options = wrapper.findAll('option').map((o) => o.text())
-    expect(options).toEqual(['Guest', 'Historical', 'Active', 'Staff', 'Admin'])
+    const options = wrapper.findAll('option').map((o) => o.attributes('value'))
+    expect(options).toEqual(TIERS.map((t) => t.name))
   })
 })

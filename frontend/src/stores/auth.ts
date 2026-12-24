@@ -8,7 +8,7 @@ import type {
   MfaChallenge,
   RegisterRequest,
 } from '@/types'
-import { isMfaChallenge, UserRole } from '@/types'
+import { isMfaChallenge } from '@/types'
 import { apiClient } from '@/utils/api'
 
 export const useAuthStore = defineStore('auth', () => {
@@ -32,21 +32,13 @@ export const useAuthStore = defineStore('auth', () => {
 
   // Getters
   const isAuthenticated = computed(() => !!user.value)
-  const isAdmin = computed(() => {
-    if (!user.value?.role) return false
-    const role = String(user.value.role).toLowerCase()
-    return role === 'admin'
-  })
-  const isStaff = computed(() => {
-    if (!user.value?.role) return false
-    const role = String(user.value.role).toLowerCase()
-    return role === 'staff' || role === 'admin'
-  })
-  const isMember = computed(() => {
-    if (!user.value?.role) return false
-    const role = String(user.value.role).toLowerCase()
-    return role === 'active' || role === 'staff' || role === 'admin'
-  })
+  // What a role means is the permissions it carries, not what it is called
+  // (#301): a tier can be renamed, or a new one added, without the client
+  // knowing its name. With no user, or permissions not yet loaded, every one
+  // of these is false.
+  const isAdmin = computed(() => !!user.value && permissions.value.includes('admin.access'))
+  const isStaff = computed(() => !!user.value && permissions.value.includes('staff.access'))
+  const isMember = computed(() => !!user.value && permissions.value.includes('member.access'))
   /** True when the user's effective permissions include `key`. */
   const hasPermission = (key: string): boolean => permissions.value.includes(key)
   /** True when the user holds any of `keys`. */
@@ -91,6 +83,7 @@ export const useAuthStore = defineStore('auth', () => {
       // the body is ignored (#135). Only the user is kept, in memory.
       user.value = data.user
       mustEnrollMfa.value = !!data.must_enroll_mfa
+      await loadAccess()
       return 'ok'
     } catch (err: any) {
       error.value = err.response?.data?.error || 'Network error during login'
@@ -100,13 +93,35 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  /**
+   * Load the signed-in user's roles and permissions from /auth/me (#301).
+   * Gated UI and the route guard read permissions, so a sign-in is not
+   * complete until they are known. A failure leaves them empty, which keeps
+   * every gate closed rather than open.
+   */
+  const loadAccess = async () => {
+    try {
+      const response = await apiClient.get<User & { roles?: string[]; permissions?: string[] }>(
+        '/auth/me'
+      )
+      if (response.success && response.data) {
+        roles.value = response.data.roles ?? []
+        permissions.value = response.data.permissions ?? []
+      }
+    } catch {
+      roles.value = []
+      permissions.value = []
+    }
+  }
+
   /** Apply a successful MFA `/verify` response to the auth store. */
-  const completeMfa = (resp: LoginResponse) => {
+  const completeMfa = async (resp: LoginResponse) => {
     // The /verify response set the httpOnly session cookie (#135); the body token
     // is ignored. Keep only the user in memory.
     user.value = resp.user
     mustEnrollMfa.value = !!resp.must_enroll_mfa
     pendingMfa.value = null
+    await loadAccess()
   }
 
   const cancelMfa = () => {
@@ -214,26 +229,6 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  const hasRole = (requiredRole: UserRole): boolean => {
-    if (!user.value) return false
-
-    const roleHierarchy: Record<string, number> = {
-      guest: 1,
-      historical: 2,
-      active: 3,
-      staff: 4,
-      admin: 5,
-    }
-
-    const userRoleString = String(user.value.role).toLowerCase()
-    const requiredRoleString = String(requiredRole).toLowerCase()
-
-    const userRoleLevel = roleHierarchy[userRoleString] || 0
-    const requiredRoleLevel = roleHierarchy[requiredRoleString] || 0
-
-    return userRoleLevel >= requiredRoleLevel
-  }
-
   const clearError = () => {
     error.value = null
   }
@@ -277,7 +272,6 @@ export const useAuthStore = defineStore('auth', () => {
     clearSession,
     getCurrentUser,
     updateProfile,
-    hasRole,
     clearError,
     initialize,
   }

@@ -86,7 +86,7 @@
                 </td>
                 <td>
                   <div class="badge" :class="getRoleBadgeClass(user.role)">
-                    {{ user.role }}
+                    {{ tiersStore.label(user.role) }}
                   </div>
                 </td>
                 <td>
@@ -152,8 +152,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { useAuthStore } from '@/stores/auth'
+import { useTiersStore } from '@/stores/tiers'
 import { apiClient } from '@/utils/api'
-import { UserRole } from '@/types'
 import type { User, PaginatedResponse } from '@/types'
 import AccessCardManagement from '@/components/AccessCardManagement.vue'
 
@@ -166,13 +166,11 @@ const error = ref<string | null>(null)
 const cardUser = ref<User | null>(null)
 
 // Computed properties
-const canAccessUsers = computed(() => {
-  const user = authStore.user
-  return user && (user.role === UserRole.Staff || user.role === UserRole.Admin)
-})
+// Staff and admin are what a role carries, not what it is called (#301).
+const canAccessUsers = computed(() => authStore.isStaff)
 
 // Card management is admin-only (the /cards API is Admin-guarded).
-const isAdmin = computed(() => authStore.user?.role === UserRole.Admin)
+const isAdmin = computed(() => authStore.isAdmin)
 
 function openCards(user: User) {
   cardUser.value = user
@@ -206,21 +204,10 @@ async function loadUsers() {
   }
 }
 
+// By what the tier means, the same as the roster's badge (#301).
+const tiersStore = useTiersStore()
 function getRoleBadgeClass(role: string) {
-  switch (role) {
-    case 'admin':
-      return 'badge-error'
-    case 'staff':
-      return 'badge-warning'
-    case 'active':
-      return 'badge-info'
-    case 'historical':
-      return 'badge-success'
-    case 'guest':
-      return 'badge-ghost'
-    default:
-      return 'badge-ghost'
-  }
+  return tiersStore.badgeClass(role)
 }
 
 function formatDate(dateString: string) {
@@ -230,6 +217,7 @@ function formatDate(dateString: string) {
 // Lifecycle
 onMounted(async () => {
   if (canAccessUsers.value) {
+    void tiersStore.load()
     await loadUsers()
   }
 })

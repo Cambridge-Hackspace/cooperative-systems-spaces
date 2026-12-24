@@ -43,17 +43,35 @@ vi.mock('@/utils/api', () => ({
   },
 }))
 
-const authState = vi.hoisted<{ user: { id: string; role: string } | null }>(() => ({ user: null }))
+const authState = vi.hoisted<{
+  user: { id: string; role: string } | null
+  permissions: string[]
+}>(() => ({ user: null, permissions: [] }))
+// #301: the component asks whether the user is staff, which is a permission,
+// not a role name. `isStaff` here reads the permission the same way.
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
     get user() {
       return authState.user
     },
+    get isStaff() {
+      return !!authState.user && authState.permissions.includes('staff.access')
+    },
   }),
 }))
 
+/** What each seeded tier carries, written out (the seed's truth, not the
+ *  component's): only staff and admin carry staff access. */
+const SEED_PERMISSIONS: Record<string, string[]> = {
+  guest: [],
+  historical: [],
+  active: ['member.access'],
+  staff: ['member.access', 'staff.access'],
+  admin: ['member.access', 'staff.access', 'admin.access'],
+}
+
 import ToolTrainingModal from '@/components/ToolTrainingModal.vue'
-import { UserRole, type Tool, type User } from '@/types'
+import { type Tool, type User } from '@/types'
 import {
   AssessmentType,
   TrainingStatus,
@@ -133,7 +151,8 @@ beforeEach(() => {
   mocks.getTrainingHistory.mockResolvedValue({ success: true, data: [] })
   mocks.startTrainingSession.mockResolvedValue({ success: true, data: {} })
   mocks.completeTrainingSession.mockResolvedValue({ success: true, data: {} })
-  authState.user = { id: 'u1', role: UserRole.Active }
+  authState.user = { id: 'u1', role: 'active' }
+  authState.permissions = SEED_PERMISSIONS['active']
   vi.spyOn(console, 'log').mockImplementation(() => {})
   vi.spyOn(console, 'error').mockImplementation(() => {})
   vi.spyOn(console, 'debug').mockImplementation(() => {})
@@ -148,8 +167,9 @@ async function modal(ov: ToolTrainingOverview = overview()) {
 
 type Wrapper = Awaited<ReturnType<typeof modal>>
 
-const asRole = (role: UserRole) => {
+const asRole = (role: string) => {
   authState.user = { id: 'u1', role }
+  authState.permissions = SEED_PERMISSIONS[role] ?? []
 }
 const labels = (w: Wrapper) => w.findAll('button').map((b) => b.text().trim())
 
@@ -158,7 +178,7 @@ describe('the action buttons, against what the server actually sends', () => {
   // and `user_progress`, no aliases -- which is exactly what they did while the
   // buttons were unreachable. The difference is that they now appear.
   it('offers Start on an available step with no progress yet', async () => {
-    for (const role of [UserRole.Active, UserRole.Staff, UserRole.Admin]) {
+    for (const role of ['active', 'staff', 'admin']) {
       asRole(role)
       const w = await modal(overview({ steps: [serverStep(1, { is_available: true })] }))
       expect(labels(w), `${role} should be offered Start`).toContain('Start Training')
@@ -166,13 +186,13 @@ describe('the action buttons, against what the server actually sends', () => {
   })
 
   it('withholds Start on a step whose prerequisites are not met', async () => {
-    asRole(UserRole.Staff)
+    asRole('staff')
     const w = await modal(overview({ steps: [serverStep(1, { is_available: false })] }))
     expect(labels(w)).not.toContain('Start Training')
   })
 
   it('withholds Start once a step has been started', async () => {
-    asRole(UserRole.Staff)
+    asRole('staff')
     const w = await modal(
       overview({
         steps: [
@@ -187,7 +207,7 @@ describe('the action buttons, against what the server actually sends', () => {
   })
 
   it('offers Mark Complete for a session in progress, to an instructor', async () => {
-    asRole(UserRole.Staff)
+    asRole('staff')
     const w = await modal(
       overview({
         steps: [serverStep(1, { user_progress: progress(TrainingStatus.InProgress) })],
@@ -197,7 +217,7 @@ describe('the action buttons, against what the server actually sends', () => {
   })
 
   it('offers Retry after a failure', async () => {
-    asRole(UserRole.Staff)
+    asRole('staff')
     const w = await modal(
       overview({ steps: [serverStep(1, { user_progress: progress(TrainingStatus.Failed) })] })
     )
@@ -205,7 +225,7 @@ describe('the action buttons, against what the server actually sends', () => {
   })
 
   it('offers nothing on a completed step', async () => {
-    asRole(UserRole.Staff)
+    asRole('staff')
     const w = await modal(
       overview({ steps: [serverStep(1, { user_progress: progress(TrainingStatus.Completed) })] })
     )
@@ -215,7 +235,7 @@ describe('the action buttons, against what the server actually sends', () => {
   })
 
   it('opens the start modal on the step the button belongs to', async () => {
-    asRole(UserRole.Staff)
+    asRole('staff')
     const w = await modal(overview({ steps: [serverStep(1, { is_available: true })] }))
     await w
       .findAll('button')
@@ -360,17 +380,17 @@ describe('what it loads', () => {
 
 describe('who sees the management controls', () => {
   it('shows step management to staff and admins only', async () => {
-    asRole(UserRole.Active)
+    asRole('active')
     expect(labels(await modal())).not.toContain('Add Training Step')
 
-    asRole(UserRole.Staff)
+    asRole('staff')
     expect(labels(await modal())).toContain('Add Training Step')
   })
 })
 
 describe('the child modals it owns', () => {
   it('reloads and announces an update when training is started', async () => {
-    asRole(UserRole.Staff)
+    asRole('staff')
     const w = await modal(overview({ steps: [serverStep(1, { is_available: true })] }))
     await w
       .findAll('button')
@@ -412,11 +432,12 @@ describe('closing', () => {
 // else -- the exact inversion of what a member-facing attestation is for.
 
 async function modalAs(
-  role: UserRole,
+  role: string,
   ov: ToolTrainingOverview,
   subjectId?: string
 ): Promise<Wrapper> {
   authState.user = { id: 'u1', role }
+  authState.permissions = SEED_PERMISSIONS[role] ?? []
   mocks.getToolTrainingOverview.mockResolvedValue({ success: true, data: ov })
   // Cast for the same reason TOOL is cast: the component reads one field of it,
   // and writing out nine more would be nine more chances to describe a user the
@@ -435,7 +456,7 @@ const oneStep = (over: Partial<TrainingStep>) =>
 
 describe('the safety document on a step', () => {
   it('renders a relative URL through the router rather than as a page load', async () => {
-    const w = await modalAs(UserRole.Active, oneStep({ training_materials_url: '/wiki/safety' }))
+    const w = await modalAs('active', oneStep({ training_materials_url: '/wiki/safety' }))
     const link = w.find('[data-test="step-materials"] a')
 
     expect(link.exists()).toBe(true)
@@ -447,7 +468,7 @@ describe('the safety document on a step', () => {
 
   it('renders an external URL as an anchor that cannot reach back', async () => {
     const w = await modalAs(
-      UserRole.Active,
+      'active',
       oneStep({ training_materials_url: 'https://example.org/manual.pdf' })
     )
     const link = w.find('[data-test="step-materials"] a')
@@ -466,7 +487,7 @@ describe('the safety document on a step', () => {
     // written -- the API accepts the field directly -- and Vue does not
     // sanitise an href binding. So the render side checks too.
     for (const hostile of ['javascript:alert(1)', 'data:text/html,<script>x</script>']) {
-      const w = await modalAs(UserRole.Active, oneStep({ training_materials_url: hostile }))
+      const w = await modalAs('active', oneStep({ training_materials_url: hostile }))
       expect(
         w.find('[data-test="step-materials"]').exists(),
         `${hostile} was rendered as a link`
@@ -475,24 +496,24 @@ describe('the safety document on a step', () => {
   })
 
   it('renders nothing when the step carries no document', async () => {
-    const w = await modalAs(UserRole.Active, oneStep({}))
+    const w = await modalAs('active', oneStep({}))
     expect(w.find('[data-test="step-materials"]').exists()).toBe(false)
   })
 })
 
 describe('confirming you have read the documentation', () => {
   it('offers the confirmation only on a self-service step', async () => {
-    const plain = await modalAs(UserRole.Active, oneStep({}))
+    const plain = await modalAs('active', oneStep({}))
     expect(plain.find('[data-test="attest"]').exists()).toBe(false)
 
-    const selfServe = await modalAs(UserRole.Active, oneStep({ self_attestable: true }))
+    const selfServe = await modalAs('active', oneStep({ self_attestable: true }))
     expect(selfServe.find('[data-test="attest"]').exists()).toBe(true)
   })
 
   it('offers it to a member, who is offered Mark Complete by nothing', async () => {
     // The whole point. `isInstructor` is `canManageTraining`, so a control
     // hung off it is invisible to exactly the people this feature is for.
-    const w = await modalAs(UserRole.Active, oneStep({ self_attestable: true }))
+    const w = await modalAs('active', oneStep({ self_attestable: true }))
 
     expect(w.find('[data-test="attest"]').exists()).toBe(true)
     expect(labels(w)).not.toContain('Mark Complete')
@@ -501,7 +522,7 @@ describe('confirming you have read the documentation', () => {
   it('withholds Start Training on a self-service step', async () => {
     // Start would create an in-progress row the member cannot then complete by
     // any other route, which is a dead end that looks like a broken button.
-    const w = await modalAs(UserRole.Active, oneStep({ self_attestable: true }))
+    const w = await modalAs('active', oneStep({ self_attestable: true }))
     expect(labels(w)).not.toContain('Start Training')
   })
 
@@ -510,12 +531,12 @@ describe('confirming you have read the documentation', () => {
     // passes the staff gate -- so a box rendered here would record an
     // attestation in a name that is not the ticker's. This is the UI half of
     // that rule and the only half that applies to staff.
-    const w = await modalAs(UserRole.Admin, oneStep({ self_attestable: true }), 'someone')
+    const w = await modalAs('admin', oneStep({ self_attestable: true }), 'someone')
     expect(w.find('[data-test="attest"]').exists()).toBe(false)
   })
 
   it('starts then completes, in that order, for the signed-in user', async () => {
-    const w = await modalAs(UserRole.Active, oneStep({ self_attestable: true }))
+    const w = await modalAs('active', oneStep({ self_attestable: true }))
     await w.find('[data-test="attest-box"]').trigger('change')
     await flushPromises()
 
@@ -535,7 +556,7 @@ describe('confirming you have read the documentation', () => {
     // The server refuses a self-attestation carrying `assessment_score`. This
     // asserts the client does not send one at all, so that refusal is a
     // backstop rather than something a user can trip.
-    const w = await modalAs(UserRole.Active, oneStep({ self_attestable: true }))
+    const w = await modalAs('active', oneStep({ self_attestable: true }))
     await w.find('[data-test="attest-box"]').trigger('change')
     await flushPromises()
 
@@ -546,7 +567,7 @@ describe('confirming you have read the documentation', () => {
   })
 
   it('reloads the overview so the tool gate reflects the new state', async () => {
-    const w = await modalAs(UserRole.Active, oneStep({ self_attestable: true }))
+    const w = await modalAs('active', oneStep({ self_attestable: true }))
     mocks.getToolTrainingOverview.mockClear()
 
     await w.find('[data-test="attest-box"]').trigger('change')
@@ -567,7 +588,7 @@ describe('confirming you have read the documentation', () => {
     })
 
   it('shows a completed confirmation as done and disabled', async () => {
-    const w = await modalAs(UserRole.Active, alreadyConfirmed())
+    const w = await modalAs('active', alreadyConfirmed())
 
     expect(w.find('[data-test="attest-box"]').attributes('disabled')).toBeDefined()
     expect(w.find('[data-test="attest"]').text()).toContain('Confirmed')
@@ -589,12 +610,12 @@ describe('confirming you have read the documentation', () => {
         }),
       ],
     })
-    const withDate = await modalAs(UserRole.Active, dated)
+    const withDate = await modalAs('active', dated)
     expect(withDate.find('[data-test="attest"]').text()).toContain('Mar 4, 2026')
 
     // A row with no completed_at is not a shape the server sends, but it is the
     // shape a defensive render has to survive.
-    const undated = await modalAs(UserRole.Active, alreadyConfirmed())
+    const undated = await modalAs('active', alreadyConfirmed())
     expect(undated.find('[data-test="attest"]').text().trim()).toBe('Confirmed')
   })
 
@@ -604,7 +625,7 @@ describe('confirming you have read the documentation', () => {
     // handler's own guard deleted -- which is exactly what a mutation check
     // caught it doing. Dispatching the DOM event directly gets past the
     // attribute and reaches the handler, which is the thing under test.
-    const w = await modalAs(UserRole.Active, alreadyConfirmed())
+    const w = await modalAs('active', alreadyConfirmed())
 
     w.find('[data-test="attest-box"]').element.dispatchEvent(new Event('change'))
     await flushPromises()
@@ -618,7 +639,7 @@ describe('confirming you have read the documentation', () => {
       success: false,
       error: 'A self-service confirmation cannot carry an assessment score',
     })
-    const w = await modalAs(UserRole.Active, oneStep({ self_attestable: true }))
+    const w = await modalAs('active', oneStep({ self_attestable: true }))
 
     await w.find('[data-test="attest-box"]').trigger('change')
     await flushPromises()
@@ -664,7 +685,7 @@ describe('who the child modals act on', () => {
 
   it('passes the signed-in user to Start Training when mounted the way ToolCard mounts it', async () => {
     // No `user` prop, which is the member's path and the one that threw.
-    const w = await modalAs(UserRole.Active, oneStep({}))
+    const w = await modalAs('active', oneStep({}))
     await press(w, 'Start Training')
 
     const passed = startSubject(w)
@@ -678,7 +699,7 @@ describe('who the child modals act on', () => {
   it('passes the named subject when staff are looking at somebody else', async () => {
     // The case the prop exists for: the modal must not silently retarget a
     // staff member's own account when they are acting for a trainee.
-    const w = await modalAs(UserRole.Staff, oneStep({}), 'someone-else')
+    const w = await modalAs('staff', oneStep({}), 'someone-else')
     await press(w, 'Start Training')
 
     expect(startSubject(w)?.id).toBe('someone-else')
@@ -692,7 +713,7 @@ describe('who the child modals act on', () => {
         serverStep(1, { is_available: true, user_progress: progress(TrainingStatus.InProgress) }),
       ],
     })
-    const w = await modalAs(UserRole.Staff, inProgress)
+    const w = await modalAs('staff', inProgress)
     await press(w, 'Mark Complete')
 
     const passed = completeSubject(w)
@@ -703,7 +724,7 @@ describe('who the child modals act on', () => {
   it('renders no stray markup after the child modals', async () => {
     // There was a second `/>` after CompleteTrainingModal, which the template
     // compiler treats as text -- so the modal body carried a literal "/>".
-    const w = await modalAs(UserRole.Active, oneStep({}))
+    const w = await modalAs('active', oneStep({}))
     expect(w.text()).not.toContain('/>')
   })
 })

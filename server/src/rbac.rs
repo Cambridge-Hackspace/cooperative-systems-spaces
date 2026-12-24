@@ -34,6 +34,10 @@ pub struct Role {
     pub level: i16,
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
+    /// What people see; `name` is the stable key rules and settings refer to.
+    pub display_name: Option<String>,
+    /// One of the roles a member holds exactly one of (#301).
+    pub is_tier: bool,
 }
 
 /// The role graph loaded into memory: each role's own permissions, its direct
@@ -46,6 +50,8 @@ pub struct RoleGraph {
     inherits: HashMap<Uuid, Vec<Uuid>>,
     level: HashMap<Uuid, i16>,
     by_name: HashMap<String, Uuid>,
+    /// The tier roles (`roles.is_tier`, #301).
+    tiers: HashSet<Uuid>,
 }
 
 impl RoleGraph {
@@ -84,7 +90,66 @@ impl RoleGraph {
                 role_inheritance::inherits_role_id,
             ))
             .load(conn)?;
-        Ok(Self::from_rows(&role_rows, &perm_rows, &edge_rows))
+        let tier_ids: Vec<Uuid> = roles::table
+            .filter(roles::is_tier.eq(true))
+            .select(roles::id)
+            .load(conn)?;
+        Ok(Self::from_rows(&role_rows, &perm_rows, &edge_rows).with_tiers(&tier_ids))
+    }
+
+    /// Mark `ids` as the tier roles (#301). Ids the graph does not know are
+    /// ignored.
+    pub fn with_tiers(mut self, ids: &[Uuid]) -> Self {
+        self.tiers = ids
+            .iter()
+            .copied()
+            .filter(|id| self.level.contains_key(id))
+            .collect();
+        self
+    }
+
+    /// Whether the role named `name` is a tier role.
+    pub fn is_tier(&self, name: &str) -> bool {
+        self.by_name
+            .get(name)
+            .is_some_and(|id| self.tiers.contains(id))
+    }
+
+    /// The tier roles, lowest level first; ties broken by name so the order
+    /// is stable.
+    pub fn tiers(&self) -> Vec<(String, i16)> {
+        let mut out: Vec<(String, i16)> = self
+            .by_name
+            .iter()
+            .filter(|(_, id)| self.tiers.contains(id))
+            .map(|(name, id)| (name.clone(), self.level.get(id).copied().unwrap_or(0)))
+            .collect();
+        out.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+        out
+    }
+
+    /// The lowest tier, which is what an account starts with; `None` when the
+    /// deployment has no tier at all.
+    pub fn lowest_tier(&self) -> Option<String> {
+        self.tiers().into_iter().next().map(|(name, _)| name)
+    }
+
+    /// The lowest tier that holds `key`, directly or by inheritance: the
+    /// tier that *means* that permission (the member tier for
+    /// `member.access`, staff for `staff.access`, ...), found by what it
+    /// carries rather than what it is called.
+    pub fn lowest_tier_with(&self, key: &str) -> Option<String> {
+        self.tiers()
+            .into_iter()
+            .find(|(name, _)| self.has_permission_for_role_name(name, key))
+            .map(|(name, _)| name)
+    }
+
+    /// Whether the role named `name` carries any of `keys`, directly or by
+    /// inheritance. An unknown name carries nothing.
+    pub fn carries_any(&self, name: &str, keys: &[&str]) -> bool {
+        keys.iter()
+            .any(|k| self.has_permission_for_role_name(name, k))
     }
 
     pub fn role_id(&self, name: &str) -> Option<Uuid> {
@@ -367,5 +432,69 @@ mod tests {
     fn an_unknown_role_is_held_by_nobody() {
         let (g, ids) = ladder();
         assert!(!g.holds_role(&ids, "no-such-role"));
+    }
+
+    // #301: what a tier means is found by what it carries, not its name. The
+    // names here are deliberately not the seed's, so nothing can lean on them.
+    #[test]
+    fn tiers_are_found_by_flag_and_ordered_by_level() {
+        let (g, [unknown, newbie, member, staff, admin]) = ladder();
+        let g = g.with_tiers(&[admin, member, newbie, staff, uid(99)]);
+        assert_eq!(
+            g.tiers(),
+            vec![
+                ("newbie".to_string(), 1),
+                ("member".to_string(), 2),
+                ("staff".to_string(), 3),
+                ("admin".to_string(), 4),
+            ],
+            "the unknown id is ignored and a role without the flag is not a tier"
+        );
+        assert!(g.is_tier("member"));
+        assert!(!g.is_tier("unknown"), "{unknown} carries no tier flag");
+        assert!(!g.is_tier("nobody"));
+        assert_eq!(g.lowest_tier().as_deref(), Some("newbie"));
+    }
+
+    #[test]
+    fn the_tier_that_means_a_permission_is_the_lowest_holding_it() {
+        let (g, [_, newbie, member, staff, admin]) = ladder();
+        let g = g.with_tiers(&[newbie, member, staff, admin]);
+        assert_eq!(
+            g.lowest_tier_with("member.access").as_deref(),
+            Some("member")
+        );
+        assert_eq!(g.lowest_tier_with("staff.access").as_deref(), Some("staff"));
+        assert_eq!(g.lowest_tier_with("admin.access").as_deref(), Some("admin"));
+        assert_eq!(g.lowest_tier_with("no.such"), None);
+        // Renaming a tier changes nothing: the answer follows the permission.
+        let renamed = RoleGraph::from_rows(
+            &[(member, "full-member".into(), 2), (staff, "crew".into(), 3)],
+            &[
+                (member, "member.access".to_string()),
+                (staff, "staff.access".to_string()),
+            ],
+            &[(staff, member)],
+        )
+        .with_tiers(&[member, staff]);
+        assert_eq!(
+            renamed.lowest_tier_with("member.access").as_deref(),
+            Some("full-member")
+        );
+        assert_eq!(
+            renamed.lowest_tier_with("staff.access").as_deref(),
+            Some("crew")
+        );
+    }
+
+    #[test]
+    fn carrying_follows_inheritance() {
+        let (g, _) = ladder();
+        assert!(
+            g.carries_any("admin", &["staff.access"]),
+            "admin inherits staff"
+        );
+        assert!(!g.carries_any("member", &["staff.access", "admin.access"]));
+        assert!(!g.carries_any("nobody", &["member.access"]));
     }
 }

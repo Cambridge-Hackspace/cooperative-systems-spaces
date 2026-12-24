@@ -2066,6 +2066,16 @@ impl ConfigManager {
 
     /// Reload configuration from disk
     pub fn reload_config(&self) -> Result<()> {
+        self.reload_config_checked(|_| Ok(()))
+    }
+
+    /// Reload, refusing the new configuration if `check` does: for checks
+    /// that need more than the file, such as the roles table (#301). The
+    /// running configuration is untouched unless every check passes.
+    pub fn reload_config_checked(
+        &self,
+        check: impl FnOnce(&AppConfig) -> Result<()>,
+    ) -> Result<()> {
         let config_path = self
             .config_path
             .as_ref()
@@ -2078,6 +2088,7 @@ impl ConfigManager {
 
         // Validate the new configuration
         validate_config(&new_config)?;
+        check(&new_config)?;
 
         // Update the configuration atomically
         {
@@ -2284,9 +2295,9 @@ fn validate_config(config: &AppConfig) -> Result<()> {
     // The membership module governs money and role changes, so a switched-on but
     // incoherent configuration is refused at boot and reload rather than left to
     // misbehave. due_amount must parse to a positive decimal (dues that are zero
-    // or unparseable make "balance covers dues" meaningless), and the billing
-    // roles must sit at or below Member with lapsed strictly below member -- the
-    // hard stop that keeps billing from ever granting or restoring Staff/Admin.
+    // or unparseable make "balance covers dues" meaningless). The billing roles
+    // -- the hard stop that keeps billing from ever granting or restoring
+    // staff or admin -- are checked against the roles table where it exists.
     if config.membership.enabled {
         use std::str::FromStr;
         match bigdecimal::BigDecimal::from_str(config.membership.due_amount.trim()) {
@@ -2307,35 +2318,19 @@ fn validate_config(config: &AppConfig) -> Result<()> {
                 ));
             }
         }
-        let member_rank = crate::models::role::tier_rank(&config.membership.member_role)
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "membership.member_role ({:?}) is not a known tier role \
-                     (guest, historical, active, staff, admin).",
-                    config.membership.member_role
-                )
-            })?;
-        let lapsed_rank = crate::models::role::tier_rank(&config.membership.lapsed_role)
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "membership.lapsed_role ({:?}) is not a known tier role \
-                     (guest, historical, active, staff, admin).",
-                    config.membership.lapsed_role
-                )
-            })?;
-        let active_rank = crate::models::role::tier_rank(crate::models::role::ACTIVE)
-            .expect("active is a tier role");
-        if member_rank > active_rank {
-            return Err(anyhow::anyhow!(
-                "membership.member_role must be active or lower; billing must never \
-                 grant staff or admin."
-            ));
-        }
-        if lapsed_rank >= member_rank {
-            return Err(anyhow::anyhow!(
-                "membership.lapsed_role must rank below membership.member_role, so a \
-                 lapse is an actual downgrade."
-            ));
+        // Which roles these may be depends on the roles table (#301): checked
+        // against it at boot and on reload by
+        // `membership_plans::membership_roles_error`. Here, only that they are
+        // set.
+        for (key, value) in [
+            ("member_role", &config.membership.member_role),
+            ("lapsed_role", &config.membership.lapsed_role),
+        ] {
+            if value.trim().is_empty() {
+                return Err(anyhow::anyhow!(
+                    "membership.enabled is true but membership.{key} is empty."
+                ));
+            }
         }
     }
 
@@ -2851,9 +2846,23 @@ mod tests {
     fn the_reload_path_calls_the_reload_loader() {
         const SOURCE: &str = include_str!("config.rs");
 
-        let after = SOURCE
-            .split_once("pub fn reload_config")
+        // #301: reload_config delegates to reload_config_checked, which does
+        // the loading; the wrapper must stay a pure delegation, and the body
+        // checked below is the one that loads.
+        let wrapper = SOURCE
+            .split_once("pub fn reload_config(")
             .expect("config.rs no longer defines reload_config; rewrite this check")
+            .1
+            .split_once("\n    }\n")
+            .expect("reload_config's body is not delimited as expected; rewrite this check")
+            .0;
+        assert!(
+            wrapper.contains("self.reload_config_checked("),
+            "reload_config no longer delegates to reload_config_checked; rewrite this check"
+        );
+        let after = SOURCE
+            .split_once("pub fn reload_config_checked(")
+            .expect("config.rs no longer defines reload_config_checked; rewrite this check")
             .1;
         let body = after
             .split_once("\n    }\n")
@@ -3298,13 +3307,12 @@ mod tests {
 #[cfg(test)]
 mod mfa_enforcement_tests {
     use super::{AuthMfaConfig, MfaEnforcement};
-    use crate::models::role;
-
-    // The tier roles, plus the two that predate a login: an anonymous request
-    // resolves to no role (its staffness is simply false), and a logged-in user
-    // with no assignment sits at `guest`. Both are the "easy to forget" rows the
-    // exhaustive table below exists to pin.
-    const ALL_ROLES: [&str; 5] = role::TIERS;
+    // The seeded tier roles, plus the two that predate a login: an anonymous
+    // request resolves to no role (its staffness is simply false), and a
+    // logged-in user with no assignment sits at `guest`. Both are the "easy to
+    // forget" rows the exhaustive table below exists to pin. Written out: the
+    // code no longer keeps a list of tier names (#301).
+    const ALL_ROLES: [&str; 5] = ["guest", "historical", "active", "staff", "admin"];
 
     const ALL_ENFORCEMENTS: [MfaEnforcement; 3] = [
         MfaEnforcement::OptIn,

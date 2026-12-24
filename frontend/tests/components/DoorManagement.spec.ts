@@ -17,11 +17,13 @@
 // the responses and Tier 1b's door vectors own what a rule with a
 // non-UUID user value means to the evaluator.
 
+import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, h, KeepAlive, nextTick } from 'vue'
 
 const mocks = vi.hoisted(() => ({
+  tiers: vi.fn(),
   listDoors: vi.fn(),
   getDoor: vi.fn(),
   createDoor: vi.fn(),
@@ -65,6 +67,8 @@ vi.mock('@/utils/api', () => ({
     removeRule: mocks.removeRule,
   },
   rbacApi: { config: mocks.rbacConfig },
+  // #301: a role rule's choices are the server's tiers.
+  rolesApi: { tiers: mocks.tiers },
   toolModulesApi: {
     listModules: mocks.listBindings,
     createModule: mocks.createBinding,
@@ -77,14 +81,7 @@ vi.mock('@/utils/api', () => ({
 vi.mock('qrcode', () => ({ default: { toDataURL: mocks.toDataURL } }))
 
 import DoorManagement from '@/components/DoorManagement.vue'
-import {
-  UserRole,
-  type Door,
-  type DoorAccessRule,
-  type DoorDetail,
-  type Place,
-  type User,
-} from '@/types'
+import { type Door, type DoorAccessRule, type DoorDetail, type Place, type User } from '@/types'
 
 const PLACES: Place[] = [
   {
@@ -118,7 +115,7 @@ const USERS: User[] = [
     email: 'ada@example.test',
     full_name: 'Ada Lovelace',
     is_active: true,
-    role: UserRole.Active,
+    role: 'active',
     created_at: '2026-01-01T00:00:00Z',
     updated_at: '2026-01-01T00:00:00Z',
     profile: {},
@@ -183,8 +180,27 @@ const stubs = {
 
 let confirmResult = true
 
+/** The seed's tiers plus an onboarding tier that carries no member access. */
+const TIERS = [
+  { name: 'guest', display_name: 'Guest', level: 10, member: false, staff: false, admin: false },
+  { name: 'historical', display_name: null, level: 20, member: false, staff: false, admin: false },
+  { name: 'onboarding', display_name: null, level: 25, member: false, staff: false, admin: false },
+  {
+    name: 'active',
+    display_name: 'Active member',
+    level: 30,
+    member: true,
+    staff: false,
+    admin: false,
+  },
+  { name: 'staff', display_name: null, level: 40, member: true, staff: true, admin: false },
+  { name: 'admin', display_name: null, level: 50, member: true, staff: true, admin: true },
+]
+
 beforeEach(() => {
+  setActivePinia(createPinia())
   for (const m of Object.values(mocks)) m.mockReset()
+  mocks.tiers.mockResolvedValue({ success: true, data: TIERS })
   mocks.listDoors.mockResolvedValue({ success: true, data: [] })
   mocks.listPlaces.mockResolvedValue({ success: true, data: PLACES })
   mocks.listSchedules.mockResolvedValue({ success: true, data: [] })
@@ -423,12 +439,13 @@ describe('the rule editor', () => {
     expect(row?.text()).toContain('Holds role')
   })
 
-  // Recorded as a decision rather than a defect: `UserRole` has five members
-  // and the role rule offers three. A rule for "historical or above" would
+  // Recorded as a decision rather than a defect: the role rule offers only the
+  // tiers carrying member access. A rule for "historical or above" would
   // admit every lapsed member, and "guest or above" would admit everyone
   // logged in -- so leaving them out is defensible. It is pinned so that stays
-  // a decision.
-  it('offers only the three roles above guest/historical', async () => {
+  // a decision. Since #301 it is said by what a tier carries: the onboarding
+  // tier, which carries no member access, is left out too.
+  it('offers only the tiers carrying member access', async () => {
     const w = await page([door()])
     await openDetail(w)
     const values = w
@@ -436,9 +453,10 @@ describe('the rule editor', () => {
       .findAll('option')
       .map((o) => o.attributes('value'))
 
-    expect(values).toEqual([UserRole.Active, UserRole.Staff, UserRole.Admin])
-    expect(values).not.toContain(UserRole.Guest)
-    expect(values).not.toContain(UserRole.Historical)
+    expect(values).toEqual(['active', 'staff', 'admin'])
+    expect(values).not.toContain('guest')
+    expect(values).not.toContain('historical')
+    expect(values).not.toContain('onboarding')
   })
 
   // FINDING, pinned, and the one that produces a rule nobody meant. The kind

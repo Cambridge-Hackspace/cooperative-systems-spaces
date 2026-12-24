@@ -434,6 +434,13 @@ export const homeLinksApi = {
 
 // RBAC administration API (#65): roles, the permission matrix, inheritance, and
 // user role assignment.
+/** The tiers, lowest first, with their labels and meaning (#301). */
+export const rolesApi = withErrorGuard({
+  tiers() {
+    return apiClient.get<import('@/types').Tier[]>('/roles/tiers')
+  },
+})
+
 export const rbacApi = withErrorGuard({
   config() {
     return apiClient.get<import('@/types').RbacConfig>('/admin/rbac')

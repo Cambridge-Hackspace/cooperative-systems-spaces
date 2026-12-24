@@ -197,12 +197,20 @@ async fn register(
     let should_be_admin = config.should_grant_admin_role(&payload.email)
         && state.db.count_active_admins().map_err(ApiError::from)? == 0;
 
-    // New users get the `guest` tier; the setup admin address gets `admin`.
+    // New users get the lowest tier; the setup admin address gets the lowest
+    // tier carrying "admin.access". Both are found in the roles table, not by
+    // name (#301).
+    let graph = state.db.rbac();
     let assigned_role = if should_be_admin {
-        crate::models::role::ADMIN
+        graph.lowest_tier_with("admin.access")
     } else {
-        crate::models::role::GUEST
-    };
+        graph.lowest_tier()
+    }
+    .ok_or_else(|| {
+        ApiError::InternalServerError(
+            "no tier role is configured to give a new account".to_string(),
+        )
+    })?;
     let new_user = NewUser::new(
         payload.username,
         payload.email,
@@ -212,7 +220,7 @@ async fn register(
 
     let created_user = state
         .db
-        .create_user(&new_user, assigned_role)
+        .create_user(&new_user, &assigned_role)
         .map_err(ApiError::from)?;
 
     // Clear throttle on successful registration
@@ -229,9 +237,9 @@ async fn register(
             created_user.id,
             &created_user.username,
             &created_user.email,
-            assigned_role, // role assigned to the new user
-            None,          // No IP tracking for now
-            None,          // No User-Agent tracking for now
+            &assigned_role, // role assigned to the new user
+            None,           // No IP tracking for now
+            None,           // No User-Agent tracking for now
         )
         .await
     {
@@ -258,7 +266,7 @@ async fn register(
     };
 
     Ok(Json(ApiResponse::success_with_message(
-        UserResponse::from_user(created_user, assigned_role.to_string()),
+        UserResponse::from_user(created_user, assigned_role.clone()),
         message,
     )))
 }

@@ -478,10 +478,7 @@ const trainingHistoryError = ref('')
 const selectedStep = ref<TrainingStep | null>(null)
 
 // Computed
-const canManageTraining = computed(() => {
-  const userRole = auth.user?.role?.toLowerCase()
-  return userRole === 'staff' || userRole === 'admin'
-})
+const canManageTraining = computed(() => auth.isStaff) // staff access, not a role name (#301)
 
 const isInstructor = computed(() => {
   return canManageTraining.value

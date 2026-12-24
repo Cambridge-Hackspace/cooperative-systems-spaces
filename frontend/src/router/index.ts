@@ -1,6 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
-import { UserRole } from '@/types'
 
 const router = createRouter({
   history: createWebHistory('/'),
@@ -142,7 +141,7 @@ const router = createRouter({
       component: () => import('@/views/AdminView.vue'),
       meta: {
         requiresAuth: true,
-        requiredRole: UserRole.Admin,
+        requiredPermission: 'admin.access',
       },
     },
     {
@@ -151,7 +150,7 @@ const router = createRouter({
       component: () => import('@/views/RosterView.vue'),
       meta: {
         requiresAuth: true,
-        requiredRole: UserRole.Staff,
+        requiredPermission: 'staff.access',
       },
     },
     {
@@ -170,7 +169,7 @@ const router = createRouter({
       component: () => import('@/views/AuditView.vue'),
       meta: {
         requiresAuth: true,
-        requiredRole: UserRole.Admin,
+        requiredPermission: 'admin.access',
       },
     },
     {
@@ -179,7 +178,7 @@ const router = createRouter({
       component: () => import('@/views/RolesAdminView.vue'),
       meta: {
         requiresAuth: true,
-        requiredRole: UserRole.Admin,
+        requiredPermission: 'admin.access',
       },
     },
     {
@@ -188,7 +187,7 @@ const router = createRouter({
       component: () => import('@/components/DeviceManagement.vue'),
       meta: {
         requiresAuth: true,
-        requiredRole: UserRole.Admin,
+        requiredPermission: 'admin.access',
       },
     },
     {
@@ -197,7 +196,7 @@ const router = createRouter({
       component: () => import('@/components/WebhookManagement.vue'),
       meta: {
         requiresAuth: true,
-        requiredRole: UserRole.Admin,
+        requiredPermission: 'admin.access',
       },
     },
     {
@@ -206,7 +205,7 @@ const router = createRouter({
       component: () => import('@/components/Cmi5Management.vue'),
       meta: {
         requiresAuth: true,
-        requiredRole: UserRole.Admin,
+        requiredPermission: 'admin.access',
       },
     },
     {
@@ -249,7 +248,7 @@ const router = createRouter({
       component: () => import('@/components/ProfileConfigAdmin.vue'),
       meta: {
         requiresAuth: true,
-        requiredRole: UserRole.Admin,
+        requiredPermission: 'admin.access',
       },
     },
     {
@@ -259,7 +258,7 @@ const router = createRouter({
       component: () => import('@/components/OAuthAppsManagement.vue'),
       meta: {
         requiresAuth: true,
-        requiredRole: UserRole.Admin,
+        requiredPermission: 'admin.access',
       },
     },
     {
@@ -267,13 +266,13 @@ const router = createRouter({
       path: '/admin/visitors/visits',
       name: 'admin-visits',
       component: () => import('@/views/VisitsView.vue'),
-      meta: { requiresAuth: true, requiredRole: UserRole.Admin },
+      meta: { requiresAuth: true, requiredPermission: 'admin.access' },
     },
     {
       path: '/admin/visitors/visits/:id',
       name: 'admin-visit',
       component: () => import('@/views/VisitRecordView.vue'),
-      meta: { requiresAuth: true, requiredRole: UserRole.Admin },
+      meta: { requiresAuth: true, requiredPermission: 'admin.access' },
     },
     {
       // #256: the visitor kiosk's own screen. Signed in as a paired device,
@@ -290,7 +289,7 @@ const router = createRouter({
       component: () => import('@/components/VisitorDocumentsManagement.vue'),
       meta: {
         requiresAuth: true,
-        requiredRole: UserRole.Admin,
+        requiredPermission: 'admin.access',
       },
     },
     {
@@ -313,7 +312,7 @@ const router = createRouter({
       component: () => import('@/components/GroupsioManagement.vue'),
       meta: {
         requiresAuth: true,
-        requiredRole: UserRole.Admin,
+        requiredPermission: 'admin.access',
       },
     },
     {
@@ -322,7 +321,7 @@ const router = createRouter({
       component: () => import('@/components/MembershipManagement.vue'),
       meta: {
         requiresAuth: true,
-        requiredRole: UserRole.Admin,
+        requiredPermission: 'admin.access',
       },
     },
     {
@@ -331,7 +330,7 @@ const router = createRouter({
       component: () => import('@/components/ToolBillingManagement.vue'),
       meta: {
         requiresAuth: true,
-        requiredRole: UserRole.Admin,
+        requiredPermission: 'admin.access',
       },
     },
     {
@@ -344,7 +343,7 @@ const router = createRouter({
       component: () => import('@/components/FacilityManagement.vue'),
       meta: {
         requiresAuth: true,
-        requiredRole: UserRole.Admin,
+        requiredPermission: 'admin.access',
       },
     },
     {
@@ -353,7 +352,7 @@ const router = createRouter({
       component: () => import('@/components/NfcDeviceProvisioning.vue'),
       meta: {
         requiresAuth: true,
-        requiredRole: UserRole.Admin,
+        requiredPermission: 'admin.access',
       },
     },
     {
@@ -362,7 +361,7 @@ const router = createRouter({
       component: () => import('@/components/HomeLinkManagement.vue'),
       meta: {
         requiresAuth: true,
-        requiredRole: UserRole.Admin,
+        requiredPermission: 'admin.access',
       },
     },
     // Backward-compatible deep links — redirect into the combined Facility page.
@@ -392,7 +391,7 @@ const router = createRouter({
       component: () => import('@/views/TrainingView.vue'),
       meta: {
         requiresAuth: true,
-        requiredRole: UserRole.Staff,
+        requiredPermission: 'staff.access',
       },
     },
     {
@@ -401,7 +400,7 @@ const router = createRouter({
       component: () => import('@/views/UsersView.vue'),
       meta: {
         requiresAuth: true,
-        requiredRole: UserRole.Staff,
+        requiredPermission: 'staff.access',
       },
     },
     {
@@ -441,8 +440,8 @@ router.beforeEach(async (to) => {
 
   const requiresAuth = to.matched.some((record) => record.meta.requiresAuth)
   const requiresGuest = to.matched.some((record) => record.meta.requiresGuest)
-  const requiredRole = to.matched.find((record) => record.meta.requiredRole)?.meta.requiredRole as
-    UserRole | undefined
+  const requiredPermission = to.matched.find((record) => record.meta.requiredPermission)?.meta
+    .requiredPermission as string | undefined
 
   // Handle guest-only routes (login, register)
   if (requiresGuest && authStore.isAuthenticated) {
@@ -457,28 +456,11 @@ router.beforeEach(async (to) => {
     }
   }
 
-  // Handle role-based access control
-  if (requiredRole && authStore.user) {
-    const userRole = authStore.user.role
-
-    // Check if user has required role or higher
-    const roleHierarchy: Record<string, number> = {
-      guest: 1,
-      historical: 2,
-      active: 3,
-      staff: 4,
-      admin: 5,
-    }
-
-    const userRoleString = String(userRole).toLowerCase()
-    const requiredRoleString = String(requiredRole).toLowerCase()
-
-    const userLevel = roleHierarchy[userRoleString] || 0
-    const requiredLevel = roleHierarchy[requiredRoleString] || 0
-
-    if (userLevel < requiredLevel) {
-      return { name: 'home' }
-    }
+  // Access is the permission a route asks for (#301), never a role name: a
+  // tier can be renamed or added without the client knowing it. Fail-closed:
+  // a permission the user does not hold -- a typo included -- admits nobody.
+  if (requiredPermission && !authStore.hasPermission(requiredPermission)) {
+    return { name: 'home' }
   }
 
   // Handle profile routes
