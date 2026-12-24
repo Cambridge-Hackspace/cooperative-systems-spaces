@@ -22,7 +22,7 @@
 // What this spec does NOT prove: anything about training progress. There is no
 // endpoint to prove it against.
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
@@ -57,8 +57,8 @@ function step(over: Partial<TrainingStep> = {}): TrainingStep {
   }
 }
 
-let consoleError: ReturnType<typeof vi.spyOn>
-let consoleWarn: ReturnType<typeof vi.spyOn>
+let consoleError: MockInstance<typeof console.error>
+let consoleWarn: MockInstance<typeof console.warn>
 beforeEach(() => {
   tiers.mockResolvedValue({ success: true, data: [] })
   consoleError = vi.spyOn(console, 'error')
@@ -157,7 +157,9 @@ describe('the tier labels it asks for', () => {
     expect(tiers).toHaveBeenCalled()
     // Let the request settle first: an error logged later than the assertion
     // is exactly the race this exists to catch.
-    await Promise.all(tiers.mock.results.map((r) => Promise.resolve(r.value).catch(() => undefined)))
+    await Promise.all(
+      tiers.mock.results.map((r) => Promise.resolve(r.value).catch(() => undefined))
+    )
     await flushPromises()
     expect(consoleWarn, 'mounting the modal logged a warning').not.toHaveBeenCalled()
     expect(consoleError, 'mounting the modal logged an error').not.toHaveBeenCalled()

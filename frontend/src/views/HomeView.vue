@@ -1,159 +1,27 @@
 <template>
   <div class="container mx-auto px-4 py-8">
-    <!-- Announcement banners -->
-    <div
-      class="alert mb-8 flex justify-center text-center"
-      style="background-color: #d9edf7; color: #31708f"
-    >
-      <span>
-        Interested in joining our community?
-        <router-link to="/join" class="underline font-semibold"
-          >Checkout our memberships</router-link
-        >, and see what we have to offer!
-      </span>
+    <!--
+      The space's own front page (#304): its index page from the site-pages
+      repository. Everything below it on this page is live data, not wording.
+    -->
+    <div v-if="authStore.isAuthenticated" class="mb-8 flex flex-wrap items-center gap-4">
+      <h2 class="text-2xl font-bold">Welcome back!</h2>
+      <router-link to="/profile/me" class="btn btn-primary">Visit your dashboard</router-link>
     </div>
-
-    <!-- Title bar: what / why / who / where -->
-    <div class="my-10">
-      <div class="flex items-center gap-4 max-w-3xl mx-auto mb-10">
-        <div class="flex-1 border-t-2 border-dotted border-base-content/40"></div>
-        <div class="text-3xl md:text-4xl font-bold text-center px-2">{{ siteName }}</div>
-        <div class="flex-1 border-t-2 border-dotted border-base-content/40"></div>
-      </div>
-
-      <div class="grid gap-8 md:grid-cols-4 text-center max-w-6xl mx-auto">
-        <div>
-          <img src="/images/index_red.png" alt="" class="w-20 h-20 rounded-full mx-auto mb-4" />
-          <h3 class="text-xl font-bold mb-2">what</h3>
-          <p class="text-sm text-base-content/70">
-            We are a 501(c)(3) makerspace in the center of Somerville, MA. We have a 1200sqft
-            workshop catering to enthusiastic makers, and hold weekly meetings where we get together
-            and make things. We have a Laser cutter, CNCs, 3D printers, and a range of other tools
-            for our members to use.
-          </p>
-        </div>
-
-        <div>
-          <img src="/images/index_blue.png" alt="" class="w-20 h-20 rounded-full mx-auto mb-4" />
-          <h3 class="text-xl font-bold mb-2">why</h3>
-          <p class="text-sm text-base-content/70">
-            We've started the {{ siteName }} to provide a physical space where people can gather and
-            work on their projects, have access to larger or expensive tools (like the 3D printers,
-            and laser cutter), and provide a place where the community can share their knowledge.
-          </p>
-        </div>
-
-        <div>
-          <img src="/images/index_yellow.png" alt="" class="w-20 h-20 rounded-full mx-auto mb-4" />
-          <h3 class="text-xl font-bold mb-2">who</h3>
-          <p class="text-sm text-base-content/70">
-            Anyone and everyone is welcome. Whether your thing is software, electronics, woodwork,
-            or knitting, we provide a space where you can meet fellow makers, to learn, and be
-            inspired. We hold workshops every month so you can learn new skills.
-          </p>
-        </div>
-
-        <div>
-          <img src="/images/index_green.png" alt="" class="w-20 h-20 rounded-full mx-auto mb-4" />
-          <h3 class="text-xl font-bold mb-2">where</h3>
-          <p class="text-sm text-base-content/70">
-            We are located in Union Square, Somerville (<router-link to="/contact" class="underline"
-              >address</router-link
-            >). We hold events every week, our next meeting is on Tuesday at 6.30pm — check our
-            events page for future events. You can also like our
-            <a
-              href="https://www.facebook.com/CambridgeHackspace"
-              target="_blank"
-              rel="noopener"
-              class="underline"
-              >Facebook page</a
-            >
-            and follow us on Twitter (<a
-              href="https://twitter.com/hackcambridge"
-              target="_blank"
-              rel="noopener"
-              class="underline"
-              >@HackCambridge</a
-            >).
-          </p>
-        </div>
-      </div>
+    <div v-else class="mb-8">
+      <h2 class="text-2xl font-bold mb-2">Join {{ siteName }}</h2>
+      <p class="text-base-content/70 mb-4">
+        Become a {{ siteName }} member, join us and help support our efforts to get bigger and
+        better.
+      </p>
+      <router-link to="/join" class="btn btn-primary">Become a Member</router-link>
     </div>
-
-    <div class="border-t-2 border-dotted border-base-content/30 max-w-3xl mx-auto my-10"></div>
-
-    <!-- Join / Next event / Donate + photo grid -->
-    <div class="grid gap-10 md:grid-cols-2 max-w-6xl mx-auto mb-16">
-      <div class="text-center md:text-left space-y-8">
-        <div>
-          <template v-if="authStore.isAuthenticated">
-            <h3 class="text-2xl font-bold mb-3">Welcome back!</h3>
-            <router-link to="/profile/me" class="btn btn-primary btn-lg"
-              >Visit your dashboard</router-link
-            >
-          </template>
-          <template v-else>
-            <h2 class="text-3xl font-bold mb-3">Join {{ siteName }}</h2>
-            <p class="text-base-content/70 mb-4">
-              Become a {{ siteName }} member, join us and help support our efforts to get bigger and
-              better.
-            </p>
-            <router-link to="/join" class="btn btn-primary btn-lg">Become a Member</router-link>
-          </template>
-        </div>
-
-        <div class="border-t-2 border-dotted border-base-content/30"></div>
-
-        <div>
-          <h3 class="text-2xl font-bold mb-1">Next Event</h3>
-          <h4 class="text-lg">Hackspace Project Night - Open to Everyone!</h4>
-          <p class="text-base-content/70 mb-3">Tuesday @ 6.30pm</p>
-          <a
-            href="https://www.meetup.com/Cambridge-Hackspace/events/"
-            target="_blank"
-            rel="noopener"
-            class="btn btn-info btn-lg"
-          >
-            Meetup Events
-          </a>
-        </div>
-
-        <div class="border-t-2 border-dotted border-base-content/30"></div>
-
-        <div>
-          <h3 class="text-2xl font-bold mb-1">Donate</h3>
-          <p class="text-base-content/70">
-            Support our mission of building a community that shares knowledge about making things.
-          </p>
-          <p class="text-base-content/70 mb-3">
-            The donate button goes to our payment processor, Stripe, to keep your payment secure.
-          </p>
-          <a
-            href="https://donate.stripe.com/3csg1z40seWLbcccMM"
-            target="_blank"
-            rel="noopener"
-            class="btn btn-info btn-lg"
-          >
-            Donate
-          </a>
-        </div>
-      </div>
-
-      <div class="flex items-center justify-center md:justify-start">
-        <div class="text-center md:text-left">
-          <h3 class="text-2xl font-bold mb-1">See what we've been up to</h3>
-          <p class="text-base-content/70 mb-3">Photos from project nights, builds, and events.</p>
-          <a
-            href="https://www.instagram.com/hackcambridge/"
-            target="_blank"
-            rel="noopener"
-            class="btn btn-secondary btn-lg"
-          >
-            @hackcambridge on Instagram
-          </a>
-        </div>
-      </div>
-    </div>
+    <BrandPage slug="index">
+      <template #fallback>
+        <h1 class="text-4xl font-bold mb-4">{{ siteName }}</h1>
+        <BrandContact />
+      </template>
+    </BrandPage>
 
     <!-- Hours today + Links — shown side by side when both have content. -->
     <section
@@ -234,6 +102,8 @@ import { ref, computed, onMounted } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { useConfigStore } from '@/stores/config'
 import CalendarEvents from '@/components/CalendarEvents.vue'
+import BrandContact from '@/components/BrandContact.vue'
+import BrandPage from '@/components/BrandPage.vue'
 import { schedulesApi, homeLinksApi } from '@/utils/api'
 import type { DayOfWeek, HomeLink, HomeLinkAudience, Schedule } from '@/types'
 

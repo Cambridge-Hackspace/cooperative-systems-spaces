@@ -1,8 +1,8 @@
 <template>
-  <div class="calendar-month bg-base-300">
+  <div class="calendar-month card bg-base-200">
     <div class="month-header">
       <button
-        class="nav-btn"
+        class="nav-btn btn btn-sm btn-square btn-ghost"
         type="button"
         aria-label="Previous month"
         :disabled="loading"
@@ -12,7 +12,7 @@
       </button>
       <h2 class="month-title" data-testid="month-title">{{ title }}</h2>
       <button
-        class="nav-btn"
+        class="nav-btn btn btn-sm btn-square btn-ghost"
         type="button"
         aria-label="Next month"
         :disabled="loading"
@@ -20,12 +20,19 @@
       >
         ›
       </button>
-      <button class="today-btn" type="button" :disabled="loading" @click="goToToday">Today</button>
+      <button
+        class="today-btn btn btn-sm btn-outline"
+        type="button"
+        :disabled="loading"
+        @click="goToToday"
+      >
+        Today
+      </button>
     </div>
 
-    <p v-if="error" class="error-state" role="alert">
+    <p v-if="error" class="error-state alert alert-error" role="alert">
       {{ error }}
-      <button class="retry-btn" type="button" @click="() => load()">Try Again</button>
+      <button class="retry-btn btn btn-sm" type="button" @click="() => load()">Try Again</button>
     </p>
 
     <div class="grid-wrap" :class="{ busy: loading }">
@@ -244,184 +251,118 @@ onMounted(() => {
 </script>
 
 <style scoped>
+/*
+ * #307: every colour here is the theme's (daisyUI's base / primary tokens
+ * through @apply) except each event's calendar colour, which is data. So the
+ * grid follows whichever theme the member or the space chose.
+ */
 .calendar-month {
-  border-radius: 8px;
-  padding: 1rem;
+  @apply p-4 md:p-6;
 }
 
 .month-header {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 0.75rem;
+  @apply mb-4 flex items-center gap-2;
 }
 
 .month-title {
-  flex: 1;
-  margin: 0;
-  font-size: 1.25rem;
-  font-weight: 600;
-  text-align: center;
-}
-
-.nav-btn,
-.today-btn,
-.retry-btn {
-  border: 1px solid currentColor;
-  border-radius: 4px;
-  background: none;
-  padding: 0.25rem 0.6rem;
-  cursor: pointer;
-  font-size: 1rem;
-  opacity: 0.8;
-}
-
-.nav-btn:disabled,
-.today-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.today-btn {
-  font-size: 0.8rem;
+  @apply m-0 flex-1 text-center text-xl font-bold;
 }
 
 .error-state {
-  color: #d9534f;
-  margin: 0 0 0.75rem;
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
+  @apply mb-3 flex items-center gap-3;
 }
 
 .grid-wrap.busy {
-  opacity: 0.5;
+  @apply opacity-50;
 }
 
 .weekday-row,
 .week-row {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 2px;
+  @apply gap-1;
+}
+
+.week-row {
+  @apply mt-1;
 }
 
 .weekday {
-  text-align: center;
-  font-size: 0.75rem;
-  text-transform: uppercase;
-  opacity: 0.6;
-  padding: 0.25rem 0;
+  @apply py-1 text-center text-xs font-semibold uppercase tracking-wide text-base-content/60;
 }
 
 .day-cell {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 2px;
-  min-height: 5.5rem;
-  padding: 0.25rem;
-  border: 1px solid rgba(128, 128, 128, 0.25);
-  border-radius: 4px;
-  cursor: pointer;
-  text-align: left;
-  overflow: hidden;
+  @apply flex min-h-24 cursor-pointer flex-col items-stretch gap-1 overflow-hidden rounded-box border border-base-300 bg-base-100 p-1.5 text-left transition-colors;
+}
+
+.day-cell:hover {
+  @apply border-base-content/30;
 }
 
 .day-cell.outside {
-  opacity: 0.45;
+  @apply bg-base-200 opacity-60;
 }
 
-.day-cell.today {
-  outline: 2px solid currentColor;
-  outline-offset: -2px;
+.day-cell.today .day-number {
+  @apply rounded-full bg-primary px-1.5 text-primary-content;
 }
 
 .day-cell.selected {
-  box-shadow: inset 0 0 0 1px currentColor;
+  @apply border-primary ring-1 ring-primary;
 }
 
 .day-number {
-  font-size: 0.8rem;
-  font-weight: 600;
-  opacity: 0.8;
+  @apply self-start text-sm font-bold;
 }
 
 .chip {
-  display: flex;
-  gap: 0.25rem;
-  align-items: baseline;
+  @apply flex items-baseline gap-1 overflow-hidden text-ellipsis whitespace-nowrap rounded bg-base-200 px-1 text-xs leading-snug;
   border-left: 3px solid;
-  padding: 0 0.25rem;
-  font-size: 0.7rem;
-  line-height: 1.3;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  background: rgba(128, 128, 128, 0.12);
-  border-radius: 2px;
 }
 
 .chip-time {
-  opacity: 0.7;
-  flex: none;
+  @apply flex-none font-semibold text-base-content/70;
 }
 
 .chip-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
+  @apply overflow-hidden text-ellipsis;
 }
 
 .chip-more {
-  font-size: 0.65rem;
-  opacity: 0.7;
-  padding-left: 0.25rem;
+  @apply pl-1 text-xs text-base-content/60;
 }
 
 .day-detail {
-  margin-top: 1rem;
-  border-top: 1px solid rgba(128, 128, 128, 0.25);
-  padding-top: 0.75rem;
+  @apply mt-6 rounded-box bg-base-100 p-4;
 }
 
 .detail-title {
-  margin: 0 0 0.5rem;
-  font-size: 1rem;
-  font-weight: 600;
+  @apply mb-3 text-lg font-bold;
 }
 
 .detail-empty {
-  margin: 0;
-  opacity: 0.6;
-  font-size: 0.875rem;
+  @apply m-0 text-sm text-base-content/60;
 }
 
 .detail-event {
+  @apply mb-4 pl-3 last:mb-0;
   border-left: 4px solid;
-  padding: 0.25rem 0 0.25rem 0.75rem;
-  margin-bottom: 0.75rem;
 }
 
 .detail-event-title {
-  margin: 0;
-  font-size: 0.95rem;
-  font-weight: 600;
+  @apply m-0 text-base font-bold;
 }
 
 .detail-meta {
-  margin: 0.125rem 0 0.25rem;
-  font-size: 0.8rem;
-  opacity: 0.75;
+  @apply mb-1 mt-0.5 text-sm text-base-content/75;
 }
 
 .detail-zone {
-  font-size: 0.7rem;
-  opacity: 0.8;
-  margin-left: 0.25rem;
+  @apply ml-1 text-xs;
 }
 
 .detail-description {
-  font-size: 0.85rem;
-  line-height: 1.4;
+  @apply text-sm leading-relaxed;
 }
 
 .detail-description :deep(p) {
@@ -440,7 +381,7 @@ onMounted(() => {
 
 @media (max-width: 640px) {
   .day-cell {
-    min-height: 4rem;
+    @apply min-h-16;
   }
 
   .chip-time {
