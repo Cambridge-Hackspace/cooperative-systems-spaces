@@ -522,8 +522,8 @@ describe('coming up: the week and the days', () => {
       event({ title: 'Dark', calendar_color: '#1e3a8a' }),
     ])
     const tags = wrapper.findAll('.event-calendar-tag').map((t) => t.attributes('style'))
-    expect(tags[0]).toContain('color: rgb(0, 0, 0)')
-    expect(tags[1]).toContain('color: rgb(255, 255, 255)')
+    expect(tags[0]).toContain('color: var(--ink-on-light)')
+    expect(tags[1]).toContain('color: var(--ink-on-dark)')
   })
 })
 

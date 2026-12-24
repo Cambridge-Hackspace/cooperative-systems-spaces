@@ -1,11 +1,12 @@
 //! The theme list exists in a fourth place, and it is the one that says no.
 //!
 //! `frontend/tests/structure/themes.spec.ts` asserts three copies agree:
-//! `tailwind.config.js` (what daisyUI compiles), `ThemePicker.vue` (what a
-//! person can pick) and `tests/fixtures/themes.json` (what the audit iterates).
+//! `tailwind.config.js` (what daisyUI compiles), `src/themes/registry.ts`
+//! (what a person can pick) and `tests/fixtures/themes.json` (what the audit iterates).
 //!
-//! There is a fourth: `server/src/api/users.rs::update_user_theme` carries a
-//! hardcoded `valid_themes` array and rejects anything else with a 400. It is
+//! There is a fourth: `server/src/api/users.rs` carries `VALID_THEMES`, and
+//! `update_user_theme` rejects anything else with a 400 (as does
+//! `[theme] default_theme`, which is ignored unless it names one, #305). It is
 //! the only copy with teeth — the other three decide what is *offered*, this one
 //! decides what is *accepted*.
 //!
@@ -89,14 +90,14 @@ fn quoted_only(code: &str) -> Option<String> {
     Some(name.to_string())
 }
 
-/// The `valid_themes` array in `update_user_theme`, in order.
+/// `VALID_THEMES` in server/src/api/users.rs, in order.
 fn server_themes() -> Vec<String> {
     let src = read("server/src/api/users.rs");
     let start = src
-        .find("let valid_themes = [")
-        .expect("server/src/api/users.rs must declare valid_themes");
+        .find("const VALID_THEMES: &[&str] = &[")
+        .expect("server/src/api/users.rs must declare VALID_THEMES");
     let body = &src[start..];
-    let end = body.find("];").expect("valid_themes must be terminated");
+    let end = body.find("];").expect("VALID_THEMES must be terminated");
     let body = &body[..end];
 
     let mut out = Vec::new();

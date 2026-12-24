@@ -2,7 +2,8 @@
 //
 //   1. `tailwind.config.js` -> `daisyui.themes` decides which themes daisyUI
 //      actually compiles into the stylesheet;
-//   2. `src/components/ThemePicker.vue` decides which ones a person can pick;
+//   2. `src/themes/registry.ts` decides which ones a person can pick (the
+//      picker lists it, #305);
 //   3. `tests/fixtures/themes.json` is what the contrast audit iterates.
 //
 // A theme in the picker but not in the config is a button that switches to a
@@ -12,8 +13,8 @@
 // ships. And a fixture out of step with either makes the accessibility audit
 // approximate while reporting as exhaustive.
 //
-// The comment in ThemePicker.vue already says "must match the config exactly".
-// This is what turns that from a comment into a failing test.
+// The registry's header says the lists must agree. This is what turns that
+// from a comment into a failing test.
 //
 // The fixture is the third copy on purpose. Deriving it from either source
 // would make the audit agree with whatever that source said; keeping it
@@ -77,12 +78,13 @@ function configThemes(): string[] {
   return names
 }
 
-/** Theme values from the `themes` array in ThemePicker.vue, in order. */
+/** Theme values from `THEMES` in src/themes/registry.ts, in order. */
 function pickerThemes(): Array<{ value: string; label: string; group: string }> {
-  const src = read('src/components/ThemePicker.vue')
-  const start = src.indexOf('const themes = [')
-  if (start < 0) throw new Error('no `const themes = [` in ThemePicker.vue')
-  const end = src.indexOf(']', start)
+  const src = read('src/themes/registry.ts')
+  const marker = 'export const THEMES: readonly ThemeEntry[] = ['
+  const start = src.indexOf(marker)
+  if (start < 0) throw new Error('no `' + marker + '` in src/themes/registry.ts')
+  const end = src.indexOf('\n]', start)
   const body = src.slice(start, end)
 
   const out: Array<{ value: string; label: string; group: string }> = []
@@ -114,7 +116,7 @@ describe('the theme list', () => {
     // The guard on the guards. Any of the three scrapers silently returning
     // nothing would make every comparison below pass over empty sets.
     expect(configThemes().length, 'tailwind.config.js').toBeGreaterThanOrEqual(14)
-    expect(pickerThemes().length, 'ThemePicker.vue').toBeGreaterThanOrEqual(14)
+    expect(pickerThemes().length, 'registry.ts').toBeGreaterThanOrEqual(14)
     expect(fixtureThemes().length, 'themes.json').toBeGreaterThanOrEqual(14)
   })
 
@@ -154,24 +156,6 @@ describe('the picker entries themselves', () => {
       expect(theme.label.length, theme.value).toBeGreaterThan(0)
       expect(theme.group.length, theme.value).toBeGreaterThan(0)
     }
-  })
-
-  it('uses only groups the picker knows how to order', () => {
-    // `themeGroups` filters against a fixed order array, so a theme in an
-    // unlisted group is dropped from the UI entirely -- present in the source,
-    // absent from the page, and nothing anywhere reports it.
-    const src = read('src/components/ThemePicker.vue')
-    const m = src.match(/const order = \[([^\]]+)\]/)
-    expect(m, 'ThemePicker no longer declares a group order').not.toBeNull()
-    const order = [...(m?.[1] ?? '').matchAll(/'([^']+)'/g)].map((x) => x[1])
-
-    const groups = [...new Set(pickerThemes().map((t) => t.group))]
-    const unordered = groups.filter((g) => !order.includes(g))
-    expect(
-      unordered,
-      'themes in these groups are silently dropped by themeGroups, because the ' +
-        '`order` array filters them out'
-    ).toEqual([])
   })
 
   it('has no duplicate values', () => {

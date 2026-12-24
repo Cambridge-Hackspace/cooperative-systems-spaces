@@ -95,7 +95,7 @@
                   v-if="qrDataUrl"
                   :src="qrDataUrl"
                   alt="otpauth QR"
-                  class="border border-base-300 rounded p-2 bg-white"
+                  class="border border-base-300 rounded p-2 paper"
                 />
                 <code class="text-xs break-all bg-base-200 p-2 rounded">{{
                   totpSetup.secret_base32

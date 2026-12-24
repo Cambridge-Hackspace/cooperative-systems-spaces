@@ -58,6 +58,10 @@ pub struct PublicThemeConfig {
     pub logo_url: Option<String>,
     pub favicon_url: Option<String>,
     pub dark_mode_enabled: bool,
+    /// `[theme] default_theme`, passed on only when it names a theme a member
+    /// could choose (#305). "system" is that choice's absence, so it is not
+    /// passed on either.
+    pub default_theme: Option<String>,
 }
 
 /// `[branding]` as the SPA sees it (#304). Only links with an http(s) URL or
@@ -179,6 +183,12 @@ pub struct PublicConfig {
     pub visitors: PublicVisitorsConfig,
 }
 
+/// The configured default theme, if it is one a member could choose (#305).
+fn public_default_theme(configured: Option<&str>) -> Option<String> {
+    let name = configured?.trim();
+    (name != "system" && crate::api::users::VALID_THEMES.contains(&name)).then(|| name.to_string())
+}
+
 fn build_public_config(state: &AppState) -> PublicConfig {
     let config = state.config_manager.get_config();
     PublicConfig {
@@ -223,6 +233,7 @@ fn build_public_config(state: &AppState) -> PublicConfig {
             logo_url: config.theme.logo_url.clone(),
             favicon_url: config.theme.favicon_url.clone(),
             dark_mode_enabled: config.theme.dark_mode_enabled,
+            default_theme: public_default_theme(config.theme.default_theme.as_deref()),
         },
         branding: PublicBrandingConfig {
             contact_email: config.branding.contact_email.trim().to_string(),
@@ -296,7 +307,7 @@ async fn get_public_config(
 
 #[cfg(test)]
 mod tests {
-    use super::public_brand_links;
+    use super::{public_brand_links, public_default_theme};
     use crate::config::BrandLink;
 
     fn link(label: &str, url: &str) -> BrandLink {
@@ -335,5 +346,43 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg.links, vec![link("Events", "https://e.example")]);
+    }
+
+    #[test]
+    fn only_a_theme_a_member_could_choose_becomes_the_default() {
+        assert_eq!(
+            public_default_theme(Some("workshop")).as_deref(),
+            Some("workshop")
+        );
+        assert_eq!(
+            public_default_theme(Some(" css-dark ")).as_deref(),
+            Some("css-dark")
+        );
+        // A typo, a theme nobody compiled, and "system" (the absence of a
+        // choice) all leave each device to its own light/dark setting.
+        assert_eq!(public_default_theme(Some("workshp")), None);
+        assert_eq!(public_default_theme(Some("system")), None);
+        assert_eq!(public_default_theme(Some("")), None);
+        assert_eq!(public_default_theme(None), None);
+    }
+
+    #[test]
+    fn a_theme_block_without_a_default_still_parses() {
+        // Prod's [theme] block predates default_theme; it must keep loading.
+        let cfg: crate::config::ThemeConfig = toml::from_str(
+            "primary_color = \"#ffd966\"\nsecondary_color = \"#6c757d\"\n\
+             accent_color = \"#28a745\"\nbackground_color = \"#ffffff\"\n\
+             text_color = \"#212529\"\ndark_mode_enabled = true\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.default_theme, None);
+        let cfg: crate::config::ThemeConfig = toml::from_str(
+            "primary_color = \"#ffd966\"\nsecondary_color = \"#6c757d\"\n\
+             accent_color = \"#28a745\"\nbackground_color = \"#ffffff\"\n\
+             text_color = \"#212529\"\ndark_mode_enabled = true\n\
+             default_theme = \"workshop\"\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.default_theme.as_deref(), Some("workshop"));
     }
 }

@@ -21,6 +21,8 @@ vi.mock('@/utils/api', () => ({ apiClient: { patch: mocks.patch } }))
 
 import ThemePicker from '@/components/ThemePicker.vue'
 import { useAuthStore } from '@/stores/auth'
+import { useConfigStore } from '@/stores/config'
+import { THEMES } from '@/themes/registry'
 import { setPrefersDark } from '../setup'
 
 beforeEach(() => {
@@ -61,10 +63,9 @@ function buttonFor(w: ReturnType<typeof picker>, label: string) {
 
 describe('how themes are grouped', () => {
   it('renders one section per group, in the declared order', async () => {
-    // `order = ['CSS', 'NEIAM', 'DAISY']` is applied deliberately rather than
-    // relying on Map insertion order. Asserted through the sections and their
-    // contents, because the names themselves are never shown -- see the finding
-    // below.
+    // Groups come from the registry, in the order their first theme appears
+    // (#305). Asserted through the sections and their contents, because the
+    // names themselves are never shown -- see the finding below.
     const w = picker()
     await flushPromises()
     const sections = w.findAll('.space-y-4')
@@ -103,9 +104,21 @@ describe('how themes are grouped', () => {
   it('offers every theme it declares', async () => {
     const w = picker()
     await flushPromises()
-    for (const label of ['CSS Light', 'After Dark', 'Lo-Fi', 'Corporate']) {
+    for (const label of ['CSS Light', 'Workshop', 'After Dark', 'Lo-Fi', 'Corporate']) {
       expect(findButton(w, label), `${label} is missing from the picker`).toBeTruthy()
     }
+  })
+
+  it('lists the registry: one button per registered theme, plus System', async () => {
+    // The picker no longer keeps its own list (#305); a theme registered in
+    // src/themes/registry.ts must appear here without touching this component.
+    const w = picker()
+    await flushPromises()
+    const labels = w
+      .findAll('button')
+      .map((b) => b.text().trim())
+      .filter((t) => t !== '')
+    expect(labels).toEqual(['System', ...THEMES.map((t) => t.label)])
   })
 })
 
@@ -236,5 +249,64 @@ describe('findings: a refused write says nothing', () => {
         '"Not permitted" and the user is shown nothing'
     ).toBe(false)
     expect(document.documentElement.getAttribute('data-theme')).not.toBe('sky')
+  })
+})
+
+describe("the space's default theme (#305)", () => {
+  function withDefault(name: string) {
+    const config = useConfigStore()
+    ;(config as unknown as { config: unknown }).config = { theme: { default_theme: name } }
+  }
+
+  it('is what someone who has not chosen sees, and what the picker marks', async () => {
+    // Both stores seeded before mounting, so onMounted applies the theme with
+    // the default already known -- as it is once /config/public has loaded.
+    const w = mount(ThemePicker, {
+      global: {
+        plugins: [
+          createTestingPinia({
+            createSpy: vi.fn,
+            stubActions: false,
+            initialState: {
+              config: { config: { theme: { default_theme: 'workshop' } } },
+              auth: { user: { id: 'u1', meta: null } },
+            },
+          }),
+        ],
+      },
+    })
+    await flushPromises()
+    expect(document.documentElement.getAttribute('data-theme')).toBe('workshop')
+    expect(buttonFor(w, 'Workshop').classes()).toContain('border-primary')
+    expect(buttonFor(w, 'System').classes()).not.toContain('border-primary')
+    w.unmount()
+  })
+
+  it("does not override a member's own choice", async () => {
+    const w = picker({ id: 'u1', meta: { theme: 'forest' } })
+    withDefault('workshop')
+    await flushPromises()
+    expect(buttonFor(w, 'Forest').classes()).toContain('border-primary')
+    expect(buttonFor(w, 'Workshop').classes()).not.toContain('border-primary')
+  })
+})
+
+describe('the background animation switch (#305)', () => {
+  afterEach(() => localStorage.clear())
+
+  it('turns decorative motion off on this device, and back on', async () => {
+    localStorage.clear()
+    const w = picker()
+    await flushPromises()
+    const toggle = w.find('#theme-motion')
+    expect((toggle.element as HTMLInputElement).checked).toBe(true)
+
+    await toggle.trigger('change')
+    expect(localStorage.getItem('css-motion')).toBe('off')
+    expect(document.documentElement.getAttribute('data-motion')).toBe('off')
+
+    await toggle.trigger('change')
+    expect(localStorage.getItem('css-motion')).toBeNull()
+    expect(document.documentElement.getAttribute('data-motion')).toBe('on')
   })
 })

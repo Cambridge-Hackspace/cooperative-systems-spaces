@@ -16,7 +16,7 @@
       <img
         :src="qrDataUrl"
         alt="Instance QR code"
-        class="rounded-lg bg-white p-2 w-56 h-56 shrink-0"
+        class="rounded-lg paper p-2 w-56 h-56 shrink-0"
       />
       <div class="text-sm">
         <div class="font-medium">{{ payload?.name }}</div>

@@ -1,0 +1,35 @@
+/*
+ * Colours that deliberately do not follow the theme (#305).
+ *
+ * Everything else takes its colour from the theme. These are the few things
+ * that must look the same whatever theme is showing, named here so a page
+ * says what it means ("paper") instead of writing a colour of its own.
+ */
+:root {
+  /*
+   * Paper: QR codes and signatures. A scanner needs dark modules on a light
+   * ground, and a signature is drawn and kept as ink on white -- the saved
+   * image must not depend on who was using which theme when they signed.
+   */
+  --paper: #ffffff;
+  --paper-ink: #000000;
+  /* The pen a member signs a document with: blue-black, as on paper. */
+  --paper-pen: #1f3a8a;
+
+  /*
+   * Text on a colour the theme did not choose (a calendar's own colour):
+   * black or white, whichever reads, decided against that colour.
+   */
+  --ink-on-light: #000000;
+  --ink-on-dark: #ffffff;
+}
+
+.paper {
+  background-color: var(--paper);
+  color: var(--paper-ink);
+}
+
+/* The dimming behind a blocking overlay: the page underneath, darkened. */
+.scrim {
+  background-color: rgb(0 0 0 / 0.5);
+}

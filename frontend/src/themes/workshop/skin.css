@@ -1,0 +1,429 @@
+/*
+ * The workshop theme's skin (#305).
+ *
+ * Every rule is scoped to [data-theme='workshop'] and styles daisyUI's own
+ * component classes (card, btn, badge, table, stat, alert, menu, navbar...),
+ * so a page built from those components takes this look without being
+ * edited: the theme is a layer, not a fork of the pages. Its colours are
+ * here and in its daisyUI token set in tailwind.config.js, nowhere else.
+ *
+ * Design rules from the approved reference: one strict grid; nothing
+ * tilted; type stays crisp (the wear is on surfaces only); every panel is
+ * the same object; motion runs on a shared, regular beat and stops for
+ * reduced motion or the member's own switch ([data-motion='off']).
+ *
+ * Fonts are served from this repository (SIL OFL 1.1, licences beside them),
+ * not a font CDN: choosing a theme should not tell a third party who visited.
+ */
+
+@font-face {
+  font-family: 'Archivo Workshop';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 900;
+  font-stretch: 62% 125%;
+  src: url('./fonts/archivo-latin-wdth-normal.woff2') format('woff2-variations');
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'JetBrains Mono Workshop';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url('./fonts/jetbrains-mono-latin-400-normal.woff2') format('woff2');
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'JetBrains Mono Workshop';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 700;
+  src: url('./fonts/jetbrains-mono-latin-700-normal.woff2') format('woff2');
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+[data-theme='workshop'] {
+  --ws-ground: #161b20;
+  --ws-plate: #222a31;
+  --ws-plate2: #2a333b;
+  --ws-edge: #3b4751;
+  --ws-rivet: #56636e;
+  --ws-slot: #0c1013;
+  --ws-text: #e8ecee;
+  --ws-soft: #a9b4bc;
+  --ws-gold: #d8a300;
+  --ws-ink: #14191e;
+  --ws-green: #89b108;
+  --ws-red: #ff6b63;
+  --ws-blue: #4fa3d9;
+  --ws-tape: #101417;
+  /* The wall (wall.ts reads these). */
+  --ws-trace: rgba(169, 180, 188, 0.07);
+  --ws-pad: rgba(216, 163, 0, 0.16);
+  --ws-pulse-core: rgba(255, 236, 170, 0.85);
+  --ws-pulse: rgba(216, 163, 0, 0.35);
+  --ws-mono: 'JetBrains Mono Workshop', ui-monospace, Menlo, Consolas, monospace;
+  --ws-grit: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.75' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .07 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  --ws-grime: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='600' height='600'%3E%3Cfilter id='g'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.008' numOctaves='4' seed='7'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .55 -.12'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23g)'/%3E%3C/svg%3E");
+  --ws-brush: repeating-linear-gradient(
+    0deg,
+    rgba(255, 255, 255, 0.018) 0 1px,
+    transparent 1px 3px
+  );
+  /* Four slotted screws, all turned the same way. */
+  --ws-screws:
+    linear-gradient(var(--ws-slot), var(--ws-slot)) left 8.5px top 11.25px / 7px 1.5px no-repeat,
+    linear-gradient(var(--ws-slot), var(--ws-slot)) right 8.5px top 11.25px / 7px 1.5px no-repeat,
+    linear-gradient(var(--ws-slot), var(--ws-slot)) left 8.5px bottom 11.25px / 7px 1.5px no-repeat,
+    linear-gradient(var(--ws-slot), var(--ws-slot)) right 8.5px bottom 11.25px / 7px 1.5px no-repeat,
+    radial-gradient(
+      circle at 12px 12px,
+      #6b7883 0 2px,
+      var(--ws-rivet) 3.5px,
+      #0e1215 4.5px,
+      transparent 5.5px
+    ),
+    radial-gradient(
+      circle at calc(100% - 12px) 12px,
+      #6b7883 0 2px,
+      var(--ws-rivet) 3.5px,
+      #0e1215 4.5px,
+      transparent 5.5px
+    ),
+    radial-gradient(
+      circle at 12px calc(100% - 12px),
+      #6b7883 0 2px,
+      var(--ws-rivet) 3.5px,
+      #0e1215 4.5px,
+      transparent 5.5px
+    ),
+    radial-gradient(
+      circle at calc(100% - 12px) calc(100% - 12px),
+      #6b7883 0 2px,
+      var(--ws-rivet) 3.5px,
+      #0e1215 4.5px,
+      transparent 5.5px
+    );
+  --rounded-box: 0;
+  --rounded-btn: 0;
+  --rounded-badge: 0;
+  --tab-radius: 0;
+  font-family: 'Archivo Workshop', system-ui, sans-serif;
+}
+
+/* The wall */
+[data-theme='workshop'] body,
+[data-theme='workshop'] #app {
+  background:
+    var(--ws-grit), var(--ws-grime),
+    radial-gradient(1100px 700px at 50% -20%, #24303a 0, transparent 70%), var(--ws-ground);
+  background-attachment: fixed;
+}
+[data-theme='workshop'] #app > * {
+  position: relative;
+  z-index: 1;
+}
+#ws-wall {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 0;
+  pointer-events: none;
+}
+
+/* Type: one condensed poster face for headings, one mono for labels and data. */
+[data-theme='workshop'] h1,
+[data-theme='workshop'] h2,
+[data-theme='workshop'] .card-title,
+[data-theme='workshop'] .stat-value {
+  font-weight: 900;
+  font-stretch: 68%;
+  text-transform: uppercase;
+  letter-spacing: 0.005em;
+  line-height: 0.95;
+}
+[data-theme='workshop'] h1 {
+  font-size: clamp(44px, 6vw, 80px);
+}
+[data-theme='workshop'] h2,
+[data-theme='workshop'] .card-title {
+  font-size: clamp(26px, 2.6vw, 34px);
+}
+[data-theme='workshop'] h3 {
+  font-weight: 800;
+}
+[data-theme='workshop'] label,
+[data-theme='workshop'] .label-text,
+[data-theme='workshop'] .stat-title,
+[data-theme='workshop'] .stat-desc,
+[data-theme='workshop'] th {
+  font-family: var(--ws-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ws-soft);
+}
+[data-theme='workshop'] .label-text-alt {
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+/* Header */
+[data-theme='workshop'] nav.navbar {
+  background: rgba(10, 13, 16, 0.75);
+  border-bottom: 2px solid var(--ws-edge);
+  box-shadow: none;
+  position: relative;
+}
+[data-theme='workshop'] nav.navbar::after {
+  content: '';
+  position: absolute;
+  bottom: -2px;
+  left: -200px;
+  height: 2px;
+  width: 200px;
+  background: linear-gradient(90deg, transparent, var(--ws-gold), transparent);
+  animation: ws-run 8s linear infinite;
+}
+@keyframes ws-run {
+  from {
+    left: -200px;
+  }
+  to {
+    left: 100%;
+  }
+}
+[data-theme='workshop'] .menu a,
+[data-theme='workshop'] .menu summary {
+  font-weight: 700;
+  border-radius: 0;
+}
+[data-theme='workshop'] .menu a.active,
+[data-theme='workshop'] .menu a.router-link-exact-active {
+  background: var(--ws-gold);
+  color: var(--ws-ink);
+}
+
+/* Plates: every card and stat is the same object. */
+[data-theme='workshop'] .card,
+[data-theme='workshop'] .stats,
+[data-theme='workshop'] .modal-box,
+[data-theme='workshop'] .collapse {
+  border: 1px solid var(--ws-edge);
+  border-radius: 0;
+  background:
+    var(--ws-screws), var(--ws-brush), var(--ws-grit),
+    linear-gradient(180deg, var(--ws-plate2), var(--ws-plate));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    inset 0 0 30px rgba(0, 0, 0, 0.38),
+    0 6px 0 rgba(0, 0, 0, 0.45);
+}
+[data-theme='workshop'] .card-body {
+  padding: 32px;
+}
+[data-theme='workshop'] .card .card,
+[data-theme='workshop'] .card .stats {
+  /* A plate inside a plate gets no screws of its own. */
+  background: rgba(0, 0, 0, 0.18);
+  box-shadow: none;
+}
+[data-theme='workshop'] .stats {
+  border-radius: 0;
+}
+[data-theme='workshop'] .stat {
+  border-color: var(--ws-edge);
+}
+
+/* Buttons: square, chunky, they press in. */
+[data-theme='workshop'] .btn {
+  border-radius: 0;
+  font-weight: 800;
+  text-transform: none;
+  box-shadow: 0 4px 0 rgba(0, 0, 0, 0.5);
+  transition:
+    transform 0.12s ease-out,
+    box-shadow 0.12s ease-out;
+}
+[data-theme='workshop'] .btn:active {
+  transform: translateY(3px);
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.5);
+}
+[data-theme='workshop'] .btn-ghost,
+[data-theme='workshop'] .btn-link {
+  box-shadow: none;
+}
+[data-theme='workshop'] .btn-outline {
+  border-width: 2px;
+}
+
+/* Badges: label-maker tape. */
+[data-theme='workshop'] .badge {
+  border-radius: 0;
+  border: 0;
+  background: var(--ws-tape);
+  color: var(--ws-text);
+  font-family: var(--ws-mono);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.6);
+  text-shadow: 0 1px 0 #000;
+}
+[data-theme='workshop'] .badge-primary,
+[data-theme='workshop'] .badge-warning {
+  background: var(--ws-gold);
+  color: var(--ws-ink);
+  text-shadow: none;
+}
+[data-theme='workshop'] .badge-success {
+  background: var(--ws-green);
+  color: var(--ws-ink);
+  text-shadow: none;
+}
+[data-theme='workshop'] .badge-error {
+  background: var(--ws-red);
+  color: var(--ws-ink);
+}
+[data-theme='workshop'] .badge-info,
+[data-theme='workshop'] .badge-secondary {
+  background: var(--ws-blue);
+  color: var(--ws-ink);
+}
+
+/* Tables: mono, ruled, aligned. */
+[data-theme='workshop'] .table {
+  font-family: var(--ws-mono);
+  font-size: 14px;
+}
+[data-theme='workshop'] .table :where(th, td) {
+  border-color: var(--ws-edge);
+}
+[data-theme='workshop'] .table thead th {
+  border-bottom: 2px solid var(--ws-edge);
+}
+[data-theme='workshop'] .table tbody tr:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+/* Fields */
+[data-theme='workshop'] .input,
+[data-theme='workshop'] .select,
+[data-theme='workshop'] .textarea {
+  border-radius: 0;
+  background: rgba(0, 0, 0, 0.28);
+  border-color: var(--ws-edge);
+}
+[data-theme='workshop'] .input:focus,
+[data-theme='workshop'] .select:focus,
+[data-theme='workshop'] .textarea:focus {
+  border-color: var(--ws-gold);
+  outline: 2px solid rgba(216, 163, 0, 0.35);
+  outline-offset: 0;
+}
+[data-theme='workshop'] .checkbox,
+[data-theme='workshop'] .toggle {
+  border-radius: 0;
+}
+
+/* Alerts: a hazard stripe down the edge, so the kind reads before the words. */
+[data-theme='workshop'] .alert {
+  border-radius: 0;
+  border: 1px solid var(--ws-edge);
+  background: var(--ws-grit), var(--ws-plate);
+  color: var(--ws-text);
+  position: relative;
+  padding-left: 28px;
+}
+[data-theme='workshop'] .alert::before {
+  content: '';
+  position: absolute;
+  left: -1px;
+  top: -1px;
+  bottom: -1px;
+  width: 8px;
+  background: var(--ws-soft);
+}
+[data-theme='workshop'] .alert-warning::before {
+  background: repeating-linear-gradient(45deg, var(--ws-gold) 0 8px, var(--ws-ink) 8px 16px);
+}
+[data-theme='workshop'] .alert-error::before {
+  background: repeating-linear-gradient(45deg, var(--ws-red) 0 8px, var(--ws-ink) 8px 16px);
+}
+[data-theme='workshop'] .alert-success::before {
+  background: var(--ws-green);
+}
+[data-theme='workshop'] .alert-info::before {
+  background: var(--ws-blue);
+}
+
+/* Tabs */
+[data-theme='workshop'] .tabs-boxed {
+  border-radius: 0;
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--ws-edge);
+}
+[data-theme='workshop'] .tab {
+  font-family: var(--ws-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  font-size: 12px;
+  font-weight: 700;
+}
+[data-theme='workshop'] .tab-active,
+[data-theme='workshop'] .tabs-boxed .tab-active {
+  background: var(--ws-text) !important;
+  color: var(--ws-ink) !important;
+  border-radius: 0;
+}
+
+/* Lights: success/warning/error dots glow on one shared beat. */
+[data-theme='workshop'] .ws-led,
+[data-theme='workshop'] .status.status-success {
+  animation: ws-glow 3s ease-in-out infinite;
+}
+@keyframes ws-glow {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 currentColor;
+  }
+  50% {
+    box-shadow: 0 0 10px 3px currentColor;
+  }
+}
+
+[data-theme='workshop'] footer {
+  font-family: var(--ws-mono);
+  font-size: 13px;
+  color: var(--ws-soft);
+  border-top: 1px solid var(--ws-edge);
+  background: transparent;
+}
+
+/* Motion stops for the device's reduced-motion setting and for the member's
+   own switch alike. */
+@media (prefers-reduced-motion: reduce) {
+  [data-theme='workshop'] *,
+  [data-theme='workshop'] *::before,
+  [data-theme='workshop'] *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+[data-theme='workshop'][data-motion='off'] *,
+[data-theme='workshop'][data-motion='off'] *::before,
+[data-theme='workshop'][data-motion='off'] *::after {
+  animation: none !important;
+  transition: none !important;
+}

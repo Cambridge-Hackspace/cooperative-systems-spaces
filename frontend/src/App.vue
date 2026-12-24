@@ -289,10 +289,7 @@
     </div>
 
     <!-- Loading overlay -->
-    <div
-      v-if="globalLoading"
-      class="fixed inset-0 bg-black/50 flex items-center justify-center z-50"
-    >
+    <div v-if="globalLoading" class="fixed inset-0 scrim flex items-center justify-center z-50">
       <div class="bg-base-100 p-8 rounded-lg shadow-xl text-center">
         <div class="loading loading-spinner loading-lg mb-4"></div>
         <p class="text-lg">Loading...</p>
@@ -455,9 +452,9 @@ function removeNotification(id: string) {
   }
 }
 
-// Apply theme from user meta — resolveTheme treats a missing preference
-// (anonymous visitors, or a user who hasn't picked one) the same as an
-// explicit "system" choice, following the OS/browser's light/dark setting.
+// Apply theme from user meta. A missing preference (anonymous visitors, or a
+// user who hasn't picked one) gets the space's default theme if it names one
+// (#305), else follows the OS/browser's light/dark setting like "system".
 function applyTheme() {
   // `meta` is `Record<string, unknown>`, so the stored theme is `unknown` until
   // it is narrowed. Passing it straight through only type-checks where `meta`
@@ -466,7 +463,7 @@ function applyTheme() {
   const stored = authStore.user?.meta?.theme
   document.documentElement.setAttribute(
     'data-theme',
-    resolveTheme(typeof stored === 'string' ? stored : undefined)
+    resolveTheme(typeof stored === 'string' ? stored : undefined, configStore.defaultTheme())
   )
 }
 

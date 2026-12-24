@@ -198,7 +198,7 @@
             ref="pad"
             width="600"
             height="200"
-            class="w-full border rounded bg-white touch-none"
+            class="w-full border rounded paper touch-none"
             data-test="pad"
             @pointerdown="penDown"
             @pointermove="penMove"
@@ -255,6 +255,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import jsQR from 'jsqr'
 import QRCode from 'qrcode'
+import { paperColour } from '@/themes/paper'
 
 interface KioskDocument {
   slug: string
@@ -701,7 +702,7 @@ function penDown(e: PointerEvent) {
   const [x, y] = at(c, e)
   ctx.lineWidth = 3
   ctx.lineCap = 'round'
-  ctx.strokeStyle = '#000'
+  ctx.strokeStyle = paperColour('--paper-ink')
   ctx.beginPath()
   ctx.moveTo(x, y)
 }

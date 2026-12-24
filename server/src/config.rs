@@ -168,6 +168,12 @@ pub struct ThemeConfig {
     pub favicon_url: Option<String>,
     /// Enable dark mode support
     pub dark_mode_enabled: bool,
+    /// The theme anonymous visitors and members who have not chosen one see
+    /// (#305): one of the names a member may choose (`VALID_THEMES` in
+    /// api/users.rs). Unset, or a name that is not one of those, means each
+    /// device's light/dark setting picks css-light or css-dark.
+    #[serde(default)]
+    pub default_theme: Option<String>,
 }
 
 impl Default for ThemeConfig {
@@ -182,6 +188,7 @@ impl Default for ThemeConfig {
             logo_url: None,
             favicon_url: None,
             dark_mode_enabled: true,
+            default_theme: None,
         }
     }
 }

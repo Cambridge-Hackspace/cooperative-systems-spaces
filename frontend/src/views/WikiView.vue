@@ -73,11 +73,11 @@ function handlePageSelect(slug: string) {
 .wiki-header h1 {
   font-size: 2.5rem;
   margin: 0 0 0.5rem 0;
-  color: #333;
+  @apply text-base-content;
 }
 
 .wiki-description {
-  color: #666;
+  @apply text-base-content/70;
   font-size: 1.125rem;
   margin: 0;
 }

@@ -345,3 +345,27 @@ describe('the manager action buttons', () => {
     }
   })
 })
+
+describe("a status reads in the theme's own terms (#305)", () => {
+  // The mapping is duplicated here on purpose: the card's TONES table is what
+  // is being checked, so the test states independently what each status means.
+  const MEANS: Array<[ToolStatus, string, string]> = [
+    [ToolStatus.Idle, 'badge-success', 'border-l-success'],
+    [ToolStatus.InUse, 'badge-warning', 'border-l-warning'],
+    [ToolStatus.Maintenance, 'badge-info', 'border-l-info'],
+    [ToolStatus.Broken, 'badge-error', 'border-l-error'],
+    [ToolStatus.Repair, 'badge-accent', 'border-l-accent'],
+    [ToolStatus.Retired, 'badge-ghost', 'border-l-base-300'],
+  ]
+  it.each(MEANS)('%s is a %s badge on a %s edge', (status, badge, edge) => {
+    const w = mountCard({ tool: tool({ status }) })
+    expect(w.find('.status-badge').classes()).toContain(badge)
+    expect(w.classes()).toContain(edge)
+  })
+
+  it("gives Delete the theme's danger colour (btn-danger is not a daisyUI class)", () => {
+    const w = mountCard({ canManage: true })
+    const del = w.findAll('button').find((b) => b.text().trim() === 'Delete')
+    expect(del?.classes()).toContain('btn-error')
+  })
+})

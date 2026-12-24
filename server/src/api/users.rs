@@ -512,6 +512,33 @@ async fn delete_user(
     )))
 }
 
+/// The themes a member may choose: the ones `tailwind.config.js` compiles,
+/// plus "system", which the frontend resolves to css-light/css-dark from the
+/// browser's prefers-color-scheme rather than naming a daisyUI theme. Also the
+/// names `[theme] default_theme` may use (#305).
+///
+/// checks/tests/theme_list_server_side.rs asserts this list against
+/// tailwind.config.js, the frontend's theme registry and the audit fixture,
+/// so they cannot drift.
+pub(crate) const VALID_THEMES: &[&str] = &[
+    "system",
+    "css-light",
+    "css-dark",
+    "workshop",
+    "afterdark",
+    "her",
+    "forest",
+    "sky",
+    "clays",
+    "stones",
+    "lofi",
+    "black",
+    "light",
+    "dark",
+    "cupcake",
+    "corporate",
+];
+
 // Request body for updating theme
 #[derive(Debug, Deserialize)]
 pub struct UpdateThemeRequest {
@@ -537,34 +564,11 @@ async fn update_user_theme(
         ));
     }
 
-    // Validate theme value (must match themes in tailwind.config.js, plus
-    // "system", which the frontend resolves to css-light/css-dark from the
-    // browser's prefers-color-scheme rather than naming a daisyUI theme).
-    //
-    // frontend/tests/structure/themes.spec.ts asserts this list against
-    // tailwind.config.js and ThemePicker.vue, so the three cannot drift.
-    let valid_themes = [
-        "system",
-        "css-light",
-        "css-dark",
-        "afterdark",
-        "her",
-        "forest",
-        "sky",
-        "clays",
-        "stones",
-        "lofi",
-        "black",
-        "light",
-        "dark",
-        "cupcake",
-        "corporate",
-    ];
-    if !valid_themes.contains(&payload.theme.as_str()) {
+    if !VALID_THEMES.contains(&payload.theme.as_str()) {
         return Err(ApiError::BadRequest(format!(
             "Invalid theme: {}. Must be one of: {}",
             payload.theme,
-            valid_themes.join(", ")
+            VALID_THEMES.join(", ")
         )));
     }
 
