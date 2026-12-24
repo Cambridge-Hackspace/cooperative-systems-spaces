@@ -131,7 +131,12 @@ test.describe('the watchdog itself', () => {
     await page.route('**/api/config/public', (route) =>
       route.fulfill({ status: 503, contentType: 'application/json', body: '{}' })
     )
+    // The app asks for its config from script, after the page has loaded, so
+    // goto() can return before the 503 arrives. Wait for that response, or the
+    // check below runs first and the 503 lands in afterEach instead.
+    const answered = page.waitForResponse('**/api/config/public')
     await page.goto('/')
+    await answered
 
     expect(
       s.serverErrors.some((e) => e.startsWith('503')),
