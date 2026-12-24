@@ -142,6 +142,12 @@ pub const COURSE_TOOL: &str = "tool";
 /// The space's course: onboarding (#294). Its steps have no tool.
 pub const COURSE_SPACE: &str = "space";
 
+/// A step completed the ways that already exist: a trainer's sign-off or the
+/// member's own confirmation.
+pub const STEP_STANDARD: &str = "standard";
+/// A step completed by signing its documents (#296), and in no other way.
+pub const STEP_SIGNATURE: &str = "signature";
+
 /// Sequential training step for a tool, or for the space itself
 #[derive(Debug, Clone, Queryable, Selectable, Serialize, Deserialize)]
 #[diesel(table_name = crate::schema::training_steps)]
@@ -171,6 +177,11 @@ pub struct TrainingStep {
     pub self_attestable: bool,
     /// [`COURSE_TOOL`] or [`COURSE_SPACE`]; the database ties it to `tool_id`.
     pub course: String,
+    /// [`STEP_STANDARD`] or [`STEP_SIGNATURE`] (#296): a signing step is
+    /// completed only by signing its documents.
+    pub kind: String,
+    /// For a signing step: `typed`, `drawn` or `either`.
+    pub signature_methods: String,
 }
 
 /// New training step for creation
@@ -179,6 +190,8 @@ pub struct TrainingStep {
 pub struct NewTrainingStep {
     pub tool_id: Option<Uuid>,
     pub course: String,
+    pub kind: String,
+    pub signature_methods: String,
     pub step_number: i32,
     pub step_name: String,
     pub description: Option<String>,
@@ -203,6 +216,7 @@ pub struct UpdateTrainingStep {
     pub duration_minutes: Option<i32>,
     pub expires_after_days: Option<i32>,
     pub self_attestable: Option<bool>,
+    pub signature_methods: Option<String>,
 }
 
 /// Training prerequisite relationship

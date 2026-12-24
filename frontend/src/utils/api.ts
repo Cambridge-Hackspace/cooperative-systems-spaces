@@ -628,6 +628,48 @@ export const visitorDocumentsApi = withErrorGuard({
   },
 })
 
+/** #296: signing the membership documents on the page. */
+export const memberDocumentsApi = withErrorGuard({
+  step(stepId: string) {
+    return apiClient.get<import('@/types').SigningStepView>(`/member-documents/steps/${stepId}`)
+  },
+  sign(stepId: string, body: import('@/types').SignRequest) {
+    return apiClient.post<import('@/types').SigningStepView>(
+      `/member-documents/steps/${stepId}/sign`,
+      body
+    )
+  },
+  setDocuments(stepId: string, documentIds: string[]) {
+    return apiClient.put<import('@/types').SigningStepView>(
+      `/member-documents/steps/${stepId}/documents`,
+      { document_ids: documentIds }
+    )
+  },
+  mine() {
+    return apiClient.get<import('@/types').SignatureSummary[]>('/member-documents/signatures/me')
+  },
+  ofMember(userId: string) {
+    return apiClient.get<import('@/types').SignatureSummary[]>(
+      `/member-documents/users/${userId}/signatures`
+    )
+  },
+  signedCopy(id: string) {
+    return apiClient.get<import('@/types').SignedCopy>(`/member-documents/signatures/${id}`)
+  },
+})
+
+/** A drawn signature as an object URL, fetched with the caller's token. */
+export async function signatureDrawingUrl(id: string): Promise<string | null> {
+  try {
+    const res = await apiClient.raw.get(`/member-documents/signatures/${id}/drawing`, {
+      responseType: 'blob',
+    })
+    return URL.createObjectURL(res.data as Blob)
+  } catch {
+    return null
+  }
+}
+
 /** #256 part 4b: the signed-in member's own visitor pass. */
 export const visitorPassApi = withErrorGuard({
   mine() {

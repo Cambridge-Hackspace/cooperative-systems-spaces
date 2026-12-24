@@ -91,6 +91,9 @@ const BUDGET: &[(&str, usize)] = &[
     // caller cannot fix. Not a laundered DatabaseError (those use
     // `ApiError::from`, which preserves 404/409).
     ("membership.rs", 1),
+    // #296: none. Every database error goes through `ApiError::from`, so a
+    // signature or step that does not exist is a 404, never a blanket 500.
+    ("member_documents.rs", 0),
     ("mfa.rs", 8),
     // #225: none of the four is a database error -- every database error in
     // the file goes through `ApiError::from` (or `OauthError`, which does the

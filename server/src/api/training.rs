@@ -29,6 +29,12 @@ pub struct CreateTrainingStepRequest {
     /// `"tool"` (the default) or `"space"` (#295).
     #[serde(default)]
     pub course: Option<String>,
+    /// `"standard"` (the default) or `"signature"` (#296).
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// For a signing step: `"typed"`, `"drawn"` or `"either"` (the default).
+    #[serde(default)]
+    pub signature_methods: Option<String>,
     pub step_number: i32,
     pub step_name: String,
     pub description: Option<String>,
@@ -42,6 +48,8 @@ pub struct CreateTrainingStepRequest {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct UpdateTrainingStepRequest {
+    #[serde(default)]
+    pub signature_methods: Option<String>,
     pub step_name: Option<String>,
     pub description: Option<String>,
     pub training_materials_url: Option<String>,
@@ -162,6 +170,43 @@ pub fn step_course(
             "A training step's course is \"tool\" or \"space\"".to_string(),
         )),
     }
+}
+
+/// A step's kind and signing methods (#296), refused by name: a signing step
+/// is completed only by signing, so it is never self-service or assessed.
+pub fn step_kind(
+    kind: Option<&str>,
+    methods: Option<&str>,
+    self_attestable: bool,
+    requires_assessment: bool,
+) -> Result<(&'static str, &'static str), ApiError> {
+    use crate::member_signing::Methods;
+    use crate::models::{STEP_SIGNATURE, STEP_STANDARD};
+    let kind = match kind.unwrap_or(STEP_STANDARD) {
+        k if k == STEP_STANDARD => STEP_STANDARD,
+        k if k == STEP_SIGNATURE => STEP_SIGNATURE,
+        _ => {
+            return Err(ApiError::BadRequest(
+                "A training step's kind is \"standard\" or \"signature\"".to_string(),
+            ))
+        }
+    };
+    let methods = match methods {
+        None => Methods::Either,
+        Some(m) => Methods::parse(m).ok_or_else(|| {
+            ApiError::BadRequest(
+                "A signing step is signed \"typed\", \"drawn\" or \"either\"".to_string(),
+            )
+        })?,
+    };
+    if kind == STEP_SIGNATURE && (self_attestable || requires_assessment) {
+        return Err(ApiError::BadRequest(
+            "A signing step is completed by signing its documents, so it cannot also be \
+             self-service or assessed"
+                .to_string(),
+        ));
+    }
+    Ok((kind, methods.as_str()))
 }
 
 /// The audit target of a step: its tool, or the space's course.
@@ -347,10 +392,18 @@ async fn create_training_step(
 ) -> Result<Json<ApiResponse<TrainingStep>>, ApiError> {
     reject_self_attestable_assessment(payload.self_attestable, payload.requires_assessment)?;
     let (tool_id, course) = step_course(payload.tool_id, payload.course.as_deref())?;
+    let (kind, methods) = step_kind(
+        payload.kind.as_deref(),
+        payload.signature_methods.as_deref(),
+        payload.self_attestable.unwrap_or(false),
+        payload.requires_assessment.unwrap_or(false),
+    )?;
 
     let new_step = NewTrainingStep {
         tool_id,
         course: course.to_string(),
+        kind: kind.to_string(),
+        signature_methods: methods.to_string(),
         step_number: payload.step_number,
         step_name: payload.step_name.clone(),
         description: payload.description.clone(),
@@ -451,8 +504,26 @@ async fn update_training_step(
                 .unwrap_or(existing.requires_assessment),
         ),
     )?;
+    // The kind is fixed when the step is made; the rest is checked against it.
+    let (_, methods) = step_kind(
+        Some(existing.kind.as_str()),
+        Some(
+            payload
+                .signature_methods
+                .as_deref()
+                .unwrap_or(existing.signature_methods.as_str()),
+        ),
+        payload.self_attestable.unwrap_or(existing.self_attestable),
+        payload
+            .requires_assessment
+            .unwrap_or(existing.requires_assessment),
+    )?;
 
     let update_step = UpdateTrainingStep {
+        signature_methods: payload
+            .signature_methods
+            .as_ref()
+            .map(|_| methods.to_string()),
         step_name: payload.step_name,
         description: payload.description,
         training_materials_url: payload.training_materials_url,
@@ -836,6 +907,20 @@ async fn update_training_progress(
         ));
     }
 
+    // #296: as in complete_training_session -- a signing step's progress is
+    // the signatures' to set, and setting it by hand would record a signature
+    // that was never made.
+    let step = state
+        .db
+        .get_training_step_by_id(step_id)
+        .map_err(|e| ApiError::from_db("Failed to load training step", e))?
+        .ok_or_else(|| ApiError::NotFound("Training step not found".to_string()))?;
+    if step.kind == crate::models::STEP_SIGNATURE {
+        return Err(ApiError::BadRequest(
+            "This step is completed by signing its documents".to_string(),
+        ));
+    }
+
     let update_progress = UpdateUserTrainingProgress {
         status: Some(payload.status),
         assessment_score: payload.assessment_score,
@@ -946,6 +1031,15 @@ async fn complete_training_session(
     // Which authority a caller used does not change what the act *is*: a person
     // completing their own self-attestable step is attesting, whatever their
     // role, and is held to the attestation rules below.
+    // #296: a signing step is completed by signing its documents and in no
+    // other way -- not by staff, not by an instructor. Recording it here would
+    // say someone signed who did not.
+    if step.kind == crate::models::STEP_SIGNATURE {
+        return Err(ApiError::BadRequest(
+            "This step is completed by signing its documents".to_string(),
+        ));
+    }
+
     let is_self_attestation = step.self_attestable && user.0.id == target_user_id;
     let can_complete = state
         .db
@@ -1211,6 +1305,23 @@ mod step_course_tests {
     fn a_space_step_has_no_tool() {
         assert_eq!(step_course(None, Some("space")).unwrap(), (None, "space"));
         assert!(step_course(Some(Uuid::new_v4()), Some("space")).is_err());
+    }
+
+    #[test]
+    fn a_signing_step_is_never_self_service_or_assessed() {
+        assert_eq!(
+            step_kind(None, None, false, false).unwrap(),
+            ("standard", "either")
+        );
+        assert_eq!(
+            step_kind(Some("signature"), Some("typed"), false, false).unwrap(),
+            ("signature", "typed")
+        );
+        assert!(step_kind(Some("signature"), None, true, false).is_err());
+        assert!(step_kind(Some("signature"), None, false, true).is_err());
+        assert!(step_kind(Some("standard"), None, true, false).is_ok());
+        assert!(step_kind(Some("waiver"), None, false, false).is_err());
+        assert!(step_kind(Some("signature"), Some("stamped"), false, false).is_err());
     }
 
     #[test]

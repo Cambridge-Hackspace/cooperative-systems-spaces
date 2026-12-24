@@ -193,6 +193,17 @@ async fn assign_au_step(
     Json(req): Json<AssignAuRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     ensure_enabled(&state)?;
+    // #296: a module completes the step it is bound to, and a signing step is
+    // completed only by signing.
+    if let Some(step_id) = req.training_step_id {
+        if let Some(step) = state.db.get_training_step_by_id(step_id)? {
+            if step.kind == crate::models::STEP_SIGNATURE {
+                return Err(ApiError::BadRequest(
+                    "A module cannot complete a signing step".to_string(),
+                ));
+            }
+        }
+    }
     let au = state
         .cmi5_service
         .assign_au_step(au_id, req.training_step_id)?;

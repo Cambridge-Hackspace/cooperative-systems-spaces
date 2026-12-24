@@ -148,6 +148,25 @@ describe('submitting', () => {
     expect('tool_id' in sent).toBe(false)
   })
 
+  it('sends a signing step as never self-service, with its methods', async () => {
+    // #296. A signing step is completed by signing alone; the server refuses
+    // one marked self-service, so the form must not send that pairing.
+    createTrainingStep.mockResolvedValue({ success: true, data: { id: 'step-3' } })
+    const w = modal()
+    await fillMinimum(w)
+    await w.find('#self_attestable').setValue(true)
+    await w.find('#step_kind').setValue('signature')
+    expect(w.find('#self_attestable').exists()).toBe(false)
+    expect(w.find('#assessment_type').exists()).toBe(false)
+    await w.find('#signature_methods').setValue('typed')
+    await w.find('form').trigger('submit')
+    await flushPromises()
+    const sent = createTrainingStep.mock.calls[0][0] as Record<string, unknown>
+    expect(sent.kind).toBe('signature')
+    expect(sent.signature_methods).toBe('typed')
+    expect(sent.self_attestable).toBe(false)
+  })
+
   it('reports a refusal in the server’s own words', async () => {
     createTrainingStep.mockResolvedValue({ success: false, error: 'Step number already used' })
     const w = modal()

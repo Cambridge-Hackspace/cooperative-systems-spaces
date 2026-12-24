@@ -64,6 +64,23 @@
               class="input input-bordered"
             />
           </div>
+          <div class="form-control">
+            <label class="label" for="doc-audience"
+              ><span class="label-text">Who reads it</span></label
+            >
+            <select id="doc-audience" v-model="form.audience" class="select select-bordered">
+              <option v-for="a in AUDIENCES" :key="a.value" :value="a.value">{{ a.label }}</option>
+            </select>
+          </div>
+          <label
+            v-if="form.audience !== 'visitors'"
+            class="label cursor-pointer gap-2 md:col-span-2"
+          >
+            <input id="doc-sign-again" v-model="form.signAgain" type="checkbox" class="checkbox" />
+            <span class="label-text"
+              >When the wording changes, every member signs the new version</span
+            >
+          </label>
         </div>
         <div class="grid gap-4 md:grid-cols-3">
           <div class="form-control md:col-span-2">
@@ -132,6 +149,35 @@
             <span class="badge badge-info">{{ kindLabel(doc.current.kind) }}</span>
             <span v-if="doc.retired_at" class="badge badge-warning">retired</span>
           </div>
+          <div class="flex flex-wrap items-center gap-3 text-sm">
+            <label class="flex items-center gap-2">
+              <span>Who reads it</span>
+              <select
+                class="select select-bordered select-sm"
+                :value="doc.audience"
+                :data-test="`audience-${doc.slug}`"
+                @change="setAudience(doc, ($event.target as HTMLSelectElement).value)"
+              >
+                <option v-for="a in AUDIENCES" :key="a.value" :value="a.value">
+                  {{ a.label }}
+                </option>
+              </select>
+            </label>
+            <label v-if="doc.audience !== 'visitors'" class="flex items-center gap-2">
+              <input
+                type="checkbox"
+                class="checkbox checkbox-sm"
+                :checked="doc.members_sign_again"
+                :data-test="`sign-again-${doc.slug}`"
+                @change="
+                  setDocument(doc, {
+                    members_sign_again: ($event.target as HTMLInputElement).checked,
+                  })
+                "
+              />
+              <span>Members sign each new version again</span>
+            </label>
+          </div>
           <p class="text-sm">
             Version {{ doc.current.version }}, published {{ when(doc.current.created_at) }}.
             {{
@@ -181,7 +227,20 @@
 import { onMounted, reactive, ref } from 'vue'
 import { visitorDocumentsApi } from '@/utils/api'
 import VisitorKiosksManagement from '@/components/VisitorKiosksManagement.vue'
-import type { VisitorDocument, VisitorDocumentKind, VisitorDocumentVersion } from '@/types'
+import type {
+  DocumentAudience,
+  VisitorDocument,
+  VisitorDocumentKind,
+  VisitorDocumentUpdate,
+  VisitorDocumentVersion,
+} from '@/types'
+
+// #296: the pool serves the visitor kiosk and the documents members sign.
+const AUDIENCES: { value: DocumentAudience; label: string }[] = [
+  { value: 'visitors', label: 'Visitors, at the kiosk' },
+  { value: 'members', label: 'Members, to sign' },
+  { value: 'both', label: 'Both' },
+]
 
 const KINDS: { kind: VisitorDocumentKind; label: string }[] = [
   { kind: 'required', label: 'agree to go on' },
@@ -205,6 +264,8 @@ const blank = () => ({
   body: '',
   days: '' as string | number,
   position: 0,
+  audience: 'visitors' as DocumentAudience,
+  signAgain: true,
 })
 const form = reactive(blank())
 
@@ -276,6 +337,8 @@ async function save() {
     body: form.body,
     position: form.position,
     agreement_days: days,
+    audience: form.audience,
+    members_sign_again: form.signAgain,
   })
   saving.value = false
   if (r.success && r.data) {
@@ -300,6 +363,23 @@ async function toggleHistory(doc: VisitorDocument) {
   } else {
     error.value = r.error || 'The versions could not be loaded'
   }
+}
+
+async function setDocument(doc: VisitorDocument, change: VisitorDocumentUpdate) {
+  const r = await visitorDocumentsApi.update(doc.id, change)
+  if (r.success && r.data) {
+    const updated = r.data
+    documents.value = documents.value.map((d) => (d.id === updated.id ? updated : d))
+    error.value = ''
+  } else {
+    error.value = r.error || 'The document was not changed'
+    await load()
+  }
+}
+
+function setAudience(doc: VisitorDocument, value: string) {
+  const a = AUDIENCES.find((x) => x.value === value)
+  if (a) void setDocument(doc, { audience: a.value })
 }
 
 async function setRetired(doc: VisitorDocument, retired: boolean) {

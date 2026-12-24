@@ -7,17 +7,7 @@
 // pure statement-validation logic is unit-tested in the `cmi5` crate; this
 // proves the wiring.
 
-import {
-  BASE,
-  GET,
-  POST,
-  PUT,
-  account,
-  adminAccount,
-  assertEq,
-  main,
-  ok,
-} from './lib.mjs'
+import { BASE, GET, POST, PUT, account, adminAccount, assertEq, main, ok } from './lib.mjs'
 import { buildPackageZip, minimalPackage } from './cmi5-fixture.mjs'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -93,15 +83,43 @@ main(async () => {
   ok(
     'cmi5/import',
     impRes.status === 200 && !!course && aus.length === 1,
-    `POST /api/cmi5/courses -> ${impRes.status}, ${aus.length} AU(s)`,
+    `POST /api/cmi5/courses -> ${impRes.status}, ${aus.length} AU(s)`
   )
   const auId = aus[0]?.id
 
-  // 3. Bind the AU to the training step (admin gates access here).
-  const assignRes = await POST(
-    `/api/cmi5/courses/${course.id}/aus/${auId}/assign`,
-    { token: admin.token, body: { training_step_id: stepId } },
+  // #296: a module completes the step it is bound to, so it may never be bound
+  // to a signing step -- signing is that step's only completion. Refused before
+  // the real binding below, which it must leave possible.
+  const signingStep = await POST('/api/training/steps', {
+    token: admin.token,
+    body: {
+      course: 'space',
+      kind: 'signature',
+      step_number: 904,
+      step_name: `cmi5 signing ${tag}`,
+    },
+  })
+  ok(
+    'cmi5/signing-step-made',
+    signingStep.status === 200,
+    `-> ${signingStep.status} ${signingStep.text.slice(0, 160)}`
   )
+  const toSigning = await POST(`/api/cmi5/courses/${course.id}/aus/${auId}/assign`, {
+    token: admin.token,
+    body: { training_step_id: signingStep.json?.data?.id },
+  })
+  assertEq(
+    'cmi5/a-module-cannot-complete-a-signing-step',
+    400,
+    toSigning.status,
+    toSigning.text.slice(0, 200)
+  )
+
+  // 3. Bind the AU to the training step (admin gates access here).
+  const assignRes = await POST(`/api/cmi5/courses/${course.id}/aus/${auId}/assign`, {
+    token: admin.token,
+    body: { training_step_id: stepId },
+  })
   ok('cmi5/assign', assignRes.status === 200, `assign -> ${assignRes.status}`)
 
   // Baseline: the learner cannot use the tool yet.
@@ -121,7 +139,7 @@ main(async () => {
   ok(
     'cmi5/launch-params',
     !!fetchUrl && !!actor?.account?.name && !!registration && !!activityId,
-    'launch URL must carry fetch/actor/registration/activityId',
+    'launch URL must carry fetch/actor/registration/activityId'
   )
 
   // The content itself is served (rendered) at the launch URL — the embedded
@@ -133,7 +151,7 @@ main(async () => {
   ok(
     'cmi5/content-renders',
     contentBody.includes('hello'),
-    'the AU content body is returned from the content store',
+    'the AU content body is returned from the content store'
   )
 
   // 5. Fetch: trade the one-time token for a session credential.
@@ -149,7 +167,7 @@ main(async () => {
   // The LRS refuses a request with no session credential.
   const noCred = await fetch(
     new URL(`/api/cmi5/lrs/statements?statementId=${crypto.randomUUID()}`, BASE),
-    { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+    { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: '{}' }
   )
   assertEq('cmi5/lrs-no-cred-401', 401, noCred.status, 'LRS without a credential')
 
@@ -171,7 +189,10 @@ main(async () => {
 
   // Hostile: a pass forged for a different actor must be refused (403) and grant
   // nothing.
-  const forged = stmt(V.passed, { moveon: true, result: { success: true, score: { scaled: 0.95 } } })
+  const forged = stmt(V.passed, {
+    moveon: true,
+    result: { success: true, score: { scaled: 0.95 } },
+  })
   forged.actor = {
     objectType: 'Agent',
     account: { homePage: actor.account.homePage, name: 'not-the-learner' },
@@ -180,14 +201,20 @@ main(async () => {
   assertEq('cmi5/hostile-wrong-actor', 403, forgedRes.status, 'forged actor refused')
 
   // Hostile: a pass about a different activity must be refused (403).
-  const wrongAct = stmt(V.passed, { moveon: true, result: { success: true, score: { scaled: 0.95 } } })
+  const wrongAct = stmt(V.passed, {
+    moveon: true,
+    result: { success: true, score: { scaled: 0.95 } },
+  })
   wrongAct.object = { objectType: 'Activity', id: 'https://e2e.invalid/cmi5/au/OTHER' }
   const wrongActRes = await putStatement(sessionToken, wrongAct)
   assertEq('cmi5/hostile-wrong-activity', 403, wrongActRes.status, 'wrong activity refused')
 
   // Hostile: a pass below masteryScore (0.8) must be refused (400) and grant
   // nothing.
-  const belowMastery = stmt(V.passed, { moveon: true, result: { success: true, score: { scaled: 0.5 } } })
+  const belowMastery = stmt(V.passed, {
+    moveon: true,
+    result: { success: true, score: { scaled: 0.5 } },
+  })
   const belowRes = await putStatement(sessionToken, belowMastery)
   assertEq('cmi5/hostile-below-mastery', 400, belowRes.status, 'below-mastery pass refused')
 
@@ -210,10 +237,9 @@ main(async () => {
   assertEq('cmi5/replay-idempotent', 204, replay.status, 'replayed statement is a no-op')
 
   // The State API serves the LMS.LaunchData written at launch.
-  const ld = await fetch(
-    new URL('/api/cmi5/lrs/activities/state?stateId=LMS.LaunchData', BASE),
-    { headers: { Authorization: `Bearer ${sessionToken}` } },
-  )
+  const ld = await fetch(new URL('/api/cmi5/lrs/activities/state?stateId=LMS.LaunchData', BASE), {
+    headers: { Authorization: `Bearer ${sessionToken}` },
+  })
   assertEq('cmi5/launchdata-readable', 200, ld.status, 'LMS.LaunchData readable')
 
   // Export the course, re-import the result, and confirm the AU survives the
@@ -237,7 +263,7 @@ main(async () => {
     'cmi5/reimport-au-iri',
     aus[0]?.au_iri,
     reAus[0]?.au_iri,
-    'the AU IRI survives export and re-import',
+    'the AU IRI survives export and re-import'
   )
 
   // Real ADL CATAPULT manifests, imported through the full server pipeline
@@ -247,7 +273,7 @@ main(async () => {
   // and persists every AU.
   async function importReal(name, expectedAus) {
     const manifestPath = fileURLToPath(
-      new URL(`../fixtures/catapult/${name}.cmi5.xml`, import.meta.url),
+      new URL(`../fixtures/catapult/${name}.cmi5.xml`, import.meta.url)
     )
     const manifestXml = readFileSync(manifestPath, 'utf8')
     const realZip = buildPackageZip([
@@ -267,7 +293,7 @@ main(async () => {
       `cmi5/real-${name}`,
       expectedAus,
       importedAus.length,
-      `real ADL manifest ${name} imports with ${expectedAus} AUs`,
+      `real ADL manifest ${name} imports with ${expectedAus} AUs`
     )
   }
   await importReal('multi_au_framed', 8)
@@ -297,7 +323,7 @@ main(async () => {
     'cmi5/non-conformant-rejected',
     400,
     badRes.status,
-    'a package with duplicate AU ids is refused at import',
+    'a package with duplicate AU ids is refused at import'
   )
 
   // The Stage 4 deferral: a Newbie (default role) must be refused the launch,

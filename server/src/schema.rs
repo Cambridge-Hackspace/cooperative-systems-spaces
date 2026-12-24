@@ -472,6 +472,33 @@ diesel::table! {
         updated_at -> Timestamptz,
         self_attestable -> Bool,
         course -> Text,
+        kind -> Text,
+        signature_methods -> Text,
+    }
+}
+
+diesel::table! {
+    training_step_documents (training_step_id, document_id) {
+        training_step_id -> Uuid,
+        document_id -> Uuid,
+        position -> Int4,
+    }
+}
+
+diesel::table! {
+    member_signatures (id) {
+        id -> Uuid,
+        user_id -> Uuid,
+        training_step_id -> Nullable<Uuid>,
+        document_id -> Uuid,
+        version_id -> Uuid,
+        sha256 -> Text,
+        method -> Text,
+        typed_name -> Nullable<Text>,
+        drawing_png -> Nullable<Bytea>,
+        ip -> Nullable<Text>,
+        user_agent -> Nullable<Text>,
+        signed_at -> Timestamptz,
     }
 }
 
@@ -1099,6 +1126,9 @@ diesel::joinable!(doors -> resources (id));
 diesel::joinable!(resource_sessions -> resources (resource_id));
 diesel::joinable!(home_links -> users (created_by));
 diesel::joinable!(visitor_document_versions -> visitor_documents (document_id));
+diesel::joinable!(training_step_documents -> training_steps (training_step_id));
+diesel::joinable!(training_step_documents -> visitor_documents (document_id));
+diesel::joinable!(member_signatures -> visitor_document_versions (version_id));
 diesel::joinable!(visits -> visitor_kiosks (kiosk_id));
 diesel::joinable!(visit_agreements -> visits (visit_id));
 diesel::joinable!(visit_agreements -> visitor_document_versions (version_id));
@@ -1285,6 +1315,8 @@ diesel::table! {
         created_by -> Nullable<Uuid>,
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
+        audience -> Text,
+        members_sign_again -> Bool,
     }
 }
 
@@ -1416,6 +1448,8 @@ diesel::table! {
 }
 
 diesel::allow_tables_to_appear_in_same_query!(
+    member_signatures,
+    training_step_documents,
     alert_acknowledgements,
     alert_heartbeat_runs,
     audit_event_types,

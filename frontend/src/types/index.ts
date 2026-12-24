@@ -1123,8 +1123,14 @@ export interface VisitorDocument {
   retired_at: string | null
   created_at: string
   updated_at: string
+  /** Who reads it: visitors at the kiosk, members signing, or both. */
+  audience: DocumentAudience
+  /** For members: a new version is signed again by everyone. */
+  members_sign_again: boolean
   current: VisitorDocumentVersion
 }
+
+export type DocumentAudience = 'visitors' | 'members' | 'both'
 
 export interface VisitorDocumentCreate {
   slug: string
@@ -1133,12 +1139,16 @@ export interface VisitorDocumentCreate {
   body: string
   position: number
   agreement_days: number | null
+  audience?: DocumentAudience
+  members_sign_again?: boolean
 }
 
 export interface VisitorDocumentUpdate {
   position?: number
   agreement_days?: number | null
   retired?: boolean
+  audience?: DocumentAudience
+  members_sign_again?: boolean
 }
 
 /** A visitor kiosk (#256 part 2): a resource whose display is a paired device. */

@@ -59,6 +59,8 @@ function step(over: Partial<TrainingStep> = {}): TrainingStep {
     id: 'step-1',
     tool_id: 'tool-1',
     course: 'tool',
+    kind: 'standard',
+    signature_methods: 'either',
     step_number: 2,
     step_name: 'Lathe safety',
     description: 'Guards, speeds, and what not to wear.',

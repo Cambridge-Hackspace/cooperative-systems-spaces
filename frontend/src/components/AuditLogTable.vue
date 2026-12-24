@@ -58,6 +58,7 @@
           <option value="training_documentation_acknowledged">
             Safety Documentation Acknowledged
           </option>
+          <option value="member_document_signed">Membership Document Signed</option>
           <option value="revoked_card_presented">Revoked Card Presented</option>
           <!--
             Bypass detection (#84). These are offered as filters rather than left

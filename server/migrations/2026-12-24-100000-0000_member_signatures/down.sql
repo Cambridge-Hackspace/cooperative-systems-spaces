@@ -1,0 +1,12 @@
+DELETE FROM audit_event_types WHERE name = 'member_document_signed';
+DELETE FROM role_permissions WHERE permission_key = 'member_documents.view_signatures';
+DELETE FROM permissions WHERE key = 'member_documents.view_signatures';
+DROP TRIGGER IF EXISTS member_signatures_immutable ON member_signatures;
+DROP FUNCTION IF EXISTS member_signatures_are_immutable();
+DROP TABLE IF EXISTS member_signatures;
+DROP TABLE IF EXISTS training_step_documents;
+ALTER TABLE training_steps DROP CONSTRAINT IF EXISTS training_steps_signature_is_its_own_completion;
+ALTER TABLE training_steps DROP COLUMN signature_methods;
+ALTER TABLE training_steps DROP COLUMN kind;
+ALTER TABLE visitor_documents DROP COLUMN members_sign_again;
+ALTER TABLE visitor_documents DROP COLUMN audience;

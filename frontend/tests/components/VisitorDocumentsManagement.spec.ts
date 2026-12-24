@@ -45,6 +45,8 @@ const doc = (over: Record<string, unknown> = {}) => ({
   retired_at: null,
   created_at: '2026-12-04T12:00:00Z',
   updated_at: '2026-12-04T12:00:00Z',
+  audience: 'visitors',
+  members_sign_again: true,
   current: version(),
   ...over,
 })
@@ -92,8 +94,26 @@ describe('VisitorDocumentsManagement', () => {
       body: 'Be kind.',
       position: 0,
       agreement_days: null,
+      audience: 'visitors',
+      members_sign_again: true,
     })
     expect(w.find('[data-test="doc-rules"]').exists()).toBe(true)
+  })
+
+  it('changes who reads a document, and whether members sign again', async () => {
+    // #296: the pool serves members too.
+    api.update.mockResolvedValue({
+      success: true,
+      data: doc({ audience: 'members', members_sign_again: true }),
+    })
+    const w = await mountIt()
+    expect(w.find('[data-test="sign-again-waiver"]').exists()).toBe(false)
+    await w.get('[data-test="audience-waiver"]').setValue('members')
+    await flushPromises()
+    expect(api.update).toHaveBeenCalledWith('d1', { audience: 'members' })
+    await w.get('[data-test="sign-again-waiver"]').setValue(false)
+    await flushPromises()
+    expect(api.update).toHaveBeenLastCalledWith('d1', { members_sign_again: false })
   })
 
   it('sends a typed period as a number of days', async () => {

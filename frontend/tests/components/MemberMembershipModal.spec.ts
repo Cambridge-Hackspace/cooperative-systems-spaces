@@ -12,7 +12,13 @@
 // unit tests of `dues_for_period` and the e2e stripe stage carry that.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { config, flushPromises, mount } from '@vue/test-utils'
+
+// The signatures list links each to its signed copy; no router is mounted here.
+config.global.stubs = {
+  ...config.global.stubs,
+  RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+}
 
 const api = vi.hoisted(() => ({
   listPlans: vi.fn(),
@@ -24,7 +30,12 @@ const api = vi.hoisted(() => ({
   setPersonAutomation: vi.fn(),
 }))
 const training = vi.hoisted(() => ({ getSpaceCourseOverview: vi.fn() }))
-vi.mock('@/utils/api', () => ({ membershipAdminApi: api, trainingApi: training }))
+const signing = vi.hoisted(() => ({ ofMember: vi.fn() }))
+vi.mock('@/utils/api', () => ({
+  membershipAdminApi: api,
+  trainingApi: training,
+  memberDocumentsApi: signing,
+}))
 
 import MemberMembershipModal from '@/components/MemberMembershipModal.vue'
 
@@ -75,6 +86,7 @@ beforeEach(() => {
   api.clearMemberOverride.mockReturnValue(ok(dues()))
   api.personAutomation.mockReturnValue(ok(rules()))
   training.getSpaceCourseOverview.mockReturnValue(ok(course('incomplete', ['completed', null])))
+  signing.ofMember.mockReturnValue(ok([]))
   api.setPersonAutomation.mockImplementation(({ grant, removal }: Record<string, string>) =>
     ok(rules({ grant, removal, effective: { grant: 'automatic', removal: 'automatic' } }))
   )
@@ -299,5 +311,34 @@ describe('MemberMembershipModal', () => {
     const w = await mounted()
     expect(w.find('.member-onboarding').exists()).toBe(false)
     expect(w.find('[role="alert"]').exists()).toBe(false)
+  })
+
+  it('lists what they have signed, each linked to its signed copy', async () => {
+    signing.ofMember.mockReturnValue(
+      ok([
+        {
+          id: 'sig-1',
+          title: 'Liability waiver',
+          version: 3,
+          method: 'drawn',
+          signed_at: '2026-12-20T10:00:00Z',
+        },
+      ])
+    )
+    const w = mount(MemberMembershipModal, {
+      props: { userId: 'u-1', username: 'ada' },
+      global: { stubs: { RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' } } },
+    })
+    await flushPromises()
+    expect(signing.ofMember).toHaveBeenCalledWith('u-1')
+    const row = w.find('[data-testid="member-signatures"] li')
+    expect(row.text()).toContain('Liability waiver')
+    expect(row.text()).toContain('version 3')
+    expect(row.find('a').attributes('href')).toBe('/signatures/sig-1')
+  })
+
+  it('shows no signatures section when there are none', async () => {
+    const w = await mounted()
+    expect(w.find('[data-testid="member-signatures"]').exists()).toBe(false)
   })
 })

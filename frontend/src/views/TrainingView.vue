@@ -75,6 +75,13 @@
 
           <div v-if="canManageTraining" class="step-actions">
             <button class="btn btn-sm btn-secondary" @click="editStep(step)">Edit</button>
+            <button
+              v-if="step.kind === 'signature'"
+              class="btn btn-sm btn-accent step-documents"
+              @click="signingStep = step"
+            >
+              Documents
+            </button>
             <button class="btn btn-sm btn-info" @click="managePrerequisites(step)">
               Prerequisites
             </button>
@@ -121,6 +128,14 @@
       @updated="onPrerequisitesUpdated"
     />
 
+    <!-- #296: the documents a signing step asks for -->
+    <SigningStepDocumentsModal
+      v-if="signingStep"
+      :step="signingStep"
+      @close="signingStep = null"
+      @saved="signingStep = null"
+    />
+
     <!-- Progress View Modal -->
     <TrainingProgressModal
       v-if="viewingProgress"
@@ -137,6 +152,7 @@ import { trainingApi, toolsApi } from '../utils/api'
 import type { TrainingStep, Tool, AssessmentType } from '../types'
 import CreateTrainingStepModal from '../components/CreateTrainingStepModal.vue'
 import EditTrainingStepModal from '../components/EditTrainingStepModal.vue'
+import SigningStepDocumentsModal from '../components/SigningStepDocumentsModal.vue'
 import PrerequisitesModal from '../components/PrerequisitesModal.vue'
 import TrainingProgressModal from '../components/TrainingProgressModal.vue'
 
@@ -155,6 +171,7 @@ const showCreateModal = ref(false)
 const editingStep = ref<TrainingStep | null>(null)
 const managingPrerequisites = ref<TrainingStep | null>(null)
 const viewingProgress = ref<TrainingStep | null>(null)
+const signingStep = ref<TrainingStep | null>(null)
 
 // Computed
 const canManageTraining = computed(() => {

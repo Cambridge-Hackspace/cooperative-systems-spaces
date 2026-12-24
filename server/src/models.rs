@@ -296,6 +296,8 @@ pub enum AuditEventType {
     /// record of what somebody was signed off for, and only the first is
     /// worth anything if it is ever produced as evidence.
     TrainingDocumentationAcknowledged,
+    // #296: a member signed a membership document on the page.
+    MemberDocumentSigned,
     // ToolPass/Tool usage events
     ToolAccessGranted,
     ToolAccessDenied,
@@ -640,6 +642,7 @@ impl AuditEventType {
             Self::TrainingWaiverGranted => "training_waiver_granted",
             Self::TrainingWaiverRevoked => "training_waiver_revoked",
             Self::TrainingDocumentationAcknowledged => "training_documentation_acknowledged",
+            Self::MemberDocumentSigned => "member_document_signed",
             Self::ToolAccessGranted => "tool_access_granted",
             Self::ToolAccessDenied => "tool_access_denied",
             Self::ToolActivated => "tool_activated",
@@ -832,6 +835,7 @@ impl AuditEventType {
             TrainingWaiverGranted,
             TrainingWaiverRevoked,
             TrainingDocumentationAcknowledged,
+            MemberDocumentSigned,
             ToolAccessGranted,
             ToolAccessDenied,
             ToolActivated,
@@ -1037,7 +1041,8 @@ impl AuditEventType {
             | InstructorRevoked
             | TrainingWaiverGranted
             | TrainingWaiverRevoked
-            | TrainingDocumentationAcknowledged => Category::Training,
+            | TrainingDocumentationAcknowledged
+            | MemberDocumentSigned => Category::Training,
             ToolAccessGranted | ToolAccessDenied | ToolActivated | ToolDeactivated
             | ToolUsageLogged | ToolUsageCharged | ToolSessionAbandoned | ToolReleasedBySweep
             | ToolRateTierCreated | ToolRateTierUpdated | ToolRateTierDeleted
@@ -1245,6 +1250,7 @@ impl AuditEventType {
             | InstructorCertified
             | TrainingWaiverGranted
             | TrainingDocumentationAcknowledged
+            | MemberDocumentSigned
             | ToolAccessGranted
             | ToolActivated
             | ToolDeactivated

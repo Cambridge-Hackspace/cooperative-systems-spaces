@@ -210,6 +210,24 @@ const router = createRouter({
       },
     },
     {
+      // #296: sign the documents a signing step asks for.
+      path: '/sign/:stepId',
+      name: 'sign-documents',
+      component: () => import('@/views/SignDocumentsView.vue'),
+      meta: {
+        requiresAuth: true,
+      },
+    },
+    {
+      // #296: a signed copy -- the member's own, or anyone's for an admin.
+      path: '/signatures/:id',
+      name: 'signed-copy',
+      component: () => import('@/views/SignedCopyView.vue'),
+      meta: {
+        requiresAuth: true,
+      },
+    },
+    {
       path: '/modules',
       name: 'my-modules',
       component: () => import('@/views/Cmi5ModulesView.vue'),
