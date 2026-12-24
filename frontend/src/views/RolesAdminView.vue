@@ -48,6 +48,19 @@
                   required
                 />
               </div>
+              <div class="form-control">
+                <label class="label" for="new-role-display-name"
+                  ><span class="label-text">Shown as</span></label
+                >
+                <input
+                  id="new-role-display-name"
+                  v-model="newRole.display_name"
+                  type="text"
+                  maxlength="80"
+                  class="input input-bordered"
+                  placeholder="e.g. Shopkeeper"
+                />
+              </div>
               <div class="form-control grow">
                 <label class="label"><span class="label-text">Description</span></label>
                 <input
@@ -66,6 +79,17 @@
                   class="input input-bordered w-24"
                 />
               </div>
+              <label class="label cursor-pointer gap-2" for="new-role-is-tier">
+                <input
+                  id="new-role-is-tier"
+                  v-model="newRole.is_tier"
+                  type="checkbox"
+                  class="checkbox checkbox-sm"
+                />
+                <span class="label-text" title="A member holds exactly one tier: their primary role"
+                  >Tier</span
+                >
+              </label>
               <button
                 class="btn btn-primary"
                 :disabled="busy || !newRole.name.trim()"
@@ -86,6 +110,7 @@
                 <thead>
                   <tr>
                     <th>Name</th>
+                    <th>Shown as</th>
                     <th>Description</th>
                     <th>Level</th>
                     <th>Inherits</th>
@@ -99,6 +124,39 @@
                       <span v-if="role.is_system" class="badge badge-ghost badge-sm ml-2"
                         >system</span
                       >
+                      <span v-if="role.is_tier" class="badge badge-outline badge-sm ml-2"
+                        >tier</span
+                      >
+                    </td>
+                    <td class="text-sm" :data-role-label="role.name">
+                      <form
+                        v-if="editingLabel?.id === role.id"
+                        class="flex gap-1"
+                        @submit.prevent="saveLabel(role)"
+                      >
+                        <input
+                          :id="`role-label-${role.id}`"
+                          v-model="editingLabel.value"
+                          type="text"
+                          maxlength="80"
+                          class="input input-bordered input-xs w-36"
+                          :placeholder="role.name"
+                        />
+                        <button class="btn btn-primary btn-xs" :disabled="busy" type="submit">
+                          Save
+                        </button>
+                        <button
+                          class="btn btn-ghost btn-xs"
+                          type="button"
+                          @click="editingLabel = null"
+                        >
+                          Cancel
+                        </button>
+                      </form>
+                      <template v-else>
+                        <span v-if="role.display_name">{{ role.display_name }}</span>
+                        <span v-else class="opacity-50">{{ role.name }}</span>
+                      </template>
                     </td>
                     <td class="text-sm">{{ role.description }}</td>
                     <td>{{ role.level }}</td>
@@ -107,6 +165,13 @@
                       <span v-else>{{ role.inherits.map(roleName).join(', ') }}</span>
                     </td>
                     <td class="text-center">
+                      <button
+                        class="btn btn-ghost btn-xs"
+                        :disabled="busy"
+                        @click="editingLabel = { id: role.id, value: role.display_name ?? '' }"
+                      >
+                        Label
+                      </button>
                       <button
                         class="btn btn-ghost btn-xs"
                         :disabled="busy"
@@ -221,10 +286,10 @@
 import { computed, onMounted, ref } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { rbacApi } from '@/utils/api'
-import { UserRole, type RbacRole, type RbacPermission } from '@/types'
+import type { RbacRole, RbacPermission } from '@/types'
 
 const authStore = useAuthStore()
-const canAccessAdmin = computed(() => authStore.isAdmin || authStore.hasRole(UserRole.Admin))
+const canAccessAdmin = computed(() => authStore.isAdmin)
 
 const roles = ref<RbacRole[]>([])
 const permissions = ref<RbacPermission[]>([])
@@ -233,11 +298,17 @@ const busy = ref(false)
 const message = ref('')
 const messageOk = ref(false)
 
-const newRole = ref<{ name: string; description: string; level: number }>({
-  name: '',
-  description: '',
-  level: 0,
-})
+const blankRole = () => ({ name: '', description: '', level: 0, display_name: '', is_tier: false })
+const newRole = ref<{
+  name: string
+  description: string
+  level: number
+  display_name: string
+  is_tier: boolean
+}>(blankRole())
+
+/** The role whose display name is being edited, and the draft (#301). */
+const editingLabel = ref<{ id: string; value: string } | null>(null)
 
 const editingInheritance = ref<RbacRole | null>(null)
 const inheritanceDraft = ref<string[]>([])
@@ -268,13 +339,33 @@ async function createRole() {
     name: newRole.value.name.trim(),
     description: newRole.value.description.trim(),
     level: newRole.value.level,
+    display_name: newRole.value.display_name.trim() || undefined,
+    is_tier: newRole.value.is_tier,
   })
   if (res.success) {
     say(true, `Created role "${newRole.value.name.trim()}".`)
-    newRole.value = { name: '', description: '', level: 0 }
+    newRole.value = blankRole()
     await load()
   } else {
     say(false, res.error || 'Failed to create the role')
+  }
+  busy.value = false
+}
+
+async function saveLabel(role: RbacRole) {
+  if (!editingLabel.value) return
+  busy.value = true
+  const value = editingLabel.value.value.trim()
+  const res = await rbacApi.updateRole(role.id, { display_name: value })
+  if (res.success) {
+    say(
+      true,
+      value ? `"${role.name}" is now shown as "${value}".` : `"${role.name}" is shown by its name.`
+    )
+    editingLabel.value = null
+    await load()
+  } else {
+    say(false, res.error || 'Failed to change the label')
   }
   busy.value = false
 }

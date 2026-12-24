@@ -276,7 +276,7 @@ async function verify(body: {
       ...body,
     })
     if (resp.success && resp.data) {
-      authStore.completeMfa(resp.data)
+      await authStore.completeMfa(resp.data)
       await afterAuthenticated()
     } else {
       authStore.$patch({ error: resp.error || 'Verification failed' })

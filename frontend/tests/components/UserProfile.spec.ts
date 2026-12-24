@@ -16,7 +16,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick, reactive } from 'vue'
 import type { ProfileField as ProfileFieldDef, ProfileResponse, User } from '@/types'
-import { ProfileFieldType, UserRole } from '@/types'
+import { ProfileFieldType } from '@/types'
 
 interface StoreStub {
   loading: boolean
@@ -93,7 +93,7 @@ const ME: User = {
   email: 'ada@example.test',
   full_name: 'Ada Lovelace',
   is_active: true,
-  role: UserRole.Active,
+  role: 'active',
   created_at: '2025-01-01T00:00:00Z',
   updated_at: '2025-01-01T00:00:00Z',
   profile: {},

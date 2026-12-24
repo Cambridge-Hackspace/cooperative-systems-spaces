@@ -47,6 +47,12 @@ vi.mock('@/utils/api', () => ({
 }))
 
 const config = mocks.config as unknown as ReturnType<typeof vi.fn<() => Envelope>>
+const createRole = mocks.createRole as unknown as ReturnType<
+  typeof vi.fn<(body: Record<string, unknown>) => Envelope>
+>
+const updateRole = mocks.updateRole as unknown as ReturnType<
+  typeof vi.fn<(id: string, body: Record<string, unknown>) => Envelope>
+>
 const removeRole = mocks.removeRole as unknown as ReturnType<typeof vi.fn<(id: string) => Envelope>>
 const setPermissions = mocks.setPermissions as unknown as ReturnType<
   typeof vi.fn<(id: string, perms: string[]) => Envelope>
@@ -65,6 +71,8 @@ const SAMPLE: RbacConfig = {
       description: 'A member',
       is_system: true,
       level: 2,
+      display_name: 'Member',
+      is_tier: true,
       inherits: [],
       permissions: ['member.access'],
     },
@@ -74,6 +82,8 @@ const SAMPLE: RbacConfig = {
       description: 'Runs the shop',
       is_system: false,
       level: 2,
+      display_name: null,
+      is_tier: false,
       inherits: ['r-member'],
       permissions: [],
     },
@@ -95,7 +105,8 @@ async function mountView() {
 }
 
 beforeEach(() => {
-  for (const m of [config, removeRole, setPermissions, setInheritance]) m.mockReset()
+  for (const m of [config, createRole, updateRole, removeRole, setPermissions, setInheritance])
+    m.mockReset()
 })
 
 describe('RolesAdminView', () => {
@@ -155,6 +166,58 @@ describe('RolesAdminView', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain('would create a cycle')
+  })
+
+  // #301: a role is shown by its display name, and the name stays the key.
+  it('shows the display name, or the name when there is none, and badges tiers', async () => {
+    const { wrapper } = await mountView()
+    const rows = wrapper.findAll('table')[0].findAll('tbody tr')
+    expect(rows[0].find('[data-role-label="member"]').text()).toBe('Member')
+    expect(rows[0].text()).toContain('tier')
+    expect(rows[1].find('[data-role-label="shopkeeper"]').text()).toBe('shopkeeper')
+    expect(rows[1].text()).not.toContain('tier')
+  })
+
+  it('sends a label change, and an emptied label as a clear', async () => {
+    updateRole.mockResolvedValue({ success: true })
+    const { wrapper } = await mountView()
+    const row = () => wrapper.findAll('table')[0].findAll('tbody tr')[1]
+    const label = row()
+      .findAll('button')
+      .find((b) => b.text() === 'Label')
+    await label?.trigger('click')
+    await row().find('input').setValue('  Shopkeeper  ')
+    await row().find('form').trigger('submit')
+    await flushPromises()
+    expect(updateRole).toHaveBeenLastCalledWith('r-custom', { display_name: 'Shopkeeper' })
+
+    const again = row()
+      .findAll('button')
+      .find((b) => b.text() === 'Label')
+    await again?.trigger('click')
+    await row().find('input').setValue('   ')
+    await row().find('form').trigger('submit')
+    await flushPromises()
+    expect(updateRole).toHaveBeenLastCalledWith('r-custom', { display_name: '' })
+  })
+
+  it('creates a tier with its display name when Tier is ticked', async () => {
+    createRole.mockResolvedValue({ success: true })
+    const { wrapper } = await mountView()
+    const form = wrapper.find('form')
+    await form.find('input[placeholder="e.g. shopkeeper"]').setValue('onboarding-member')
+    await form.find('#new-role-display-name').setValue('Onboarding member')
+    await form.find('input[type="number"]').setValue(25)
+    await form.find('#new-role-is-tier').setValue(true)
+    await form.trigger('submit')
+    await flushPromises()
+    expect(createRole).toHaveBeenCalledWith({
+      name: 'onboarding-member',
+      description: '',
+      level: 25,
+      display_name: 'Onboarding member',
+      is_tier: true,
+    })
   })
 
   it('refuses to render for a non-admin', async () => {

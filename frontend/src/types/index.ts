@@ -19,19 +19,12 @@ export interface PaginatedResponse<T> {
   total_pages: number
 }
 
-// User types
-// The RBAC tier taxonomy, lowest to highest. Values are the exact role names
-// the server sends on the wire (the `users.role` enum was retired in #77);
-// mirrored from `server/src/models.rs`'s `role` module. `guest` is the
-// logged-in baseline; `historical` is a lapsed member; `active` holds
-// member-level access.
-export enum UserRole {
-  Guest = 'guest',
-  Historical = 'historical',
-  Active = 'active',
-  Staff = 'staff',
-  Admin = 'admin',
-}
+/**
+ * A role's key, as the roles table names it (#301). The client keeps no
+ * list of them: labels and meaning come from `GET /api/roles/tiers`, and
+ * access from permissions.
+ */
+export type UserRole = string
 
 export interface User {
   id: string
@@ -715,7 +708,7 @@ export interface NavigationItem {
   icon?: unknown
   current?: boolean
   requiresAuth?: boolean
-  requiredRole?: UserRole
+  requiredPermission?: string
   children?: NavigationItem[]
 }
 
@@ -830,6 +823,10 @@ export interface RbacRole {
   description: string
   is_system: boolean
   level: number
+  /** What people see (#301); null shows the name. */
+  display_name: string | null
+  /** One of the roles a member holds exactly one of (#301). */
+  is_tier: boolean
   /** Role ids this role inherits from directly. */
   inherits: string[]
   /** Permission keys granted directly to this role (not via inheritance). */
@@ -847,6 +844,16 @@ export interface RbacConfig {
 }
 
 /** A role a user currently holds, as returned by GET /admin/users/{id}/roles. */
+/** A tier as `GET /api/roles/tiers` describes it (#301). */
+export interface Tier {
+  name: string
+  display_name: string | null
+  level: number
+  member: boolean
+  staff: boolean
+  admin: boolean
+}
+
 export interface AssignedUserRole {
   id: string
   name: string
@@ -860,11 +867,16 @@ export interface CreateRoleRequest {
   name: string
   description?: string
   level?: number
+  display_name?: string
+  /** Fixed once created. */
+  is_tier?: boolean
 }
 
 export interface UpdateRoleRequest {
   description?: string
   level?: number
+  /** Present to change it; an empty string clears it. */
+  display_name?: string
 }
 
 // ── Tool module bindings + safety interlocks (#83) ───────────────────────────

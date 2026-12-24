@@ -1859,6 +1859,32 @@ stage_roles() {
   run_node roles.mjs >"${OUT}/logs/roles.log" 2>&1 || true
   absorb_driver_cases || true
 
+  # #301, from the table side. The seeded tiers carry the flag, levels spread
+  # by ten (the migration's work, read back from the database rather than
+  # from its text, which checks/rbac_seed_reproduces_the_ladder does).
+  assert_eq "roles/seeded-tiers-in-the-table" \
+    "guest:10:true,historical:20:true,active:30:true,staff:40:true,admin:50:true" \
+    "$(sql_ro "SELECT string_agg(name || ':' || level || ':' || is_tier, ',' ORDER BY level) FROM roles WHERE is_system" | tr -d ' ')"
+  # The member the driver moved onto a new tier and back holds exactly one
+  # tier, and it is active -- in particular not `active` beside the `guest`
+  # they signed up with. Per moved member (a reused stack holds one per run),
+  # so the oracle reads every one and counts those that do not hold exactly
+  # `active`.
+  #
+  # What this does NOT prove: that the new tier itself was cleared. The driver
+  # deletes that tier before this runs, which cascades its assignments away, so
+  # a member wrongly left holding it looks clean here. The driver asserts that
+  # through the API before its cleanup (roles/moving-a-member-clears-the-tier-they-left).
+  local moved wrong
+  moved="$(sql_ro "SELECT count(*) FROM users WHERE username LIKE 'e2e_tiermove_%'" | tr -d ' ')"
+  wrong="$(sql_ro "SELECT count(*) FROM users u WHERE u.username LIKE 'e2e_tiermove_%' AND (SELECT string_agg(r.name, ',') FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE ur.user_id = u.id AND r.is_tier) IS DISTINCT FROM 'active'" | tr -d ' ')"
+  if [ "${moved:-0}" -ge 1 ]; then
+    record_case "roles/a-member-was-moved" ok
+  else
+    record_case "roles/a-member-was-moved" fail "no e2e_tiermove_ account: the driver never reached the move"
+  fi
+  assert_eq "roles/a-moved-member-holds-one-tier" "0" "${wrong}"
+
   collect_server_log
   emit_junit roles "driver=roles.mjs"
 }

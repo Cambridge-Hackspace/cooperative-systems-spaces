@@ -28,7 +28,7 @@ const mocks = vi.hoisted(() => ({ completeTrainingSession: vi.fn() }))
 vi.mock('@/utils/api', () => ({ trainingApi: mocks }))
 
 import CompleteTrainingModal from '@/components/CompleteTrainingModal.vue'
-import { UserRole, type User } from '@/types'
+import { type User } from '@/types'
 import { AssessmentType, type TrainingStep } from '@/types/training'
 
 const TRAINEE: User = {
@@ -37,7 +37,7 @@ const TRAINEE: User = {
   email: 'ada@example.test',
   full_name: 'Ada Lovelace',
   is_active: true,
-  role: UserRole.Active,
+  role: 'active',
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',
   profile: {},

@@ -64,33 +64,17 @@ use diesel::prelude::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-/// The canonical seeded role names, in ascending tier order. Authorization is
-/// data-driven (see [`crate::rbac::RoleGraph`] + the `roles` table); these
-/// constants exist only so app code that assigns a tier role -- registration,
-/// the roster editor, the membership state machine -- refers to the seed by a
-/// checked name rather than a bare string literal.
+/// The names the seed migrations give the five original tiers. Nothing in
+/// the server decides anything by them (#301): which roles are tiers, how they
+/// rank and what they mean are read from the roles table (`is_tier`, `level`,
+/// and the permissions a tier carries). They remain only as configuration
+/// defaults and for tests that build a seed-shaped fixture.
 pub mod role {
     pub const GUEST: &str = "guest";
     pub const HISTORICAL: &str = "historical";
     pub const ACTIVE: &str = "active";
     pub const STAFF: &str = "staff";
     pub const ADMIN: &str = "admin";
-
-    /// The tier roles a user can hold as their single primary role, lowest to
-    /// highest. (Additional non-tier roles may also be granted via user_roles.)
-    pub const TIERS: [&str; 5] = [GUEST, HISTORICAL, ACTIVE, STAFF, ADMIN];
-
-    /// Whether `name` is one of the assignable tier roles.
-    pub fn is_tier(name: &str) -> bool {
-        TIERS.contains(&name)
-    }
-
-    /// The tier's rank on the `TIERS` ladder, 1 (guest) to 5 (admin); `None`
-    /// for a name that is not a tier role. This mirrors the seeded RBAC levels
-    /// but needs no database -- config validation at boot has no `RoleGraph`.
-    pub fn tier_rank(name: &str) -> Option<usize> {
-        TIERS.iter().position(|&t| t == name).map(|i| i + 1)
-    }
 }
 
 #[derive(Debug, Clone, Queryable, Selectable, Serialize, Deserialize)]

@@ -22,9 +22,19 @@
 // What this spec does NOT prove: anything about training progress. There is no
 // endpoint to prove it against.
 
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
+
+// The modal labels a member's role by the server's tiers (#301), so it asks
+// for them when it mounts. Unanswered, that request failed in every test here
+// and logged after the file could finish -- vitest then failed the run on a
+// teardown race ("Closing rpc while onUserConsoleLog was pending").
+const tiers = vi.hoisted(() => vi.fn())
+vi.mock('@/utils/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/api')>()
+  return { ...actual, rolesApi: { ...actual.rolesApi, tiers } }
+})
 
 import TrainingProgressModal from '@/components/TrainingProgressModal.vue'
 import { AssessmentType, TrainingStatus, type TrainingStep } from '@/types/training'
@@ -46,6 +56,19 @@ function step(over: Partial<TrainingStep> = {}): TrainingStep {
     ...over,
   }
 }
+
+let consoleError: MockInstance<typeof console.error>
+let consoleWarn: MockInstance<typeof console.warn>
+beforeEach(() => {
+  tiers.mockResolvedValue({ success: true, data: [] })
+  consoleError = vi.spyOn(console, 'error')
+  // A failed request is reported by the API client as a warning.
+  consoleWarn = vi.spyOn(console, 'warn')
+})
+afterEach(() => {
+  consoleError.mockRestore()
+  consoleWarn.mockRestore()
+})
 
 async function modal(s: TrainingStep | null = step()) {
   const w = mount(TrainingProgressModal, { props: { step: s } })
@@ -124,6 +147,22 @@ describe('what an operator is actually shown', () => {
   it('names the step it was opened for', async () => {
     const w = await modal(step({ step_name: 'Lathe safety' }))
     expect(w.find('.modal-header').text()).toContain('Lathe safety')
+  })
+})
+
+describe('the tier labels it asks for', () => {
+  it('asks the server for the tiers, and nothing it does logs a warning or an error', async () => {
+    await modal()
+
+    expect(tiers).toHaveBeenCalled()
+    // Let the request settle first: an error logged later than the assertion
+    // is exactly the race this exists to catch.
+    await Promise.all(
+      tiers.mock.results.map((r) => Promise.resolve(r.value).catch(() => undefined))
+    )
+    await flushPromises()
+    expect(consoleWarn, 'mounting the modal logged a warning').not.toHaveBeenCalled()
+    expect(consoleError, 'mounting the modal logged an error').not.toHaveBeenCalled()
   })
 })
 

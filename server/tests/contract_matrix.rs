@@ -454,9 +454,11 @@ async fn the_offline_device_surface_is_exactly_this_narrow() {
     // 284 = 277 + #296's seven: a signing step read, signed, and its
     // documents set (Staff); the caller's signatures, one signed copy and its
     // drawing, and a member's signatures (all Auth, checked in the handler).
-    assert_eq!(jwt_routes, 284, "JWT-authenticated routes");
+    // 285 = 284 + #301's one (Auth): the tiers with their labels and meaning,
+    // at /api/roles/tiers.
+    assert_eq!(jwt_routes, 285, "JWT-authenticated routes");
     assert_eq!(CREDS.iter().filter(|c| c.shape_only).count(), 3);
-    assert_eq!(asserted_pairs(), 284 * 7 + (27 + 6) * 3);
+    assert_eq!(asserted_pairs(), 285 * 7 + (27 + 6) * 3);
 
     // And the rows that are *not* asserted here have somewhere to be. They are
     // the live-database tier's: a device or session token can only be rejected

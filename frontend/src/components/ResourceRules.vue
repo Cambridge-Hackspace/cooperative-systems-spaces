@@ -44,9 +44,9 @@
           v-model="newRule.value"
           class="select select-bordered select-sm"
         >
-          <option value="active">Active</option>
-          <option value="staff">Staff</option>
-          <option value="admin">Admin</option>
+          <option v-for="t in memberTiers" :key="t.name" :value="t.name">
+            {{ tiersStore.label(t.name) }} and above
+          </option>
         </select>
         <select
           v-else-if="newRule.kind === 'has_role'"
@@ -113,12 +113,20 @@ import type {
 } from '@/types'
 import { rbacApi, resourcesApi } from '@/utils/api'
 import SchedulePicker from './SchedulePicker.vue'
+import { useTiersStore } from '@/stores/tiers'
 
 const props = defineProps<{
   resourceId: string
   users: User[]
   schedules: Schedule[]
 }>()
+
+// A `role` rule names a tier and admits it and every tier above (#301); the
+// choices are the server's tiers, not a list kept here. Only tiers carrying
+// member access are offered: "a lapsed tier or above" would admit every lapsed
+// member, and "the lowest tier or above" everyone signed in.
+const tiersStore = useTiersStore()
+const memberTiers = computed(() => tiersStore.tiers.filter((t) => t.member))
 
 const emit = defineEmits<{
   /** A message for the page to show; `ok` false for a failure. */
@@ -142,7 +150,7 @@ const newRule = ref<{
   schedule_id: string | null
 }>({
   kind: 'role',
-  value: 'active',
+  value: '',
   effect: 'allow',
   schedule_id: null,
 })
@@ -188,7 +196,7 @@ async function addRule() {
   const r = await resourcesApi.addRule(props.resourceId, payload)
   if (r.success) {
     emit('notify', 'Rule added', true)
-    newRule.value.value = newRule.value.kind === 'role' ? 'active' : ''
+    newRule.value.value = newRule.value.kind === 'role' ? (tiersStore.member?.name ?? '') : ''
     newRule.value.schedule_id = null
     await loadRules()
   } else emit('notify', r.error || 'Failed to add rule', false)
@@ -206,6 +214,11 @@ async function removeRule(rule: DoorAccessRule) {
 onMounted(() => {
   void loadRules()
   void loadCatalog()
+  void tiersStore.load().then(() => {
+    if (newRule.value.kind === 'role' && !newRule.value.value) {
+      newRule.value.value = tiersStore.member?.name ?? ''
+    }
+  })
 })
 watch(
   () => props.resourceId,

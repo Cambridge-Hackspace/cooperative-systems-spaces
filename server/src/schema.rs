@@ -1021,6 +1021,8 @@ diesel::table! {
         level -> Int2,
         created_at -> Timestamptz,
         updated_at -> Timestamptz,
+        display_name -> Nullable<Text>,
+        is_tier -> Bool,
     }
 }
 

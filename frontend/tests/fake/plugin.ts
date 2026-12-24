@@ -20,7 +20,6 @@ import type { Connect, Plugin } from 'vite'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { validateProfileAgainst } from '../../src/lib/profileValidation'
-import { UserRole } from '../../src/types'
 import { World, type Injection } from './world'
 
 const world = new World()
@@ -479,7 +478,7 @@ const api: Connect.NextHandleFunction = (req, res) => {
     }
 
     if (path === '/profiles/config' && method === 'PUT') {
-      if (me.role !== UserRole.Admin) return err(res, 403, 'Insufficient permissions')
+      if (me.role !== 'admin') return err(res, 403, 'Insufficient permissions')
       world.profileFields = (body.profile_fields ?? []) as never
       world.profilesEnabled = Boolean(body.profiles_enabled)
       return ok(res, {
@@ -526,7 +525,7 @@ const api: Connect.NextHandleFunction = (req, res) => {
     }
 
     if (path === '/users' && method === 'GET') {
-      if (me.role !== UserRole.Admin) return err(res, 403, 'Insufficient permissions')
+      if (me.role !== 'admin') return err(res, 403, 'Insufficient permissions')
       return ok(res, {
         items: world.users,
         total: world.users.length,

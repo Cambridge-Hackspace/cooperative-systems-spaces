@@ -53,8 +53,10 @@
               </td>
               <td class="plan-dues">{{ plan.due_amount }} {{ periodLabel(plan.due_period) }}</td>
               <td>
-                {{ plan.member_role }}
-                <div class="text-xs text-base-content/60">lapses to {{ plan.lapsed_role }}</div>
+                {{ tiersStore.label(plan.member_role) }}
+                <div class="text-xs text-base-content/60">
+                  lapses to {{ tiersStore.label(plan.lapsed_role) }}
+                </div>
                 <div
                   v-if="plan.extra_roles.length"
                   class="text-xs text-base-content/60 plan-extra-roles"
@@ -140,15 +142,17 @@
           <label class="form-control">
             <span class="label-text">Tier while paid up</span>
             <select v-model="form.member_role" class="select select-bordered plan-member-role">
-              <option value="active">active</option>
-              <option value="historical">historical</option>
+              <option v-for="t in tiersStore.billable" :key="t.name" :value="t.name">
+                {{ tiersStore.label(t.name) }}
+              </option>
             </select>
           </label>
           <label class="form-control">
             <span class="label-text">Tier after a lapse</span>
             <select v-model="form.lapsed_role" class="select select-bordered plan-lapsed-role">
-              <option value="historical">historical</option>
-              <option value="guest">guest</option>
+              <option v-for="t in tiersStore.below(form.member_role)" :key="t.name" :value="t.name">
+                {{ tiersStore.label(t.name) }}
+              </option>
             </select>
           </label>
         </div>
@@ -235,6 +239,7 @@
 // takes a second press to go through.
 import { computed, onMounted, reactive, ref } from 'vue'
 import { membershipAdminApi, rbacApi, type MembershipPlan } from '@/utils/api'
+import { useTiersStore } from '@/stores/tiers'
 
 const plans = ref<MembershipPlan[]>([])
 const busy = ref(false)
@@ -247,13 +252,21 @@ const TIERS = ['guest', 'historical', 'active', 'staff', 'admin']
 /** The plan being edited; an empty id is a plan being created. */
 const editing = ref<Pick<MembershipPlan, 'id' | 'name' | 'is_default'> | null>(null)
 const confirmed = ref(false)
+// The tiers a plan may give and lapse to come from the server (#301).
+const tiersStore = useTiersStore()
+/** A new plan starts on the member tier, lapsing to the tier below it. */
+const defaultRoles = () => {
+  const member = tiersStore.member?.name ?? ''
+  return { member_role: member, lapsed_role: tiersStore.below(member)[0]?.name ?? '' }
+}
+
 const form = reactive({
   name: '',
   description: '',
   due_amount: '',
   due_period: 'monthly',
-  member_role: 'active',
-  lapsed_role: 'historical',
+  member_role: '',
+  lapsed_role: '',
   offered: false,
   prices: '',
   checkout_price: '',
@@ -327,6 +340,7 @@ async function load() {
   }
 }
 
+// The tiers are loaded on mount, before a plan can be started.
 function startCreate() {
   editing.value = { id: '', name: '', is_default: false }
   Object.assign(form, {
@@ -334,8 +348,7 @@ function startCreate() {
     description: '',
     due_amount: '',
     due_period: 'monthly',
-    member_role: 'active',
-    lapsed_role: 'historical',
+    ...defaultRoles(),
     offered: false,
     prices: '',
     checkout_price: '',
@@ -458,5 +471,8 @@ async function remove(plan: MembershipPlan) {
 }
 
 defineExpose({ load })
-onMounted(load)
+onMounted(() => {
+  void tiersStore.load()
+  void load()
+})
 </script>

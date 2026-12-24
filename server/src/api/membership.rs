@@ -905,6 +905,7 @@ async fn admin_create_plan(
         .clone()
         .unwrap_or_else(|| state.config_manager.get_config().membership.member_role);
     if let Some(why) = plan_fields_error(
+        &state.db.rbac(),
         &req.name,
         &req.due_amount,
         &req.due_period,
@@ -1089,7 +1090,9 @@ async fn admin_update_plan(
             .member_role
             .clone()
             .unwrap_or_else(|| plan.member_role.clone());
-        if let Some(why) = plan_fields_error(&name, &due, &period, &member, &lapsed) {
+        if let Some(why) =
+            plan_fields_error(&state.db.rbac(), &name, &due, &period, &member, &lapsed)
+        {
             return Err(ApiError::BadRequest(why));
         }
         if req.name.is_some() {

@@ -418,7 +418,7 @@ import UserMergeModal from '@/components/UserMergeModal.vue'
 import UserMfaModal from '@/components/UserMfaModal.vue'
 import MemberMembershipModal from '@/components/MemberMembershipModal.vue'
 import { useConfigStore } from '@/stores/config'
-import { UserRole as UserRoleEnum } from '@/types'
+import { useTiersStore } from '@/stores/tiers'
 
 // Props and Emits
 const emit = defineEmits<{
@@ -477,14 +477,9 @@ const roleActionBusy = ref(false)
 // The roles the currently-managed user holds (GET /admin/users/{id}/roles, #74).
 const assignedRoles = ref<AssignedUserRole[]>([])
 
-// Available roles for dropdown
-const availableRoles = computed(() => [
-  { value: UserRoleEnum.Guest, label: 'Guest' },
-  { value: UserRoleEnum.Historical, label: 'Historical' },
-  { value: UserRoleEnum.Active, label: 'Active' },
-  { value: UserRoleEnum.Staff, label: 'Staff' },
-  { value: UserRoleEnum.Admin, label: 'Admin' },
-])
+// The tiers a primary role is picked from, as the server lists them (#301).
+const tiersStore = useTiersStore()
+const availableRoles = computed(() => tiersStore.options)
 
 // Computed properties
 const canEditRoles = computed(() => authStore.isAdmin)
@@ -709,27 +704,9 @@ const getUserInitials = (user: User): string => {
   return (names[0].charAt(0) + names[names.length - 1].charAt(0)).toUpperCase()
 }
 
-const getRoleLabel = (role: UserRole): string => {
-  const roleMap: Record<UserRole, string> = {
-    [UserRoleEnum.Guest]: 'Guest',
-    [UserRoleEnum.Historical]: 'Historical',
-    [UserRoleEnum.Active]: 'Active',
-    [UserRoleEnum.Staff]: 'Staff',
-    [UserRoleEnum.Admin]: 'Admin',
-  }
-  return roleMap[role] || 'Guest'
-}
+const getRoleLabel = (role: UserRole): string => tiersStore.label(role)
 
-const getRoleBadgeClass = (role: UserRole): string => {
-  const classMap: Record<UserRole, string> = {
-    [UserRoleEnum.Guest]: 'badge-ghost',
-    [UserRoleEnum.Historical]: 'badge-info',
-    [UserRoleEnum.Active]: 'badge-success',
-    [UserRoleEnum.Staff]: 'badge-warning',
-    [UserRoleEnum.Admin]: 'badge-error',
-  }
-  return classMap[role] || 'badge-ghost'
-}
+const getRoleBadgeClass = (role: UserRole): string => tiersStore.badgeClass(role)
 
 const formatDate = (dateString: string): string => {
   return new Date(dateString).toLocaleDateString('en-US', {
@@ -742,6 +719,7 @@ const formatDate = (dateString: string): string => {
 // Lifecycle
 onMounted(() => {
   void fetchUsers()
+  void tiersStore.load()
 })
 
 // Handle clicking outside to cancel editing

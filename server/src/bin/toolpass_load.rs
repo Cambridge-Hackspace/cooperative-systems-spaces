@@ -62,10 +62,11 @@ use css_lib::card_crypto::CardCipher;
 use css_server::auth::PasswordHashUtil;
 use css_server::database::MIGRATIONS;
 use css_server::models::{
-    role, CardStatus, LedgerEntryType, NewMembershipLedgerEntry, NewTool, NewToolRateTier,
+    CardStatus, LedgerEntryType, NewMembershipLedgerEntry, NewTool, NewToolRateTier,
     NewToolTierAssignment, NewTrainingWaiver, NewUser, NewUserCard, ResourceKind, ToolCategory,
     ToolStatus,
 };
+use css_server::rbac::RoleGraph;
 use css_server::schema::{
     membership_ledger, resources, roles, tool_rate_tiers, tool_tier_assignments,
     tool_usage_sessions, tools, training_waivers, user_cards, user_emails, user_roles, users,
@@ -179,14 +180,18 @@ struct Staged {
 /// newbie->guest), so the loader is correct whether it reads a pre- or
 /// post-reclassification `staged.sqlite`. Deny-biased: an unrecognised value
 /// becomes `guest`, never a privileged tier.
+///
+/// These are the staged file's vocabulary, not names the server decides by
+/// (#301): what each tier may do, and whether it exists at all, is read from
+/// the roles table when the load runs.
 fn role_of(s: &str) -> String {
     match s {
-        "admin" => role::ADMIN,
-        "staff" => role::STAFF,
-        "active" | "member" => role::ACTIVE,
-        "historical" => role::HISTORICAL,
-        "guest" | "newbie" => role::GUEST,
-        _ => role::GUEST,
+        "admin" => "admin",
+        "staff" => "staff",
+        "active" | "member" => "active",
+        "historical" => "historical",
+        "guest" | "newbie" => "guest",
+        _ => "guest",
     }
     .to_string()
 }
@@ -442,7 +447,7 @@ enum RoleOffer {
 ///
 /// `staged_rank` and `held_rank` are ranks on the tier ladder (guest 1 ..
 /// admin 5); `held_rank` is the highest tier the account holds, 0 for none.
-fn role_offer(created: bool, in_baseline: bool, staged_rank: usize, held_rank: usize) -> RoleOffer {
+fn role_offer(created: bool, in_baseline: bool, staged_rank: i16, held_rank: i16) -> RoleOffer {
     if created {
         return RoleOffer::Set;
     }
@@ -456,20 +461,21 @@ fn role_offer(created: bool, in_baseline: bool, staged_rank: usize, held_rank: u
     }
 }
 
-/// The highest tier an account holds, as a rank on the ladder; 0 for none.
+/// The highest tier an account holds, as its stored level; 0 for none.
 fn held_tier_rank(
     conn: &mut PgConnection,
-    role_id: &HashMap<String, Uuid>,
+    graph: &RoleGraph,
     uid: Uuid,
-) -> Result<usize, diesel::result::Error> {
+) -> Result<i16, diesel::result::Error> {
     let held: Vec<Uuid> = user_roles::table
         .filter(user_roles::user_id.eq(uid))
         .select(user_roles::role_id)
         .load(conn)?;
-    Ok(role::TIERS
+    Ok(held
         .iter()
-        .filter(|name| role_id.get(**name).is_some_and(|id| held.contains(id)))
-        .filter_map(|name| role::tier_rank(name))
+        .filter_map(|id| graph.name_of(*id))
+        .filter(|name| graph.is_tier(name))
+        .filter_map(|name| graph.level_of_name(&name))
         .max()
         .unwrap_or(0))
 }
@@ -482,10 +488,10 @@ fn set_tier_role(
     uid: Uuid,
     role_name: &str,
 ) -> Result<(), diesel::result::Error> {
-    let tier_ids: Vec<Uuid> = role::TIERS
-        .iter()
-        .filter_map(|name| role_id.get(*name).copied())
-        .collect();
+    let tier_ids: Vec<Uuid> = roles::table
+        .filter(roles::is_tier.eq(true))
+        .select(roles::id)
+        .load(conn)?;
     diesel::delete(
         user_roles::table
             .filter(user_roles::user_id.eq(uid))
@@ -554,7 +560,13 @@ fn load(
         .load::<(String, Uuid)>(conn)?
         .into_iter()
         .collect();
-    assign_tier_role(conn, &role_id, mig_id, role::ADMIN)?;
+    let graph = RoleGraph::load(conn)?;
+    // The migration account gets the tier that carries admin access,
+    // whatever it is called.
+    let admin_tier = graph
+        .lowest_tier_with("admin.access")
+        .ok_or(diesel::result::Error::NotFound)?;
+    assign_tier_role(conn, &role_id, mig_id, &admin_tier)?;
 
     // Users — insert-if-absent by email, then resolve id (rebuilds the map on a
     // re-run too). Random password; members set a real one via the reset flow.
@@ -603,11 +615,15 @@ fn load(
             }
         };
         // The tier: offered once, then CS:S's (see `role_offer`).
-        let staged_rank = role::tier_rank(&u.role).unwrap_or(0);
+        let staged_rank = if graph.is_tier(&u.role) {
+            graph.level_of_name(&u.role).unwrap_or(0)
+        } else {
+            0
+        };
         let held_rank = if created {
             0
         } else {
-            held_tier_rank(conn, &role_id, id)?
+            held_tier_rank(conn, &graph, id)?
         };
         if role_offer(created, known, staged_rank, held_rank) == RoleOffer::Set {
             set_tier_role(conn, &role_id, id, &u.role)?;
@@ -903,16 +919,16 @@ mod tests {
     #[test]
     fn role_mapping_covers_the_toolpass_types_and_defaults_safe() {
         // Legacy ToolPass/enum names map onto the RBAC taxonomy...
-        assert_eq!(role_of("member"), role::ACTIVE);
-        assert_eq!(role_of("newbie"), role::GUEST);
-        assert_eq!(role_of("admin"), role::ADMIN);
-        assert_eq!(role_of("staff"), role::STAFF);
+        assert_eq!(role_of("member"), "active");
+        assert_eq!(role_of("newbie"), "guest");
+        assert_eq!(role_of("admin"), "admin");
+        assert_eq!(role_of("staff"), "staff");
         // ...and post-reclassification taxonomy names pass straight through.
-        assert_eq!(role_of("active"), role::ACTIVE);
-        assert_eq!(role_of("historical"), role::HISTORICAL);
-        assert_eq!(role_of("guest"), role::GUEST);
+        assert_eq!(role_of("active"), "active");
+        assert_eq!(role_of("historical"), "historical");
+        assert_eq!(role_of("guest"), "guest");
         // An unrecognised role must NOT silently become a privileged one.
-        assert_eq!(role_of("something-else"), role::GUEST);
+        assert_eq!(role_of("something-else"), "guest");
     }
 
     // The tier ladder: guest 1, historical 2, active 3, staff 4, admin 5.
@@ -1034,11 +1050,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         staged.ledger.len(),
         staged.sessions.len(),
     );
-    let admins = staged
-        .users
-        .iter()
-        .filter(|u| u.role == role::ADMIN)
-        .count();
+    let admins = staged.users.iter().filter(|u| u.role == "admin").count();
     eprintln!("note: {admins} member(s) map to role=admin (ToolPass Group Admins)");
 
     let mut conn = PgConnection::establish(&db_url)?;

@@ -146,6 +146,23 @@ fn audit(state: &AppState, event: AuditEventType, actor: Option<Uuid>, data: ser
 /// tier `level` is `viewer_level` (None = signed-out). The `Member`/`Staff`
 /// audiences gate on the tier levels resolved from the RBAC graph, replacing the
 /// legacy `UserRole::rank()` comparison.
+/// The levels the "Member" and "Staff" audiences start at (#301): the lowest
+/// tier carrying "member.access" and "staff.access", whatever they are called.
+/// A deployment with no such tier shows those audiences to nobody.
+///
+/// This used to look up roles named "member" and "staff"; the member tier has
+/// been `active` since the taxonomy change, so a "Member" link was shown to
+/// nobody at all.
+fn audience_levels(graph: &crate::rbac::RoleGraph) -> (i16, i16) {
+    let level_of = |key: &str| {
+        graph
+            .lowest_tier_with(key)
+            .and_then(|name| graph.level_of_name(&name))
+            .unwrap_or(i16::MAX)
+    };
+    (level_of("member.access"), level_of("staff.access"))
+}
+
 fn visible_to(
     audience: HomeLinkAudience,
     viewer_level: Option<i16>,
@@ -185,11 +202,8 @@ async fn list_links_public(
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
     let viewer_level = role_level_from_headers(&state, &headers);
-    // Resolve the audience thresholds once from the graph (the "Member" audience
-    // means the member tier and up; "Staff" the staff tier and up).
-    let graph = state.db.rbac();
-    let member_level = graph.level_of_name("member").unwrap_or(i16::MAX);
-    let staff_level = graph.level_of_name("staff").unwrap_or(i16::MAX);
+    // Resolve the audience thresholds once from the graph.
+    let (member_level, staff_level) = audience_levels(&state.db.rbac());
     let now = chrono::Utc::now();
     let rows = state.db.list_home_links()?;
     let resp: Vec<HomeLinkResponse> = rows
@@ -337,6 +351,53 @@ mod tests {
 
     fn vis(audience: HomeLinkAudience, viewer_level: Option<i16>) -> bool {
         visible_to(audience, viewer_level, MEMBER_LEVEL, STAFF_LEVEL)
+    }
+
+    // #301. The thresholds above are given; this is where they come from. The
+    // graph is shaped like production's after the taxonomy change -- the
+    // member tier is called `active`, and there is no role called "member" --
+    // which is exactly the case the old name lookup got wrong.
+    fn seed_graph(names: [&str; 5]) -> crate::rbac::RoleGraph {
+        let id = |n: u128| uuid::Uuid::from_u128(n);
+        let roles: Vec<(uuid::Uuid, String, i16)> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (id(i as u128 + 1), n.to_string(), (i as i16 + 1) * 10))
+            .collect();
+        crate::rbac::RoleGraph::from_rows(
+            &roles,
+            &[
+                (id(3), "member.access".to_string()),
+                (id(4), "staff.access".to_string()),
+                (id(5), "admin.access".to_string()),
+            ],
+            &[
+                (id(5), id(4)),
+                (id(4), id(3)),
+                (id(3), id(2)),
+                (id(2), id(1)),
+            ],
+        )
+        .with_tiers(&[id(1), id(2), id(3), id(4), id(5)])
+    }
+
+    #[test]
+    fn the_member_audience_starts_at_the_tier_carrying_member_access() {
+        let g = seed_graph(["guest", "historical", "active", "staff", "admin"]);
+        assert_eq!(audience_levels(&g), (30, 40));
+        // An active member sees a "Member" link; a lapsed one does not.
+        let (m, s) = audience_levels(&g);
+        assert!(visible_to(HomeLinkAudience::Member, Some(30), m, s));
+        assert!(!visible_to(HomeLinkAudience::Member, Some(20), m, s));
+    }
+
+    #[test]
+    fn the_audiences_follow_permissions_through_a_rename() {
+        let g = seed_graph(["newcomer", "lapsed", "full-member", "crew", "trustee"]);
+        assert_eq!(audience_levels(&g), (30, 40));
+        // No tier at all: those audiences are shown to nobody.
+        let empty = crate::rbac::RoleGraph::default();
+        assert_eq!(audience_levels(&empty), (i16::MAX, i16::MAX));
     }
 
     #[test]

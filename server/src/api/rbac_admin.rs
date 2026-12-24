@@ -23,11 +23,52 @@ use uuid::Uuid;
 
 use crate::{
     api::{errors::ApiError, responses::ApiResponse},
-    auth::AdminUser,
+    auth::{AdminUser, AuthUser},
     models::AuditEventType,
     rbac::RoleGraph,
     AppState,
 };
+
+/// Routes any signed-in user may read (#301), mounted at `/api/roles`.
+pub fn member_routes() -> Router<AppState> {
+    Router::new().route("/tiers", get(list_tiers))
+}
+
+/// A tier as the frontend labels it: its key, what to show, its level, and
+/// the access it means -- so no client keeps its own list of names.
+#[derive(Debug, Serialize)]
+pub struct TierView {
+    pub name: String,
+    pub display_name: Option<String>,
+    pub level: i16,
+    pub member: bool,
+    pub staff: bool,
+    pub admin: bool,
+}
+
+/// `GET /api/roles/tiers` -- the tiers, lowest first. Names and labels are
+/// not secret: every member sees their own and others' on the roster.
+pub async fn list_tiers(
+    _user: AuthUser,
+    State(state): State<AppState>,
+) -> Result<Json<ApiResponse<Vec<TierView>>>, ApiError> {
+    let (roles, _, _, _) = state.db.rbac_snapshot().map_err(ApiError::from)?;
+    let graph = state.db.rbac();
+    let mut tiers: Vec<TierView> = roles
+        .into_iter()
+        .filter(|r| r.is_tier)
+        .map(|r| TierView {
+            member: graph.carries_any(&r.name, &["member.access"]),
+            staff: graph.carries_any(&r.name, &["staff.access"]),
+            admin: graph.carries_any(&r.name, &["admin.access"]),
+            name: r.name,
+            display_name: r.display_name,
+            level: r.level,
+        })
+        .collect();
+    tiers.sort_by(|a, b| a.level.cmp(&b.level).then_with(|| a.name.cmp(&b.name)));
+    Ok(Json(ApiResponse::success(tiers)))
+}
 
 pub fn admin_routes() -> Router<AppState> {
     Router::new()
@@ -50,6 +91,10 @@ pub struct RoleView {
     pub description: String,
     pub is_system: bool,
     pub level: i16,
+    /// What people see (#301); `None` shows the name.
+    pub display_name: Option<String>,
+    /// One of the roles a member holds exactly one of (#301).
+    pub is_tier: bool,
     /// Role ids this role inherits from directly.
     pub inherits: Vec<Uuid>,
     /// Permission keys granted directly to this role (not counting inheritance).
@@ -95,6 +140,8 @@ pub async fn get_rbac(
                 description: r.description,
                 is_system: r.is_system,
                 level: r.level,
+                display_name: r.display_name,
+                is_tier: r.is_tier,
                 inherits: inherits.remove(&r.id).unwrap_or_default(),
                 permissions,
             }
@@ -118,6 +165,12 @@ pub struct CreateRoleRequest {
     pub description: String,
     #[serde(default)]
     pub level: i16,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    /// Fixed once created: making an existing role a tier, or not, would
+    /// change what every holder's primary role is.
+    #[serde(default)]
+    pub is_tier: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -127,6 +180,37 @@ pub struct RoleDetail {
     pub description: String,
     pub is_system: bool,
     pub level: i16,
+    pub display_name: Option<String>,
+    pub is_tier: bool,
+}
+
+/// A display name as given: trimmed, empty meaning none, at most 80
+/// characters (the column's CHECK, said here as a 400).
+fn display_name_of(raw: Option<&str>) -> Result<Option<String>, ApiError> {
+    let Some(t) = raw.map(str::trim).filter(|t| !t.is_empty()) else {
+        return Ok(None);
+    };
+    if t.chars().count() > 80 || t.chars().any(char::is_control) {
+        return Err(ApiError::BadRequest(
+            "a display name is at most 80 characters, with no control characters".to_string(),
+        ));
+    }
+    Ok(Some(t.to_string()))
+}
+
+/// Why a tier may not sit at `level`, or `None` (#301): two tiers at one level
+/// would leave "this member's tier" ambiguous. `except` is the role being
+/// edited.
+fn tier_level_taken(
+    state: &AppState,
+    level: i16,
+    except: Option<Uuid>,
+) -> Result<Option<String>, ApiError> {
+    let (roles, _, _, _) = state.db.rbac_snapshot().map_err(ApiError::from)?;
+    Ok(roles
+        .into_iter()
+        .find(|r| r.is_tier && r.level == level && Some(r.id) != except)
+        .map(|r| format!("tier {:?} is already at level {level}", r.name)))
 }
 
 impl From<crate::rbac::Role> for RoleDetail {
@@ -137,6 +221,8 @@ impl From<crate::rbac::Role> for RoleDetail {
             description: r.description,
             is_system: r.is_system,
             level: r.level,
+            display_name: r.display_name,
+            is_tier: r.is_tier,
         }
     }
 }
@@ -174,17 +260,35 @@ pub async fn create_role(
             "role level must not be negative".to_string(),
         ));
     }
+    let display_name = display_name_of(payload.display_name.as_deref())?;
+    if payload.is_tier {
+        if let Some(why) = tier_level_taken(&state, payload.level, None)? {
+            return Err(ApiError::Conflict(why));
+        }
+    }
     // A duplicate name is a 409 through ApiError::from(diesel unique violation).
     let role = state
         .db
-        .create_role(name, payload.description.trim(), payload.level)
+        .create_role(
+            name,
+            payload.description.trim(),
+            payload.level,
+            display_name.as_deref(),
+            payload.is_tier,
+        )
         .map_err(ApiError::from)?;
     audit(
         &state,
         AuditEventType::RoleCreated,
         None,
         admin.0.id,
-        serde_json::json!({ "role_id": role.id, "name": role.name, "level": role.level }),
+        serde_json::json!({
+            "role_id": role.id,
+            "name": role.name,
+            "level": role.level,
+            "display_name": role.display_name,
+            "is_tier": role.is_tier,
+        }),
     )
     .await;
     Ok(Json(ApiResponse::success(RoleDetail::from(role))))
@@ -194,6 +298,8 @@ pub async fn create_role(
 pub struct UpdateRoleRequest {
     pub description: Option<String>,
     pub level: Option<i16>,
+    /// Present to change it; an empty string clears it.
+    pub display_name: Option<String>,
 }
 
 /// `PATCH /api/admin/rbac/roles/{role_id}` — edit description and/or level.
@@ -221,17 +327,31 @@ pub async fn update_role(
                 "role level must not be negative".to_string(),
             ));
         }
+        if existing.is_tier {
+            if let Some(why) = tier_level_taken(&state, l, Some(role_id))? {
+                return Err(ApiError::Conflict(why));
+            }
+        }
     }
+    let display_name = match payload.display_name.as_deref() {
+        None => None,
+        Some(raw) => Some(display_name_of(Some(raw))?),
+    };
     let role = state
         .db
-        .update_role(role_id, payload.description, payload.level)
+        .update_role(role_id, payload.description, payload.level, display_name)
         .map_err(ApiError::from)?;
     audit(
         &state,
         AuditEventType::RoleUpdated,
         None,
         admin.0.id,
-        serde_json::json!({ "role_id": role.id, "name": role.name, "level": role.level }),
+        serde_json::json!({
+            "role_id": role.id,
+            "name": role.name,
+            "level": role.level,
+            "display_name": role.display_name,
+        }),
     )
     .await;
     Ok(Json(ApiResponse::success(RoleDetail::from(role))))

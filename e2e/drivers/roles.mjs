@@ -261,4 +261,118 @@ main(async () => {
         `the level guard is over-broad`,
     )
   }
+
+  // (5) #301: roles are data. The tiers come from the roles table with their
+  //     labels and meaning; a new tier can sit between two; a member moves on
+  //     and off it holding exactly one tier (the SQL oracle in stage_roles
+  //     checks that from the table side); a label is an edit; and a "Member"
+  //     home link follows member.access, not a role called "member".
+  const plain = await account('tierview')
+  const tiers = await GET('/api/roles/tiers', { token: plain.token })
+  assertEq('roles/tiers-readable-by-a-member', 200, tiers.status, tiers.text.slice(0, 200))
+  // The seeded five only: a reused stack may hold a tier an earlier run left.
+  const SEED = ['guest', 'historical', 'active', 'staff', 'admin']
+  const seeded = (tiers.json?.data ?? [])
+    .filter((t) => SEED.includes(t.name))
+    .map((t) => `${t.name}:${t.level}`)
+    .join(',')
+  assertEq(
+    'roles/tiers-are-the-seed-spread-by-ten',
+    'guest:10,historical:20,active:30,staff:40,admin:50',
+    seeded,
+  )
+  const meaning = Object.fromEntries((tiers.json?.data ?? []).map((t) => [t.name, [t.member, t.staff, t.admin]]))
+  ok(
+    'roles/tiers-say-what-they-mean',
+    JSON.stringify(meaning.active) === '[true,false,false]' &&
+      JSON.stringify(meaning.staff) === '[true,true,false]' &&
+      JSON.stringify(meaning.admin) === '[true,true,true]' &&
+      JSON.stringify(meaning.historical) === '[false,false,false]',
+    JSON.stringify(meaning),
+  )
+  // A role that is not a tier -- even one ranked among them -- is not
+  // listed: the list is the tiers, not every role.
+  const nonTierName = `e2e_nontier_${RUN_TAG}`
+  const nonTier = await POST('/api/admin/rbac/roles', {
+    token: admin.token,
+    body: { name: nonTierName, description: 'e2e: ranked, not a tier', level: 35 },
+  })
+  assertEq('roles/a-non-tier-role-created', 200, nonTier.status, nonTier.text.slice(0, 200))
+  const listedNow = ((await GET('/api/roles/tiers', { token: plain.token })).json?.data ?? []).map((t) => t.name)
+  ok('roles/a-non-tier-is-not-listed', !listedNow.includes(nonTierName), listedNow.join(','))
+  const unauth = await GET('/api/roles/tiers')
+  assertEq('roles/tiers-need-a-session', 401, unauth.status)
+
+  const tierName = `e2e_tier_${RUN_TAG}`
+  const newTier = await POST('/api/admin/rbac/roles', {
+    token: admin.token,
+    body: { name: tierName, description: 'e2e tier between historical and active', level: 25, display_name: 'E2E onboarding', is_tier: true },
+  })
+  assertEq('roles/a-tier-can-be-created-between-two', 200, newTier.status, newTier.text.slice(0, 200))
+  const newTierId = newTier.json?.data?.id
+  const clash = await POST('/api/admin/rbac/roles', {
+    token: admin.token,
+    body: { name: `${tierName}_twin`, level: 25, is_tier: true },
+  })
+  assertEq('roles/two-tiers-cannot-share-a-level', 409, clash.status, clash.text.slice(0, 200))
+  const between = ((await GET('/api/roles/tiers', { token: plain.token })).json?.data ?? []).map((t) => t.name)
+  ok(
+    'roles/the-new-tier-sits-between',
+    between.indexOf('historical') < between.indexOf(tierName) && between.indexOf(tierName) < between.indexOf('active'),
+    between.join(','),
+  )
+
+  const mover = await account('tiermove')
+  const toNew = await PUT(`/api/admin/users/${mover.user.id}/role`, { token: admin.token, body: { role: tierName } })
+  assertEq('roles/a-member-can-be-given-a-new-tier', 200, toNew.status, toNew.text.slice(0, 200))
+  const toActive = await PUT(`/api/admin/users/${mover.user.id}/role`, { token: admin.token, body: { role: 'active' } })
+  assertEq('roles/and-moved-off-it', 200, toActive.status, toActive.text.slice(0, 200))
+  // Moving a member clears every tier they held, the new one included, not
+  // just the five seed names. Asserted here, through the API and before the
+  // cleanup below: deleting the new tier cascades its assignments away, so a
+  // check after cleanup (run.sh's SQL oracle) cannot see a member left holding
+  // it. That is how the seed-names-only mutant first survived.
+  const heldAfterMove = ((await GET(`/api/admin/users/${mover.user.id}/roles`, { token: admin.token })).json?.data ?? [])
+    .map((r) => r.name)
+    .filter((n) => n === tierName || n === 'active')
+    .sort()
+  assertEq('roles/moving-a-member-clears-the-tier-they-left', JSON.stringify(['active']), JSON.stringify(heldAfterMove))
+  const notATier = await PUT(`/api/admin/users/${mover.user.id}/role`, {
+    token: admin.token,
+    body: { role: nonTierName },
+  })
+  assertEq('roles/a-non-tier-is-not-a-primary-role', 400, notATier.status, notATier.text.slice(0, 200))
+
+  const relabel = await req('PATCH', `/api/admin/rbac/roles/${newTierId}`, {
+    token: admin.token,
+    body: { display_name: '  Onboarding member  ' },
+  })
+  assertEq('roles/a-label-is-an-edit', 200, relabel.status, relabel.text.slice(0, 200))
+  const shown = ((await GET('/api/roles/tiers', { token: plain.token })).json?.data ?? []).find((t) => t.name === tierName)
+  assertEq('roles/the-label-is-trimmed-and-shown', 'Onboarding member', shown?.display_name)
+  const cleared = await req('PATCH', `/api/admin/rbac/roles/${newTierId}`, { token: admin.token, body: { display_name: '' } })
+  assertEq('roles/an-empty-label-clears-it', null, cleared.json?.data?.display_name ?? null)
+
+  const linkLabel = `e2e member link ${RUN_TAG}`
+  const link = await POST('/api/admin/home-links', {
+    token: admin.token,
+    body: { label: linkLabel, url: 'https://e2e.invalid/members', audience: 'member' },
+  })
+  ok('roles/member-home-link-created', link.status === 200 || link.status === 201, `-> ${link.status} ${link.text.slice(0, 200)}`)
+  const seen = async (token) =>
+    ((await GET('/api/public/home-links', { token })).json?.data ?? []).some((l) => l.label === linkLabel)
+  // The mover now holds `active`, the tier carrying member.access; `plain` is
+  // a guest. Before #301 the audience looked for a role called "member",
+  // which has not existed since the taxonomy change, so nobody saw it.
+  ok('roles/a-member-sees-a-member-link', await seen(mover.token), 'an active member was not shown a Member home link')
+  ok('roles/a-guest-does-not', !(await seen(plain.token)), 'a guest was shown a Member home link')
+  const linkId = link.json?.data?.id
+  if (linkId) await DELETE(`/api/admin/home-links/${linkId}`, { token: admin.token })
+  if (nonTier.json?.data?.id) await DELETE(`/api/admin/rbac/roles/${nonTier.json.data.id}`, { token: admin.token })
+  // Nobody holds the new tier now; removing it frees level 25 for the next
+  // run on a reused stack.
+  if (newTierId) {
+    const gone = await DELETE(`/api/admin/rbac/roles/${newTierId}`, { token: admin.token })
+    assertEq('roles/an-unheld-tier-can-be-removed', 200, gone.status, gone.text.slice(0, 200))
+  }
 })

@@ -425,6 +425,17 @@ async fn main() -> Result<(), anyhow::Error> {
     // groups.io tickers above.
     let membership = if app_config.membership.enabled {
         info!("Initializing membership billing...");
+        // Which roles billing may give is a fact about the roles table, so it
+        // is checked here rather than in validate_config (#301).
+        if let Some(why) = css_server::membership_plans::membership_roles_error(
+            &db_manager.rbac(),
+            &app_config.membership.member_role,
+            &app_config.membership.lapsed_role,
+        ) {
+            return Err(anyhow::anyhow!(
+                "[membership] {why}. Fix membership.member_role / lapsed_role, or the roles."
+            ));
+        }
         let stripe = if app_config.stripe.enabled {
             Some(StripeClient::new(config_manager.clone()))
         } else {
@@ -836,7 +847,11 @@ async fn test_database_operations(db_manager: &DatabaseManager) -> Result<(), an
     }
 
     // Create test user
-    let created_user = db_manager.create_user(&new_user, css_server::models::role::ACTIVE)?;
+    let member_tier = db_manager
+        .rbac()
+        .lowest_tier_with("member.access")
+        .ok_or_else(|| anyhow::anyhow!("no tier carries member.access"))?;
+    let created_user = db_manager.create_user(&new_user, &member_tier)?;
     info!("Test user created with ID: {}", created_user.id);
 
     // Test user retrieval

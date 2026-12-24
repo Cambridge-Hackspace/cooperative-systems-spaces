@@ -75,7 +75,7 @@
                   </div>
                   <div class="user-details">
                     <span class="user-email">{{ progress.user?.email }}</span>
-                    <span class="user-role">{{ progress.user?.role }}</span>
+                    <span class="user-role">{{ tiersStore.label(progress.user?.role) }}</span>
                   </div>
                 </div>
 
@@ -169,6 +169,11 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
 import type { TrainingStep, UserTrainingProgress, TrainingStatus } from '../types'
+import { useTiersStore } from '@/stores/tiers'
+
+// A tier is shown by its label (#301).
+const tiersStore = useTiersStore()
+void tiersStore.load()
 
 interface Props {
   step: TrainingStep | null

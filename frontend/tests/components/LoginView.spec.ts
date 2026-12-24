@@ -47,14 +47,14 @@ vi.mock('vue-router', () => ({
 
 import LoginView from '@/views/LoginView.vue'
 import { useConfigStore, type PublicConfig } from '@/stores/config'
-import { UserRole, type User } from '@/types'
+import { type User } from '@/types'
 
 const USER = {
   id: 'u1',
   username: 'ada',
   email: 'ada@example.invalid',
   full_name: 'Ada Lovelace',
-  role: UserRole.Active,
+  role: 'active',
   is_active: true,
   created_at: '2026-01-01T00:00:00Z',
   updated_at: '2026-01-01T00:00:00Z',

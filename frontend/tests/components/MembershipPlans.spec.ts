@@ -23,7 +23,10 @@ const api = vi.hoisted(() => ({
   setPlanRoles: vi.fn(),
 }))
 const rbac = vi.hoisted(() => ({ config: vi.fn() }))
-vi.mock('@/utils/api', () => ({ membershipAdminApi: api, rbacApi: rbac }))
+// #301: the plan form's tier menus are the server's tiers.
+const roles = vi.hoisted(() => ({ tiers: vi.fn() }))
+vi.mock('@/utils/api', () => ({ membershipAdminApi: api, rbacApi: rbac, rolesApi: roles }))
+import { createPinia, setActivePinia } from 'pinia'
 
 import MembershipPlans from '@/components/MembershipPlans.vue'
 
@@ -68,8 +71,19 @@ const dflt = () =>
     checkout_price: 'price_full',
   })
 
+/** The seed's tiers as `GET /api/roles/tiers` sends them (#301). */
+const SEED_TIERS = [
+  { name: 'guest', display_name: null, level: 10, member: false, staff: false, admin: false },
+  { name: 'historical', display_name: null, level: 20, member: false, staff: false, admin: false },
+  { name: 'active', display_name: null, level: 30, member: true, staff: false, admin: false },
+  { name: 'staff', display_name: null, level: 40, member: true, staff: true, admin: false },
+  { name: 'admin', display_name: null, level: 50, member: true, staff: true, admin: true },
+]
+
 beforeEach(() => {
   vi.clearAllMocks()
+  setActivePinia(createPinia())
+  roles.tiers.mockReturnValue(ok(SEED_TIERS))
   api.listPlans.mockReturnValue(ok([dflt(), plan()]))
   api.createPlan.mockReturnValue(ok(plan({ id: 'p-new', name: 'Supporter' })))
   api.updatePlan.mockReturnValue(ok(plan()))
@@ -116,6 +130,40 @@ describe('MembershipPlans', () => {
     // And a plan with anyone on it is not offered for deletion either.
     expect(w.find('[data-plan-id="p-student"]').find('.delete-plan').exists()).toBe(false)
     expect(w.find('[data-plan-id="p-student"]').find('.archive-plan').exists()).toBe(true)
+  })
+
+  // #301: what the tier menus offer is the server's tiers, filtered by what
+  // they carry -- never staff or admin, never above the member tier -- and a
+  // new plan starts on the member tier lapsing to the one below.
+  it('offers only tiers billing may give, and lapses only below the choice', async () => {
+    roles.tiers.mockReturnValue(
+      ok([
+        ...SEED_TIERS,
+        // Above the member tier with no staff permission: still not billable.
+        {
+          name: 'patron',
+          display_name: 'Patron',
+          level: 35,
+          member: true,
+          staff: false,
+          admin: false,
+        },
+      ])
+    )
+    const w = await mounted()
+    await w.find('.new-plan').trigger('click')
+    const values = (sel: string) =>
+      w
+        .find(sel)
+        .findAll('option')
+        .map((o) => o.attributes('value'))
+    expect(values('.plan-member-role')).toEqual(['guest', 'historical', 'active'])
+    expect((w.find('.plan-member-role').element as HTMLSelectElement).value).toBe('active')
+    expect(values('.plan-lapsed-role')).toEqual(['historical', 'guest'])
+    expect((w.find('.plan-lapsed-role').element as HTMLSelectElement).value).toBe('historical')
+
+    await w.find('.plan-member-role').setValue('historical')
+    expect(values('.plan-lapsed-role')).toEqual(['guest'])
   })
 
   it('creates a plan, then records its Stripe prices', async () => {

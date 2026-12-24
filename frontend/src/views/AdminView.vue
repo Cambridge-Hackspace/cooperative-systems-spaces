@@ -536,7 +536,6 @@
 import { computed, ref } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { useConfigStore } from '@/stores/config'
-import { UserRole } from '@/types'
 
 const authStore = useAuthStore()
 const configStore = useConfigStore()
@@ -546,7 +545,7 @@ const toolBillingEnabled = computed(() => configStore.toolBillingEnabled())
 const visitorsEnabled = computed(() => configStore.visitorsEnabled())
 
 const canAccessAdmin = computed(() => {
-  return authStore.isAdmin || authStore.hasRole(UserRole.Admin)
+  return authStore.isAdmin
 })
 
 // Configuration reload state

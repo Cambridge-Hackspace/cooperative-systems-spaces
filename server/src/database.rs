@@ -320,6 +320,8 @@ impl DatabaseManager {
         name: &str,
         description: &str,
         level: i16,
+        display_name: Option<&str>,
+        is_tier: bool,
     ) -> Result<crate::rbac::Role, DatabaseError> {
         use crate::schema::roles;
         let mut conn = self.get_connection()?;
@@ -328,6 +330,8 @@ impl DatabaseManager {
                 roles::name.eq(name),
                 roles::description.eq(description),
                 roles::level.eq(level),
+                roles::display_name.eq(display_name),
+                roles::is_tier.eq(is_tier),
             ))
             .returning(crate::rbac::Role::as_returning())
             .get_result::<crate::rbac::Role>(&mut conn)
@@ -336,12 +340,15 @@ impl DatabaseManager {
         Ok(role)
     }
 
-    /// Update a role's description and/or level (name and `is_system` are fixed).
+    /// Update a role's description, level and/or display name (name,
+    /// `is_system` and `is_tier` are fixed). `display_name: Some(None)` clears
+    /// it.
     pub fn update_role(
         &self,
         role_id: uuid::Uuid,
         description: Option<String>,
         level: Option<i16>,
+        display_name: Option<Option<String>>,
     ) -> Result<crate::rbac::Role, DatabaseError> {
         use crate::schema::roles;
         let mut conn = self.get_connection()?;
@@ -355,6 +362,11 @@ impl DatabaseManager {
                 if let Some(l) = level {
                     diesel::update(roles::table.find(role_id))
                         .set(roles::level.eq(l))
+                        .execute(conn)?;
+                }
+                if let Some(dn) = &display_name {
+                    diesel::update(roles::table.find(role_id))
+                        .set(roles::display_name.eq(dn))
                         .execute(conn)?;
                 }
                 diesel::update(roles::table.find(role_id))
@@ -972,7 +984,9 @@ impl DatabaseManager {
             .first::<String>(&mut conn)
             .optional()
             .map_err(DatabaseError::Diesel)?;
-        Ok(name.unwrap_or_else(|| crate::models::role::GUEST.to_string()))
+        // No role at all reads as the lowest tier, what an account starts
+        // with (#301); an empty string only on a deployment with no tiers.
+        Ok(name.unwrap_or_else(|| self.rbac().lowest_tier().unwrap_or_default()))
     }
 
     /// A user's effective tier level (max over their assigned roles' inheritance
@@ -1052,7 +1066,7 @@ impl DatabaseManager {
         let mut conn = self.get_connection()?;
         conn.transaction::<(), diesel::result::Error, _>(|conn| {
             let tier_ids: Vec<uuid::Uuid> = roles::table
-                .filter(roles::name.eq_any(crate::models::role::TIERS))
+                .filter(roles::is_tier.eq(true))
                 .select(roles::id)
                 .load(conn)?;
             diesel::delete(
@@ -4240,14 +4254,19 @@ impl DatabaseManager {
         let mut authorized_tool_ids_set: std::collections::HashSet<uuid::Uuid> =
             std::collections::HashSet::new();
 
-        // Membership ("member.access") equals effective tier level >= active.
-        // Precomputed once for the whole roster to avoid a per-user query.
+        // Membership is an effective tier level at or above the lowest tier
+        // carrying "member.access" -- the member tier, found by what it
+        // carries rather than its name (#301). Precomputed once for the whole
+        // roster to avoid a per-user query. No such tier: nobody is a member.
         let member_levels =
             self.effective_levels_for(&all_users.iter().map(|u| u.id).collect::<Vec<_>>())?;
-        let active_level = self
-            .rbac()
-            .level_of_name(crate::models::role::ACTIVE)
-            .unwrap_or(i16::MAX);
+        let active_level = {
+            let graph = self.rbac();
+            graph
+                .lowest_tier_with("member.access")
+                .and_then(|name| graph.level_of_name(&name))
+                .unwrap_or(i16::MAX)
+        };
 
         for user in &all_users {
             // The profile field may be either a scalar string (one identifier)
@@ -6354,10 +6373,9 @@ impl DatabaseManager {
         // `RoleGraph::level_of_name`, and an unresolvable name matches nobody -- so
         // seeding one blindly could leave a dead rule on every door and a door
         // nothing could open remotely. Resolved before the transaction opens.
-        let seed_staff = self
-            .rbac()
-            .level_of_name(crate::models::role::STAFF)
-            .is_some();
+        // The staff tier is the lowest tier carrying "staff.access", whatever
+        // it is called (#301).
+        let staff_tier = self.rbac().lowest_tier_with("staff.access");
 
         let mut conn = self.get_connection()?;
         // #101: every door IS a resource -- insert the door then its parent
@@ -6385,12 +6403,12 @@ impl DatabaseManager {
             // too. After the `resources` row, because the FK points at it;
             // `on_conflict` because the UNIQUE(resource_id, kind, value, effect)
             // makes re-seeding the same grant a no-op rather than an error.
-            if seed_staff {
+            if let Some(staff) = &staff_tier {
                 diesel::insert_into(access_rules::table)
                     .values(crate::models::NewAccessRule {
                         resource_id: created.id,
                         kind: crate::models::DoorRuleKind::Role.as_str().to_string(),
-                        value: crate::models::role::STAFF.to_string(),
+                        value: staff.clone(),
                         effect: crate::models::DoorRuleEffect::Allow.as_str().to_string(),
                         schedule_id: None,
                     })

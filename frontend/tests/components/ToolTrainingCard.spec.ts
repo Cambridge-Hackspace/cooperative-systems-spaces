@@ -34,17 +34,35 @@ import { nextTick } from 'vue'
 const mocks = vi.hoisted(() => ({ getToolTrainingOverview: vi.fn() }))
 vi.mock('@/utils/api', () => ({ trainingApi: mocks }))
 
-const authState = vi.hoisted<{ user: { id: string; role: string } | null }>(() => ({ user: null }))
+const authState = vi.hoisted<{
+  user: { id: string; role: string } | null
+  permissions: string[]
+}>(() => ({ user: null, permissions: [] }))
+// #301: the component asks whether the user is staff, which is a permission,
+// not a role name. `isStaff` here reads the permission the same way.
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
     get user() {
       return authState.user
     },
+    get isStaff() {
+      return !!authState.user && authState.permissions.includes('staff.access')
+    },
   }),
 }))
 
+/** What each seeded tier carries, written out (the seed's truth, not the
+ *  component's): only staff and admin carry staff access. */
+const SEED_PERMISSIONS: Record<string, string[]> = {
+  guest: [],
+  historical: [],
+  active: ['member.access'],
+  staff: ['member.access', 'staff.access'],
+  admin: ['member.access', 'staff.access', 'admin.access'],
+}
+
 import ToolTrainingCard from '@/components/ToolTrainingCard.vue'
-import { UserRole, type Tool, type User } from '@/types'
+import { type Tool, type User } from '@/types'
 import {
   AssessmentType,
   TrainingStatus,
@@ -124,7 +142,8 @@ let logSpy: ConsoleSpy
 beforeEach(() => {
   mocks.getToolTrainingOverview.mockReset()
   mocks.getToolTrainingOverview.mockResolvedValue({ success: true, data: overview() })
-  authState.user = { id: 'u1', role: UserRole.Active }
+  authState.user = { id: 'u1', role: 'active' }
+  authState.permissions = SEED_PERMISSIONS['active']
   logSpy = vi.spyOn(console, 'log').mockImplementation(() => {})
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
@@ -138,8 +157,9 @@ async function card(ov: ToolTrainingOverview = overview(), user?: User) {
 
 type Wrapper = Awaited<ReturnType<typeof card>>
 
-const asRole = (role: UserRole) => {
+const asRole = (role: string) => {
   authState.user = { id: 'u1', role }
+  authState.permissions = SEED_PERMISSIONS[role] ?? []
 }
 const buttonLabels = (w: Wrapper) => w.findAll('button').map((b) => b.text().trim())
 
@@ -186,7 +206,7 @@ describe('what a member can do', () => {
   // looking at their own training on a tool sees the steps and their progress
   // and has no way to begin.
   it('shows a member no way to start their own training', async () => {
-    asRole(UserRole.Active)
+    asRole('active')
     const w = await card(overview({ steps: [withProgress(1, { is_available: true })] }))
 
     expect(w.find('.steps-list').exists()).toBe(true)
@@ -199,7 +219,7 @@ describe('what a member can do', () => {
   })
 
   it('shows the same to a lapsed member and to a bare guest', async () => {
-    for (const role of [UserRole.Historical, UserRole.Guest]) {
+    for (const role of ['historical', 'guest']) {
       asRole(role)
       const w = await card()
       expect(w.find('.action-buttons').exists()).toBe(false)
@@ -207,19 +227,19 @@ describe('what a member can do', () => {
   })
 
   it('gives staff the Start button', async () => {
-    asRole(UserRole.Staff)
+    asRole('staff')
     const w = await card(overview({ steps: [withProgress(1, { is_available: true })] }))
     expect(w.find('.action-buttons').exists()).toBe(true)
   })
 
   it('withholds Start for a step that is not yet available', async () => {
-    asRole(UserRole.Staff)
+    asRole('staff')
     const w = await card(overview({ steps: [withProgress(1, { is_available: false })] }))
     expect(w.find('.action-buttons').text()).not.toContain('Start')
   })
 
   it('offers Retry after a failure, and nothing after a completion', async () => {
-    asRole(UserRole.Staff)
+    asRole('staff')
     const failed = await card(
       overview({ steps: [withProgress(1, { user_progress: progress(TrainingStatus.Failed) })] })
     )
@@ -246,7 +266,7 @@ describe('who may sign a session off', () => {
   // ignores all of it. Every staff member can sign off any session; no
   // certified instructor who is only a member can sign off any.
   it('lets any staff member complete a session, certified or not', async () => {
-    asRole(UserRole.Staff)
+    asRole('staff')
     const w = await card(
       overview({
         steps: [withProgress(1, { user_progress: progress(TrainingStatus.InProgress) })],
@@ -260,7 +280,7 @@ describe('who may sign a session off', () => {
   })
 
   it('lets no member complete a session, certified or not', async () => {
-    asRole(UserRole.Active)
+    asRole('active')
     const w = await card(
       overview({
         steps: [withProgress(1, { user_progress: progress(TrainingStatus.InProgress) })],
@@ -297,12 +317,12 @@ describe('the steps list', () => {
   })
 
   it('offers a setup prompt, to staff only, when there are no steps', async () => {
-    asRole(UserRole.Active)
+    asRole('active')
     const asMember = await card(overview({ steps: [] }))
     expect(asMember.find('.no-training').exists()).toBe(true)
     expect(asMember.find('.no-training button').exists()).toBe(false)
 
-    asRole(UserRole.Staff)
+    asRole('staff')
     const asStaff = await card(overview({ steps: [] }))
     expect(asStaff.find('.no-training button').exists()).toBe(true)
   })
@@ -362,7 +382,7 @@ describe('debug output', () => {
 
 describe('reloading after a child modal finishes', () => {
   it('re-reads the overview and tells the parent when training is started', async () => {
-    asRole(UserRole.Staff)
+    asRole('staff')
     const w = await card(overview({ steps: [withProgress(1, { is_available: true })] }))
     await w.find('.action-buttons button').trigger('click')
     await nextTick()
