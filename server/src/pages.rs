@@ -219,6 +219,24 @@ impl PagesService {
     }
 
     /// Get the configured site repository URL (for edit links)
+    /// An image from the site repository's checkout, for the page-asset route (#304).
+    ///
+    /// Returns the bytes and their content type, or `None` for anything that is
+    /// not plainly an image file inside the checkout:
+    ///
+    /// - only `png`, `jpg`/`jpeg`, `gif` and `webp`. Not `svg`: it can carry
+    ///   script, and this route serves from the app's own origin.
+    /// - no empty, `.`, `..` or hidden (`.git`...) path segments, and no
+    ///   backslashes;
+    /// - never through a symlink, at any depth -- the same rule the page
+    ///   scanner applies (#120), checked here by resolving the path and
+    ///   requiring it to stay under the resolved checkout;
+    /// - at most 5 MiB.
+    pub fn get_site_asset(&self, rel: &str) -> Option<(Vec<u8>, &'static str)> {
+        let root = self.site_repo_path.as_ref()?;
+        site_asset_from(root, rel)
+    }
+
     pub fn get_site_repo_url(&self) -> Option<String> {
         self.config.site_repo.clone()
     }
@@ -622,6 +640,11 @@ impl PagesService {
             .to_string_lossy()
             .to_string();
 
+        // #304: images the site repository carries are served from it.
+        if page_type == PageType::Site {
+            html_content = Self::fix_image_sources(&html_content, &relative_path);
+        }
+
         let slug = Self::slug_from_path_static(&relative_path);
 
         let modified = fs::metadata(file_path).ok().and_then(|m| m.modified().ok());
@@ -673,6 +696,47 @@ impl PagesService {
 
             // Return the fixed link pointing to the appropriate route with folder structure
             format!(r#"href="{}/{}""#, route_prefix, slug)
+        })
+        .to_string()
+    }
+
+    /// Point relative `<img src>` in a site page at the site-asset route (#304).
+    ///
+    /// `images/map.png` in `ABOUT.md` becomes `/api/pages/page-asset/images/map.png`;
+    /// in `guides/BUILD.md` it resolves against `guides/`. A source that is
+    /// absolute (`https:`, `//`, `/`, `data:`...) is left alone, and so is one
+    /// that climbs out of the repository: the asset route would refuse it
+    /// anyway, and rewriting it would only make the refusal harder to read.
+    pub(crate) fn fix_image_sources(html: &str, page_relative_path: &str) -> String {
+        use regex::Regex;
+
+        let re = Regex::new(r#"<img src="([^"]*)""#).unwrap();
+        let page_dir: Vec<&str> = {
+            let mut parts: Vec<&str> = page_relative_path
+                .split(['/', '\\'])
+                .filter(|p| !p.is_empty())
+                .collect();
+            parts.pop();
+            parts
+        };
+        re.replace_all(html, |caps: &regex::Captures| {
+            let src = &caps[1];
+            if src.is_empty() || src.starts_with('/') || src.contains(':') || src.starts_with('#') {
+                return caps[0].to_string();
+            }
+            let mut parts = page_dir.clone();
+            for seg in src.split('/') {
+                match seg {
+                    "" | "." => {}
+                    ".." => {
+                        if parts.pop().is_none() {
+                            return caps[0].to_string();
+                        }
+                    }
+                    s => parts.push(s),
+                }
+            }
+            format!(r#"<img src="/api/pages/page-asset/{}""#, parts.join("/"))
         })
         .to_string()
     }
@@ -774,6 +838,49 @@ impl PagesService {
         // Last resort fallback
         Ok("main".to_string())
     }
+}
+
+/// The body of `PagesService::get_site_asset`, free of the service so it can be
+/// tested against a temporary directory.
+pub(crate) fn site_asset_from(root: &Path, rel: &str) -> Option<(Vec<u8>, &'static str)> {
+    const MAX: u64 = 5 * 1024 * 1024;
+    if rel.is_empty() || rel.contains('\\') || rel.starts_with('/') {
+        return None;
+    }
+    let segs: Vec<&str> = rel.split('/').collect();
+    if segs
+        .iter()
+        .any(|s| s.is_empty() || *s == "." || *s == ".." || s.starts_with('.'))
+    {
+        return None;
+    }
+    let ext = Path::new(rel).extension()?.to_str()?.to_ascii_lowercase();
+    let content_type = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => return None,
+    };
+    let path = root.join(rel);
+    // Every component, not just the last: a symlinked directory is as much a
+    // way out of the checkout as a symlinked file.
+    let mut walk = root.to_path_buf();
+    for seg in &segs {
+        walk.push(seg);
+        if fs::symlink_metadata(&walk).ok()?.file_type().is_symlink() {
+            return None;
+        }
+    }
+    let meta = fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > MAX {
+        return None;
+    }
+    let real = fs::canonicalize(&path).ok()?;
+    if !real.starts_with(fs::canonicalize(root).ok()?) {
+        return None;
+    }
+    Some((fs::read(&real).ok()?, content_type))
 }
 
 #[cfg(test)]
@@ -1213,5 +1320,133 @@ mod sync_tests {
             served, "# A, revised upstream\n",
             "the checkout kept a local edit instead of the upstream content"
         );
+    }
+}
+
+#[cfg(test)]
+mod site_asset_tests {
+    use super::*;
+
+    #[test]
+    fn relative_images_point_at_the_asset_route_from_the_page_folder() {
+        let html = r#"<p><img src="images/map.png" alt="m"> <img src="./a/b.jpg" alt=""> <img src="../top.png" alt=""></p>"#;
+        assert_eq!(
+            PagesService::fix_image_sources(html, "ABOUT.md"),
+            r#"<p><img src="/api/pages/page-asset/images/map.png" alt="m"> <img src="/api/pages/page-asset/a/b.jpg" alt=""> <img src="../top.png" alt=""></p>"#,
+            "at the root, `..` climbs out of the repository and is left alone",
+        );
+        assert_eq!(
+            PagesService::fix_image_sources(r#"<img src="../top.png" alt="">"#, "guides/BUILD.md"),
+            r#"<img src="/api/pages/page-asset/top.png" alt="">"#,
+        );
+        assert_eq!(
+            PagesService::fix_image_sources(r#"<img src="pics/x.png" alt="">"#, "guides/BUILD.md"),
+            r#"<img src="/api/pages/page-asset/guides/pics/x.png" alt="">"#,
+        );
+    }
+
+    #[test]
+    fn absolute_and_data_sources_are_left_alone() {
+        for src in [
+            "https://example.org/x.png",
+            "//cdn.example/x.png",
+            "/images/x.png",
+            "data:image/png;base64,AAAA",
+            "",
+        ] {
+            let html = format!(r#"<img src="{src}" alt="">"#);
+            assert_eq!(
+                PagesService::fix_image_sources(&html, "ABOUT.md"),
+                html,
+                "{src}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_site_page_built_from_disk_has_its_images_rewritten_and_a_wiki_page_does_not() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let md = root.path().join("ABOUT.md");
+        fs::write(&md, "# About\n\n![Map](images/map.png)\n").unwrap();
+        let site = PagesService::build_page_static(&md, root.path(), PageType::Site).unwrap();
+        assert!(
+            site.html_content
+                .contains(r#"src="/api/pages/page-asset/images/map.png""#),
+            "{}",
+            site.html_content
+        );
+        let wiki = PagesService::build_page_static(&md, root.path(), PageType::Wiki).unwrap();
+        assert!(
+            wiki.html_content.contains(r#"src="images/map.png""#),
+            "{}",
+            wiki.html_content
+        );
+    }
+
+    #[test]
+    fn an_image_in_the_checkout_is_served_with_its_type() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        fs::create_dir(root.path().join("images")).unwrap();
+        fs::write(root.path().join("images/map.png"), b"PNGDATA").unwrap();
+        fs::write(root.path().join("images/door.JPG"), b"JPEGDATA").unwrap();
+        assert_eq!(
+            site_asset_from(root.path(), "images/map.png"),
+            Some((b"PNGDATA".to_vec(), "image/png"))
+        );
+        assert_eq!(
+            site_asset_from(root.path(), "images/door.JPG"),
+            Some((b"JPEGDATA".to_vec(), "image/jpeg"))
+        );
+    }
+
+    #[test]
+    fn anything_but_a_plain_image_inside_the_checkout_is_refused() {
+        let root = tempfile::tempdir().expect("a temp dir");
+        let outside = tempfile::tempdir().expect("a second temp dir");
+        fs::create_dir(root.path().join("images")).unwrap();
+        fs::create_dir(root.path().join(".git")).unwrap();
+        fs::write(root.path().join(".git/x.png"), b"x").unwrap();
+        fs::write(root.path().join("images/evil.svg"), b"<svg/>").unwrap();
+        fs::write(root.path().join("ABOUT.md"), b"# a").unwrap();
+        fs::write(root.path().join("images/noext"), b"x").unwrap();
+        fs::write(outside.path().join("secret.png"), b"SECRET").unwrap();
+        fs::write(
+            root.path().join("images/big.png"),
+            vec![0u8; 5 * 1024 * 1024 + 1],
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                outside.path().join("secret.png"),
+                root.path().join("images/link.png"),
+            )
+            .unwrap();
+            std::os::unix::fs::symlink(outside.path(), root.path().join("linkdir")).unwrap();
+        }
+        for rel in [
+            "",
+            "/etc/passwd.png",
+            "../secret.png",
+            "images/../../secret.png",
+            "images/./map.png",
+            "images//map.png",
+            ".git/x.png",
+            "images\\map.png",
+            "images/evil.svg",
+            "ABOUT.md",
+            "images/noext",
+            "images/missing.png",
+            "images",
+            "images/big.png",
+            "images/link.png",
+            "linkdir/secret.png",
+        ] {
+            assert_eq!(
+                site_asset_from(root.path(), rel),
+                None,
+                "{rel:?} must be refused"
+            );
+        }
     }
 }

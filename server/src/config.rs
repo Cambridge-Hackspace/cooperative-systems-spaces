@@ -186,6 +186,34 @@ impl Default for ThemeConfig {
     }
 }
 
+/// Who the space is, as data the space supplies (#304).
+///
+/// The frontend used to carry one space's contact address and social links in
+/// its pages. They live here instead, next to `site.site_name`; long-form
+/// wording (about, directions, terms...) lives in the site-pages repository.
+/// The logo and favicon are `theme.logo_url` / `theme.favicon_url`, which were
+/// already in `/config/public`. Every field defaults to empty, and an empty
+/// field means the page leaves that part out rather than showing a placeholder.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BrandingConfig {
+    /// Where people write to the space. Shown on the contact page and in the
+    /// neutral fallbacks; empty hides it.
+    #[serde(default)]
+    pub contact_email: String,
+    /// Links the space wants shown (events calendar, social accounts...), in
+    /// the order given. A list rather than one field per service, so a space
+    /// on a service nobody anticipated needs no code change.
+    #[serde(default)]
+    pub links: Vec<BrandLink>,
+}
+
+/// One link in `[[branding.links]]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrandLink {
+    pub label: String,
+    pub url: String,
+}
+
 /// Stripe payment configuration.
 ///
 /// Online payment on top of the membership module: when enabled, members pay
@@ -1564,6 +1592,10 @@ pub struct AppConfig {
     pub email: EmailConfig,
     /// Theme and UI settings
     pub theme: ThemeConfig,
+    /// Who the space is (#304). `#[serde(default)]` so configs predating it
+    /// still parse.
+    #[serde(default)]
+    pub branding: BrandingConfig,
     /// Stripe payment settings. `#[serde(default)]` so a config omitting the
     /// block still parses -- the module is optional and off by default.
     #[serde(default)]
@@ -1817,6 +1849,7 @@ impl Default for AppConfig {
             site: SiteConfig::default(),
             email: EmailConfig::default(),
             theme: ThemeConfig::default(),
+            branding: BrandingConfig::default(),
             stripe: StripeConfig::default(),
             reports: ReportConfig::default(),
             sentry: SentryConfig::default(),
