@@ -427,7 +427,16 @@ const api: Connect.NextHandleFunction = (req, res) => {
     // table -- and asked for by the home page whether or not anybody is signed
     // in. Serving them below the credential gate would have made them 401 here
     // and 200 in production, which is the fake teaching a spec the wrong thing.
-    if (path === '/calendar/events') return ok(res, [])
+    // The real handler answers a bare JSON array, not the success envelope
+    // (server/src/api/calendar.rs, `Json<Vec<CalendarEvent>>`). Wrapping it
+    // here was a fake that disagreed with the contract, the failure mode the
+    // header of world.ts warns about.
+    if (path === '/calendar/events') {
+      res.statusCode = 200
+      res.setHeader('content-type', 'application/json')
+      res.end('[]')
+      return
+    }
     if (path === '/public/schedules') return ok(res, [])
     if (path === '/public/home-links') return ok(res, [])
 

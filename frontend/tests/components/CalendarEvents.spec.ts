@@ -256,7 +256,7 @@ describe('the event list', () => {
 
   it('shows All Day instead of a time range for an all-day event', async () => {
     const { wrapper } = await mountWith([event({ all_day: true })])
-    expect(wrapper.find('.event-time').text()).toBe('🕐 All Day')
+    expect(wrapper.find('.event-time').text()).toBe('All day')
   })
 
   it('shows a start with no end when the event has no end', async () => {
@@ -313,7 +313,7 @@ describe("times are the space's, not the viewer's", () => {
       NY
     )
     expect(wrapper.find('.event-day').text()).toBe('9')
-    expect(wrapper.find('.event-time').text()).toBe('🕐 All Day')
+    expect(wrapper.find('.event-time').text()).toBe('All day')
   })
 })
 
@@ -375,5 +375,175 @@ describe('the refresh', () => {
 
     expect(wrapper.find('.loading-state').exists()).toBe(false)
     expect(wrapper.find('.event-title').text()).toBe('Visible')
+  })
+})
+
+// #307: the week strip and the day groups. Pinned to a known "now" so the
+// strip's days are facts written out here, not values computed by the code.
+describe('coming up: the week and the days', () => {
+  const NY = 'America/New_York'
+  // Tuesday 29 December 2026, 20:09 in New York.
+  const NOW = new Date('2026-12-30T01:09:00Z')
+
+  it('shows the next seven days, today first and marked', async () => {
+    vi.setSystemTime(NOW)
+    const { wrapper } = await mountWith([], NY)
+    const days = wrapper.findAll('.week-day').map((d) => d.attributes('data-day'))
+    expect(days).toEqual([
+      '2026-12-29',
+      '2026-12-30',
+      '2026-12-31',
+      '2027-01-01',
+      '2027-01-02',
+      '2027-01-03',
+      '2027-01-04',
+    ])
+    const marked = wrapper.findAll('.week-day').filter((d) => d.text().includes('today'))
+    expect(marked.map((d) => d.attributes('data-day'))).toEqual(['2026-12-29'])
+    expect(wrapper.find('.week-summary').text()).toBe('Nothing on in the next seven days.')
+  })
+
+  it('puts each event on its local day, and the summary counts what the strip shows', async () => {
+    vi.setSystemTime(NOW)
+    const { wrapper } = await mountWith(
+      [
+        event({ title: 'Tonight', start: '2026-12-30T02:00:00Z', end: '2026-12-30T03:00:00Z' }),
+        event({
+          title: 'Saturday build',
+          start: '2027-01-02T15:00:00Z',
+          end: '2027-01-02T18:00:00Z',
+        }),
+        event({ title: 'Next month', start: '2027-01-20T15:00:00Z', end: '2027-01-20T16:00:00Z' }),
+      ],
+      NY
+    )
+    const onDay = (key: string) =>
+      wrapper
+        .find(`.week-day[data-day="${key}"]`)
+        .findAll('.strip-event')
+        .map((e) => e.attributes('title'))
+    expect(onDay('2026-12-29')).toEqual(['Tonight'])
+    expect(onDay('2027-01-02')).toEqual(['Saturday build'])
+    expect(onDay('2026-12-30')).toEqual([])
+    expect(wrapper.find('.week-summary').text()).toBe('2 events in the next seven days.')
+    // The list still holds every event, the far one included.
+    expect(wrapper.findAll('.event-title').map((t) => t.text())).toEqual([
+      'Tonight',
+      'Saturday build',
+      'Next month',
+    ])
+  })
+
+  it('counts an event running over two days once in the summary', async () => {
+    vi.setSystemTime(NOW)
+    const { wrapper } = await mountWith(
+      [
+        event({
+          title: 'Weekend workshop',
+          start: '2027-01-02T14:00:00Z',
+          end: '2027-01-03T22:00:00Z',
+        }),
+      ],
+      NY
+    )
+    const on = (key: string) =>
+      wrapper.find(`.week-day[data-day="${key}"]`).findAll('.strip-event').length
+    expect([on('2027-01-02'), on('2027-01-03')]).toEqual([1, 1])
+    expect(wrapper.find('.week-summary').text()).toBe('1 event in the next seven days.')
+  })
+
+  it('shows three events on a busy day and says how many more', async () => {
+    vi.setSystemTime(NOW)
+    const at = (h: number) => `2026-12-31T${String(h).padStart(2, '0')}:00:00Z`
+    const { wrapper } = await mountWith(
+      [14, 15, 16, 17, 18].map((h) => event({ title: `Slot ${h}`, start: at(h), end: at(h + 1) })),
+      NY
+    )
+    const day = wrapper.find('.week-day[data-day="2026-12-31"]')
+    expect(day.findAll('.strip-event')).toHaveLength(3)
+    expect(day.find('.strip-more').text()).toBe('+2 more')
+  })
+
+  it('heads the groups Today, Tomorrow, then by date', async () => {
+    vi.setSystemTime(NOW)
+    const { wrapper } = await mountWith(
+      [
+        event({ title: 'A', start: '2026-12-30T02:00:00Z', end: '2026-12-30T03:00:00Z' }),
+        event({ title: 'B', start: '2026-12-30T20:00:00Z', end: '2026-12-30T21:00:00Z' }),
+        event({ title: 'C', start: '2027-01-02T15:00:00Z', end: '2027-01-02T16:00:00Z' }),
+      ],
+      NY
+    )
+    expect(wrapper.findAll('.day-heading').map((h) => h.text())).toEqual([
+      'Today',
+      'Tomorrow',
+      'Saturday 2 January',
+    ])
+  })
+
+  it('marks a title that recurs every week, and only that one', async () => {
+    vi.setSystemTime(NOW)
+    const { wrapper } = await mountWith(
+      [
+        event({
+          title: 'Project Night',
+          start: '2026-12-30T23:30:00Z',
+          end: '2026-12-31T02:00:00Z',
+        }),
+        event({
+          title: 'One-off talk',
+          start: '2027-01-02T15:00:00Z',
+          end: '2027-01-02T16:00:00Z',
+        }),
+        event({
+          title: 'Project Night',
+          start: '2027-01-06T23:30:00Z',
+          end: '2027-01-07T02:00:00Z',
+        }),
+      ],
+      NY
+    )
+    const badges = wrapper
+      .findAll('.event-card')
+      .map((c) => [
+        c.find('.event-title').text(),
+        c.find('.weekly-badge').exists() ? c.find('.weekly-badge').text() : '',
+      ])
+    expect(badges).toEqual([
+      ['Project Night', 'Weekly · Wednesdays'],
+      ['One-off talk', ''],
+      ['Project Night', 'Weekly · Wednesdays'],
+    ])
+  })
+
+  it("writes the calendar's name in black on a pale calendar and white on a dark one", async () => {
+    const { wrapper } = await mountWith([
+      event({ title: 'Pale', calendar_color: '#ffd966' }),
+      event({ title: 'Dark', calendar_color: '#1e3a8a' }),
+    ])
+    const tags = wrapper.findAll('.event-calendar-tag').map((t) => t.attributes('style'))
+    expect(tags[0]).toContain('color: rgb(0, 0, 0)')
+    expect(tags[1]).toContain('color: rgb(255, 255, 255)')
+  })
+})
+
+describe('a response that is not a list of events', () => {
+  it('shows an error rather than crashing on an envelope or an object', async () => {
+    for (const body of [{ success: true, data: [] }, null, { title: 'x' }]) {
+      const fetchMock = vi.fn(() =>
+        Promise.resolve({
+          ok: true,
+          statusText: 'OK',
+          json: () => Promise.resolve(body),
+        } as unknown as Response)
+      )
+      vi.stubGlobal('fetch', fetchMock)
+      const wrapper = mount(CalendarEvents, { props: {} })
+      await flushPromises()
+      expect(wrapper.find('.error-state').text(), JSON.stringify(body)).toContain(
+        'not a list of events'
+      )
+      expect(wrapper.find('.week-strip').exists()).toBe(false)
+    }
   })
 })
