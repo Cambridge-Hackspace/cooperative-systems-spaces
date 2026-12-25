@@ -20,7 +20,7 @@ import type { Connect, Plugin } from 'vite'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { validateProfileAgainst } from '../../src/lib/profileValidation'
-import { World, type Injection } from './world'
+import { TIER_PERMISSIONS, World, type Injection } from './world'
 
 const world = new World()
 
@@ -285,6 +285,15 @@ const control: Connect.NextHandleFunction = (req, res) => {
     if (path === '/requests') {
       return ok(res, world.requests)
     }
+    if (path === '/modules') {
+      // Switch a module on or off in the config the fake serves (#306).
+      const body = (await readBody(req)) as Record<string, unknown>
+      if (typeof body.visitors !== 'boolean') {
+        return err(res, 400, 'modules wants { visitors: boolean }')
+      }
+      world.visitorsEnabled = body.visitors
+      return ok(res, { visitors: world.visitorsEnabled })
+    }
     if (path === '/state') {
       return ok(res, {
         users: world.users.length,
@@ -370,6 +379,7 @@ const api: Connect.NextHandleFunction = (req, res) => {
         doors: { enabled: true },
         calendar: { enabled: false },
         toolguard: { enabled: true },
+        visitors: { enabled: world.visitorsEnabled },
       })
     }
 
@@ -468,7 +478,17 @@ const api: Connect.NextHandleFunction = (req, res) => {
     // correctly here and wrongly against the real server.
     if (!me) return err(res, 401, 'Missing credentials')
 
-    if (path === '/auth/me') return ok(res, me)
+    // The user, flattened, with the roles and permissions the RBAC graph
+    // resolves (#301's `CurrentUserResponse`). Until this carried them, every
+    // fake user -- ada included -- held no permissions, and every gated page
+    // sent them home.
+    if (path === '/auth/me') {
+      return ok(res, {
+        ...me,
+        roles: [me.role],
+        permissions: TIER_PERMISSIONS[me.role] ?? [],
+      })
+    }
 
     if (path === '/profiles/config' && method === 'GET') {
       return ok(res, {

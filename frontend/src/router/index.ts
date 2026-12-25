@@ -1,5 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { useConfigStore } from '@/stores/config'
+import { installModuleRoutes } from '@/modules/registry'
 
 const router = createRouter({
   history: createWebHistory('/'),
@@ -262,37 +264,6 @@ const router = createRouter({
       },
     },
     {
-      // #256 part 6: the visits made at the kiosks, and the record of one.
-      path: '/admin/visitors/visits',
-      name: 'admin-visits',
-      component: () => import('@/views/VisitsView.vue'),
-      meta: { requiresAuth: true, requiredPermission: 'admin.access' },
-    },
-    {
-      path: '/admin/visitors/visits/:id',
-      name: 'admin-visit',
-      component: () => import('@/views/VisitRecordView.vue'),
-      meta: { requiresAuth: true, requiredPermission: 'admin.access' },
-    },
-    {
-      // #256: the visitor kiosk's own screen. Signed in as a paired device,
-      // never as a member, and shown without the site's navigation.
-      path: '/visitor-kiosk',
-      name: 'visitor-kiosk',
-      component: () => import('@/views/VisitorKioskView.vue'),
-      meta: { bare: true },
-    },
-    {
-      // #256: the documents visitors read and agree to at the visitor kiosk.
-      path: '/admin/visitors',
-      name: 'admin-visitors',
-      component: () => import('@/components/VisitorDocumentsManagement.vue'),
-      meta: {
-        requiresAuth: true,
-        requiredPermission: 'admin.access',
-      },
-    },
-    {
       // #225: an app asked CS:S to sign this member in. Signed-out visitors are
       // sent to /login and brought back here.
       path: '/oauth/consent/:id',
@@ -429,6 +400,9 @@ const router = createRouter({
   ],
 })
 
+// Set by the first navigation, once the modules' routes are in (#306).
+let modulesInstalled = false
+
 // Navigation guard for authentication and authorization
 router.beforeEach(async (to) => {
   const authStore = useAuthStore()
@@ -436,6 +410,25 @@ router.beforeEach(async (to) => {
   // Initialize auth store if needed
   if (!authStore.initialized) {
     await authStore.initialize()
+  }
+
+  // The first navigation waits for the public config, so the modules the
+  // server has switched on can add their routes before anything is matched
+  // (#306). The navigation is then resolved again, against the full table: a
+  // deep link to a module's page lands on it, and to a disabled module's page
+  // lands on not-found. A config that will not load installs nothing; the
+  // core of the app still works.
+  if (!modulesInstalled) {
+    modulesInstalled = true
+    const configStore = useConfigStore()
+    try {
+      await configStore.ensureLoaded()
+    } catch (err) {
+      console.error('Public config did not load; no modules installed:', err)
+    }
+    if (installModuleRoutes(router, configStore.config).length > 0) {
+      return to.fullPath
+    }
   }
 
   const requiresAuth = to.matched.some((record) => record.meta.requiresAuth)
