@@ -92,6 +92,7 @@ describe('the router', () => {
 // Each module's admin page, by deep link, with only that module on and with
 // every module but it on. Written out rather than read off the modules.
 const PAGES = [
+  { key: 'calendar', path: '/events', name: 'events' },
   { key: 'groupsio', path: '/admin/groupsio', name: 'admin-groupsio' },
   { key: 'membership', path: '/admin/membership', name: 'admin-membership' },
   { key: 'tool_billing', path: '/admin/tool-billing', name: 'admin-tool-billing' },

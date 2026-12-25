@@ -32,11 +32,6 @@ const router = createRouter({
       component: () => import('@/views/JoinView.vue'),
     },
     {
-      path: '/events',
-      name: 'events',
-      component: () => import('@/views/EventsView.vue'),
-    },
-    {
       path: '/directions',
       name: 'directions',
       component: () => import('@/views/DirectionsView.vue'),

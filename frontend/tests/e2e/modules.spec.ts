@@ -118,6 +118,37 @@ for (const m of ADMIN_MODULES) {
   })
 }
 
+test.describe('the calendar module', () => {
+  // Signed out: the calendar is public, and its entry is everyone's.
+  test('on: Events is in the navigation and opens, and the home page lists what is coming', async ({
+    page,
+    request,
+  }) => {
+    await setModules(request, { calendar: true })
+    await page.goto('/')
+    await expect(page.getByRole('heading', { name: 'Coming up' })).toBeVisible()
+    await page.locator('footer').getByRole('link', { name: 'Events' }).click()
+    await expect(page).toHaveURL(/\/events$/)
+    await expect(page.getByRole('heading', { level: 1, name: 'Events' })).toBeVisible()
+  })
+
+  test('off: no Events anywhere, no events on the home page, and its link reaches not-found', async ({
+    page,
+    request,
+  }) => {
+    await setModules(request, { calendar: false })
+    await page.goto('/')
+    // The page and its footer drew -- About is there -- so the absences are
+    // the module's.
+    await expect(page.locator('footer').getByRole('link', { name: 'About' })).toBeVisible()
+    await expect(page.getByRole('link', { name: 'Events', exact: true })).toHaveCount(0)
+    await expect(page.getByRole('heading', { name: 'Coming up' })).toHaveCount(0)
+
+    await page.goto('/events')
+    await expect(page.getByRole('heading', { name: 'Page Not Found' })).toBeVisible()
+  })
+})
+
 test.describe("the member's own profile", () => {
   // One module's profile card both ways, in the real bundle: the card is
   // loaded on demand, and this is where that load is seen to work. Which

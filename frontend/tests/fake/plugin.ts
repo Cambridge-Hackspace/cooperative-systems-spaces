@@ -385,7 +385,7 @@ const api: Connect.NextHandleFunction = (req, res) => {
           recaptcha_site_key: '',
         },
         doors: { enabled: true },
-        calendar: { enabled: false },
+        calendar: { enabled: world.modules.calendar },
         toolguard: { enabled: true },
         visitors: { enabled: world.modules.visitors },
         groupsio: { enabled: world.modules.groupsio },

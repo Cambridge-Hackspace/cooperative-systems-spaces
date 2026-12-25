@@ -117,11 +117,23 @@ export const TIER_PERMISSIONS: Record<string, string[]> = {
 }
 
 /** The feature modules the fake can switch, by their key in /config/public (#306). */
-export const FAKE_MODULES = ['visitors', 'groupsio', 'membership', 'tool_billing'] as const
+export const FAKE_MODULES = [
+  'calendar',
+  'visitors',
+  'groupsio',
+  'membership',
+  'tool_billing',
+] as const
 export type FakeModule = (typeof FAKE_MODULES)[number]
 
 function allModulesOff(): Record<FakeModule, boolean> {
-  return { visitors: false, groupsio: false, membership: false, tool_billing: false }
+  return {
+    calendar: false,
+    visitors: false,
+    groupsio: false,
+    membership: false,
+    tool_billing: false,
+  }
 }
 
 export class World {

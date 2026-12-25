@@ -19,8 +19,10 @@ vi.mock('@/utils/api', () => ({ apiClient: { get: api.get, post: vi.fn() } }))
 import {
   adminCards,
   enabledModules,
+  homeSlots,
   installModuleRoutes,
   MODULES,
+  navEntries,
   profileCards,
   type AppModule,
   type ProfilePlacement,
@@ -115,6 +117,46 @@ describe('the registry', () => {
     expect(profileCards(null, 'lead', mods).map((c) => c.id)).toEqual(['b-1'])
   })
 
+  it('gives the navigation the entries of enabled modules that this member may see', () => {
+    const withNav = (
+      id: string,
+      enabled: boolean,
+      perms: Array<string | undefined>
+    ): AppModule => ({
+      ...fake(id, enabled),
+      navEntries: perms.map((permission, i) => ({
+        id: `${id}-${i}`,
+        label: id,
+        to: `/${id}`,
+        routeName: id,
+        permission,
+      })),
+    })
+    const mods = [
+      withNav('b', true, [undefined, 'staff.access']),
+      withNav('a', true, ['admin.access']),
+      withNav('off', false, [undefined]),
+    ]
+    const staff = (p: string) => p === 'staff.access'
+    expect(navEntries(null, staff, mods).map((e) => e.id)).toEqual(['b-0', 'b-1'])
+    expect(navEntries(null, () => false, mods).map((e) => e.id)).toEqual(['b-0'])
+    expect(navEntries(null, () => true, mods).map((e) => e.id)).toEqual(['b-0', 'b-1', 'a-0'])
+  })
+
+  it('gives the home page the sections of enabled modules, in module order', () => {
+    const withHome = (id: string, enabled: boolean): AppModule => ({
+      ...fake(id, enabled),
+      homeSlots: [{ id, load: () => Promise.resolve({}) }],
+    })
+    const mods = [
+      withHome('b', true),
+      withHome('off', false),
+      withHome('a', true),
+      fake('none', true),
+    ]
+    expect(homeSlots(null, mods).map((s) => s.id)).toEqual(['b', 'a'])
+  })
+
   it('keeps module order', () => {
     expect(enabledModules(null, [fake('b', true), fake('a', true)]).map((m) => m.id)).toEqual([
       'b',
@@ -144,29 +186,46 @@ describe('the visitors module', () => {
 })
 
 // Written out here rather than read off the modules, so the table is the
-// check: each module, the config block that switches it, the pages it owns
-// and its dashboard card.
-const EXPECTED: Record<
-  string,
-  { key: string; paths: string[]; card: string; profile: [string, ProfilePlacement] }
-> = {
+// check: each module, the config block that switches it, the pages it owns,
+// and what it adds to the dashboard, the profile, the navigation and the home
+// page. An empty list means the module adds none.
+interface Expected {
+  key: string
+  paths: string[]
+  cards: string[]
+  profile: Array<[string, ProfilePlacement]>
+  nav: Array<[string, string]>
+  home: string[]
+}
+const NONE = { cards: [], profile: [], nav: [], home: [] }
+const EXPECTED: Record<string, Expected> = {
+  calendar: {
+    ...NONE,
+    key: 'calendar',
+    paths: ['/events'],
+    nav: [['Events', '/events']],
+    home: ['events'],
+  },
   groupsio: {
     key: 'groupsio',
     paths: ['/admin/groupsio'],
-    card: 'groupsio',
-    profile: ['mailing-list', 'body'],
+    ...NONE,
+    cards: ['groupsio'],
+    profile: [['mailing-list', 'body']],
   },
   membership: {
     key: 'membership',
     paths: ['/admin/membership'],
-    card: 'membership',
-    profile: ['membership', 'body'],
+    ...NONE,
+    cards: ['membership'],
+    profile: [['membership', 'body']],
   },
   'tool-billing': {
     key: 'tool_billing',
     paths: ['/admin/tool-billing'],
-    card: 'tool-billing',
-    profile: ['tool-billing', 'body'],
+    ...NONE,
+    cards: ['tool-billing'],
+    profile: [['tool-billing', 'body']],
   },
   visitors: {
     key: 'visitors',
@@ -176,8 +235,9 @@ const EXPECTED: Record<
       '/admin/visitors/visits/:id',
       '/visitor-kiosk',
     ],
-    card: 'visitors',
-    profile: ['visitor-pass', 'lead'],
+    ...NONE,
+    cards: ['visitors'],
+    profile: [['visitor-pass', 'lead']],
   },
 }
 
@@ -214,14 +274,23 @@ describe('the modules', () => {
   )
 
   it.each(Object.entries(EXPECTED))(
-    '%s owns its pages, its dashboard card and its profile card',
-    (id, { paths, card, profile }) => {
+    '%s owns its pages, and adds what the table says and nothing else',
+    (id, { paths, cards, profile, nav, home }) => {
       const m = MODULES.find((x) => x.id === id)
       expect(m?.routes.map((r) => r.path).sort()).toEqual([...paths].sort())
-      expect(m?.adminCards?.map((c) => c.id)).toEqual([card])
-      expect(m?.profileCards?.map((c) => [c.id, c.placement])).toEqual([profile])
+      expect((m?.adminCards ?? []).map((c) => c.id)).toEqual(cards)
+      expect((m?.profileCards ?? []).map((c) => [c.id, c.placement])).toEqual(profile)
+      expect((m?.navEntries ?? []).map((e) => [e.label, e.to])).toEqual(nav)
+      expect((m?.homeSlots ?? []).map((s) => s.id)).toEqual(home)
     }
   )
+
+  it("marks each navigation entry active on its own module's route", () => {
+    for (const m of MODULES) {
+      const names = m.routes.map((r) => r.name)
+      for (const e of m.navEntries ?? []) expect(names).toContain(e.routeName)
+    }
+  })
 
   it('puts the profile body in the order membership, tool billing, mailing list', () => {
     // The order the profile had before its cards came from modules.
@@ -234,13 +303,15 @@ describe('the modules', () => {
     expect(profileCards(all, 'lead').map((c) => c.id)).toEqual(['visitor-pass'])
   })
 
-  it('never share a route name or a card id, which would add one and drop the other', () => {
+  it('never share an id, which would add one and drop the other', () => {
     const names = MODULES.flatMap((m) => m.routes.map((r) => r.name))
     const cards = MODULES.flatMap((m) => (m.adminCards ?? []).map((c) => c.id))
     const profile = MODULES.flatMap((m) => (m.profileCards ?? []).map((c) => c.id))
-    expect(new Set(names).size).toBe(names.length)
-    expect(new Set(cards).size).toBe(cards.length)
-    expect(new Set(profile).size).toBe(profile.length)
+    const nav = MODULES.flatMap((m) => (m.navEntries ?? []).map((e) => e.id))
+    const home = MODULES.flatMap((m) => (m.homeSlots ?? []).map((s) => s.id))
+    for (const ids of [names, cards, profile, nav, home]) {
+      expect(new Set(ids).size).toBe(ids.length)
+    }
   })
 })
 

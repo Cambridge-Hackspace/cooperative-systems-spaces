@@ -20,7 +20,9 @@
           >
             <li><router-link to="/">Home</router-link></li>
             <li><router-link to="/about">About</router-link></li>
-            <li><router-link to="/events">Events</router-link></li>
+            <li v-for="entry in moduleNav" :key="entry.id">
+              <router-link :to="entry.to">{{ entry.label }}</router-link>
+            </li>
             <li v-if="authStore.isAuthenticated">
               <router-link :to="`/profile/me`">My Profile</router-link>
             </li>
@@ -79,10 +81,10 @@
               >About</router-link
             >
           </li>
-          <li>
-            <router-link to="/events" :class="{ active: $route.name === 'events' }"
-              >Events</router-link
-            >
+          <li v-for="entry in moduleNav" :key="entry.id">
+            <router-link :to="entry.to" :class="{ active: $route.name === entry.routeName }">{{
+              entry.label
+            }}</router-link>
           </li>
           <li v-if="authStore.isAuthenticated">
             <router-link
@@ -194,8 +196,10 @@
         <span>|</span>
         <router-link to="/about" class="link link-hover">About</router-link>
         <span>|</span>
-        <router-link to="/events" class="link link-hover">Events</router-link>
-        <span>|</span>
+        <template v-for="entry in moduleNav" :key="entry.id">
+          <router-link :to="entry.to" class="link link-hover">{{ entry.label }}</router-link>
+          <span>|</span>
+        </template>
         <router-link to="/platform" class="link link-hover">Platform</router-link>
         <span>|</span>
         <router-link to="/terms" class="link link-hover">Terms and Conditions</router-link>
@@ -304,6 +308,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useConfigStore } from '@/stores/config'
 import { useTiersStore } from '@/stores/tiers'
+import { navEntries } from '@/modules/registry'
 import type { Notification } from '@/types'
 import { resolveTheme, onSystemThemeChange } from '@/utils/theme'
 
@@ -381,6 +386,12 @@ function onEscape(event: KeyboardEvent) {
 const canAccessStaff = computed(() => authStore.isStaff)
 
 const canAccessAdmin = computed(() => authStore.isAdmin)
+
+// The enabled modules' navigation entries this member may see (#306), drawn
+// in the desktop bar, the mobile menu and the footer alike.
+const moduleNav = computed(() =>
+  navEntries(configStore.config, (permission) => authStore.hasPermission(permission))
+)
 
 // A permission, not a role (#87): whoever holds alerts.view sees the feed.
 const canSeeAlerts = computed(() => authStore.hasPermission('alerts.view'))

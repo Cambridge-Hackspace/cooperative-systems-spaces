@@ -13,6 +13,7 @@
 import type { AsyncComponentLoader } from 'vue'
 import type { RouteRecordRaw, Router } from 'vue-router'
 import type { PublicConfig } from '@/stores/config'
+import { calendar } from './calendar'
 import { groupsio } from './groupsio'
 import { membership } from './membership'
 import { toolBilling } from './tool-billing'
@@ -42,6 +43,24 @@ export interface ProfileCard {
   load: AsyncComponentLoader
 }
 
+/** A link in the site's navigation: the desktop bar, the mobile menu and the footer. */
+export interface NavEntry {
+  /** Unique across modules; the navigation keys and tests by it. */
+  id: string
+  label: string
+  to: string
+  /** The route that marks this entry as the page you are on. */
+  routeName: string
+  /** A permission the member needs to see it; none means everyone, signed in or not. */
+  permission?: string
+}
+
+/** A section a module adds to the home page, below the space's own. */
+export interface HomeSlot {
+  id: string
+  load: AsyncComponentLoader
+}
+
 export interface AppModule {
   id: string
   /** Whether the server has this module switched on, read off /config/public. */
@@ -50,10 +69,13 @@ export interface AppModule {
   adminCards?: AdminCard[]
   /** Cards on the member's own profile. Shown only there, never on someone else's. */
   profileCards?: ProfileCard[]
+  navEntries?: NavEntry[]
+  homeSlots?: HomeSlot[]
 }
 
 // prettier-ignore
 export const MODULES: readonly AppModule[] = [
+  calendar,
   membership,
   toolBilling,
   groupsio,
@@ -112,4 +134,23 @@ export function profileCards(
   return enabledModules(config, modules)
     .flatMap((m) => m.profileCards ?? [])
     .filter((card) => card.placement === placement)
+}
+
+/** The navigation entries of enabled modules that this member may see, in module order. */
+export function navEntries(
+  config: PublicConfig | null,
+  can: (permission: string) => boolean,
+  modules: readonly AppModule[] = MODULES
+): NavEntry[] {
+  return enabledModules(config, modules)
+    .flatMap((m) => m.navEntries ?? [])
+    .filter((entry) => entry.permission === undefined || can(entry.permission))
+}
+
+/** The home-page sections of enabled modules, in module order. */
+export function homeSlots(
+  config: PublicConfig | null,
+  modules: readonly AppModule[] = MODULES
+): HomeSlot[] {
+  return enabledModules(config, modules).flatMap((m) => m.homeSlots ?? [])
 }
