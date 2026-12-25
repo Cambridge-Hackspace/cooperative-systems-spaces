@@ -417,7 +417,7 @@ describe('deleting', () => {
       'the two buttons now track separate flags -- if that was fixed, this ' +
         'test should assert that the submit button says nothing about updating'
     ).toBe('Updating...')
-    expect(w.find('.btn-danger').text()).toBe('Deleting...')
+    expect(w.find('.btn-error').text()).toBe('Deleting...')
   })
 })
 

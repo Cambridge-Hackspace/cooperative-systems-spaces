@@ -92,16 +92,11 @@ export function colourLiterals(src: string): string[] {
 
 // prettier-ignore
 const BUDGET: Record<string, number> = {
-  'src/components/CompleteTrainingModal.vue': 43,
-  'src/components/CreateTrainingStepModal.vue': 11,
   'src/components/DeviceManagement.vue': 52,
-  'src/components/EditTrainingStepModal.vue': 29,
   'src/components/FacilityGraph.vue': 14,
   'src/components/PageNavigation.vue': 9,
   'src/components/PageViewer.vue': 23,
-  'src/components/PrerequisitesModal.vue': 44,
   'src/components/SiteIndexContent.vue': 15,
-  'src/components/StartTrainingModal.vue': 27,
   'src/components/ToolCreateModal.vue': 12,
   'src/components/ToolEditModal.vue': 12,
   'src/components/ToolEventHistory.vue': 28,
