@@ -57,6 +57,30 @@ pub fn mail_due(
     })
 }
 
+/// Whether a member is still in the grace the onboarding launch gave them
+/// (#299): their deadline is in the future. The deadline itself is the first
+/// moment they are not -- a member is held from it, not after it.
+pub fn in_grace(deadline: Option<DateTime<Utc>>, now: DateTime<Utc>) -> bool {
+    deadline.is_some_and(|d| now < d)
+}
+
+/// A deadline as the emails and the pages say it.
+pub fn deadline_text(deadline: DateTime<Utc>) -> String {
+    deadline.format("%-d %B %Y").to_string()
+}
+
+/// Whom the onboarding launch gives grace (#299), from each member's
+/// `(id, finished, already given grace)`: those who have not finished the
+/// course and were not given grace before. A member who already finished has
+/// nothing to be given time for; a second launch never extends a deadline.
+pub fn launch_targets(members: &[(uuid::Uuid, bool, bool)]) -> Vec<uuid::Uuid> {
+    members
+        .iter()
+        .filter(|(_, finished, graced)| !finished && !graced)
+        .map(|(id, _, _)| *id)
+        .collect()
+}
+
 /// Where a member goes to finish: the SPA's onboarding page.
 pub fn onboarding_link(site_url: &str) -> String {
     format!("{}/onboarding", site_url.trim_end_matches('/'))
@@ -75,8 +99,28 @@ pub fn subject(mail: OnboardingMail) -> String {
 /// The body of `mail`, built from lines joined on purpose, as the other
 /// emails are (see `api/auth.rs`): source indentation never reaches a member.
 ///
-/// Each one says plainly that door access waits on it, and where to go.
-pub fn body(site_name: &str, link: &str, mail: OnboardingMail) -> String {
+/// Each one says plainly that door access waits on it, and where to go. A
+/// member in the launch's grace (#299) is told their deadline: their access
+/// stands until then, and stops at it until they finish.
+pub fn body(site_name: &str, link: &str, mail: OnboardingMail, deadline: Option<&str>) -> String {
+    if let Some(by) = deadline {
+        let mut lines = vec![
+            format!("{site_name} now asks every member to sign the membership waiver."),
+            String::new(),
+            format!("Your door access carries on as it is until {by}. If the waiver is"),
+            "not signed by then, your card stops opening the doors until it is.".to_string(),
+        ];
+        if let OnboardingMail::Reminder { number, of } = mail {
+            lines.extend([String::new(), format!("This is reminder {number} of {of}.")]);
+        }
+        lines.extend([
+            String::new(),
+            "It takes a few minutes, here:".to_string(),
+            String::new(),
+            link.to_string(),
+        ]);
+        return lines.join("\n");
+    }
     let mut lines = match mail {
         OnboardingMail::First => vec![
             format!("Thank you for joining {site_name}. Your membership is paid."),
@@ -125,7 +169,7 @@ pub fn previews(config: &AppConfig) -> Vec<MailPreview> {
         .map(|mail| MailPreview {
             mail,
             subject: subject(mail),
-            body: body(&config.site.site_name, &link, mail),
+            body: body(&config.site.site_name, &link, mail, None),
         })
         .collect()
 }
@@ -168,7 +212,12 @@ pub async fn send_due(
         return Ok(None); // another pass sent it
     }
     let link = onboarding_link(&config.site.site_url);
-    let text = body(&config.site.site_name, &link, due);
+    let deadline = db
+        .onboarding_grace_deadline(user.id)
+        .map_err(|e| e.to_string())?
+        .filter(|d| in_grace(Some(*d), now))
+        .map(deadline_text);
+    let text = body(&config.site.site_name, &link, due, deadline.as_deref());
     if let Err(e) = mail.send(&user.email, &subject(due), &text).await {
         db.unclaim_onboarding_mail(user.id, sent_count, last_sent_at)
             .map_err(|e| e.to_string())?;
@@ -245,7 +294,7 @@ mod tests {
             OnboardingMail::First,
             OnboardingMail::Reminder { number: 2, of: 4 },
         ] {
-            let text = body("Example Space", &link, mail);
+            let text = body("Example Space", &link, mail, None);
             assert!(text.contains(&link), "{text}");
             assert!(text.contains("door"), "{text}");
             assert!(text.contains("waiver"), "{text}");
@@ -255,12 +304,69 @@ mod tests {
             // Lines are written, not indented by the source.
             assert!(text.lines().all(|l| !l.starts_with(' ')), "{text}");
         }
-        let reminder = body("S", &link, OnboardingMail::Reminder { number: 2, of: 4 });
+        let reminder = body(
+            "S",
+            &link,
+            OnboardingMail::Reminder { number: 2, of: 4 },
+            None,
+        );
         assert!(reminder.contains("reminder 2 of 4"), "{reminder}");
         assert_ne!(
             subject(OnboardingMail::First),
             subject(OnboardingMail::Reminder { number: 1, of: 4 })
         );
+    }
+
+    #[test]
+    fn the_launch_gives_grace_to_those_who_have_not_finished_and_have_none() {
+        let id = uuid::Uuid::from_u128;
+        let members = [
+            (id(1), false, false), // unsigned: given grace
+            (id(2), true, false),  // already finished: nothing to wait for
+            (id(3), false, true),  // given grace before: not extended
+            (id(4), true, true),
+            (id(5), false, false),
+        ];
+        assert_eq!(launch_targets(&members), vec![id(1), id(5)]);
+        assert!(launch_targets(&[]).is_empty());
+    }
+
+    #[test]
+    fn grace_lasts_until_the_deadline_and_not_at_it() {
+        let deadline = at(10);
+        assert!(in_grace(Some(deadline), at(9)));
+        assert!(in_grace(Some(deadline), deadline - Duration::seconds(1)));
+        assert!(!in_grace(Some(deadline), deadline));
+        assert!(!in_grace(Some(deadline), at(11)));
+        // No launch grace: never in it.
+        assert!(!in_grace(None, at(1)));
+    }
+
+    #[test]
+    fn a_member_in_grace_is_told_their_deadline_and_what_happens_at_it() {
+        let link = onboarding_link("https://space.example");
+        let by = deadline_text(at(10));
+        assert_eq!(by, "10 January 2027");
+        for mail in [
+            OnboardingMail::First,
+            OnboardingMail::Reminder { number: 1, of: 4 },
+        ] {
+            let text = body("Example Space", &link, mail, Some(&by));
+            assert!(text.contains("until 10 January 2027"), "{text}");
+            assert!(text.contains("stops opening the doors"), "{text}");
+            assert!(text.contains(&link), "{text}");
+            assert!(text.contains("waiver"), "{text}");
+            assert!(text.lines().all(|l| !l.starts_with(' ')), "{text}");
+            // Not the new member's wording: their dues are not news.
+            assert!(!text.contains("Thank you for joining"), "{text}");
+        }
+        let reminder = body(
+            "S",
+            &link,
+            OnboardingMail::Reminder { number: 3, of: 4 },
+            Some(&by),
+        );
+        assert!(reminder.contains("reminder 3 of 4"), "{reminder}");
     }
 
     #[test]
@@ -275,7 +381,8 @@ mod tests {
             body(
                 &config.site.site_name,
                 "https://space.example/onboarding",
-                OnboardingMail::First
+                OnboardingMail::First,
+                None
             )
         );
         assert_eq!(p[1].mail, OnboardingMail::Reminder { number: 1, of: 4 });

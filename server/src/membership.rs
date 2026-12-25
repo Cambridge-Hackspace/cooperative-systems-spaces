@@ -124,6 +124,27 @@ pub fn plan_role_transition(
 /// is off, or this member has finished.
 pub type OnboardingHold<'a> = Option<(&'a str, i16)>;
 
+/// What the onboarding launch did, or would do (#299). Counts only.
+#[derive(Debug, Clone, Serialize)]
+pub struct OnboardingLaunch {
+    pub dry_run: bool,
+    /// Enrolled members at their plan's member role now.
+    pub members: usize,
+    /// Of those, who have finished the course already: given nothing.
+    pub already_finished: usize,
+    /// Of those, who were given grace by an earlier launch: not extended.
+    pub already_in_grace: usize,
+    /// Who this launch gives grace.
+    pub to_be_given_grace: usize,
+    /// Who it did give grace: 0 for a dry run.
+    pub given_grace: usize,
+    /// Their deadline.
+    pub deadline: DateTime<Utc>,
+    /// Whether the gate is on yet, and whether emails go out.
+    pub gate_on: bool,
+    pub emails_on: bool,
+}
+
 /// Decide a member's tier again after their onboarding may have changed
 /// (#297): `Some(uid)` for one member, `None` for every enrolled member (a
 /// document everyone must sign again). Called by the handlers where it
@@ -163,7 +184,41 @@ pub fn onboarding_waiting(
     if user.membership_next_due_at.is_none() {
         return Ok(false);
     }
-    Ok(db.user_primary_role(user.id)? == onboarding_role)
+    if db.user_primary_role(user.id)? == onboarding_role {
+        return Ok(true);
+    }
+    // In the launch's grace (#299) and not finished: their access stands,
+    // but they are asked to finish all the same.
+    Ok(onboarding_deadline_of(db, user)?.is_some())
+}
+
+/// The grace deadline `user` is working to (#299): set by the launch, still
+/// ahead, and the course not finished. `None` otherwise.
+fn onboarding_deadline_of(
+    db: &DatabaseManager,
+    user: &User,
+) -> Result<Option<DateTime<Utc>>, DatabaseError> {
+    let deadline = db.onboarding_grace_deadline(user.id)?;
+    if !crate::onboarding::in_grace(deadline, Utc::now()) {
+        return Ok(None);
+    }
+    if db.onboarding_state(user.id)? != crate::models::OnboardingState::Incomplete {
+        return Ok(None);
+    }
+    Ok(deadline)
+}
+
+/// The grace deadline to show `user` (#299), when the onboarding gate is on
+/// and they are working to one.
+pub fn onboarding_deadline(
+    db: &DatabaseManager,
+    cfg: &crate::config::MembershipConfig,
+    user: &User,
+) -> Result<Option<DateTime<Utc>>, DatabaseError> {
+    if !cfg.onboarding_required || user.membership_next_due_at.is_none() {
+        return Ok(None);
+    }
+    onboarding_deadline_of(db, user)
 }
 
 /// Whether a paid-up member is one the onboarding gate held (#297): their
@@ -569,9 +624,13 @@ impl MembershipService {
         if !self.enabled() || onboarding_role.is_empty() {
             return Ok(0);
         }
+        // Waiting: held at the onboarding role, or in the launch's grace and
+        // not finished (#299) -- both are asked, reminded and listed.
         let mut held = Vec::new();
         for user in self.db.enrolled_users()? {
-            if self.db.user_primary_role(user.id)? == onboarding_role {
+            if self.db.user_primary_role(user.id)? == onboarding_role
+                || onboarding_deadline_of(&self.db, &user)?.is_some()
+            {
                 held.push(user);
             }
         }
@@ -585,6 +644,66 @@ impl MembershipService {
             }
         }
         Ok(errors)
+    }
+
+    /// Launch onboarding for the members there are now (#299): each enrolled
+    /// member at their plan's member role who has not finished the space's
+    /// course, and was not given grace before, is given grace until
+    /// `onboarding_grace_days` from now. Their access stands until then.
+    /// Nothing about the gate or the emails changes here: the gate is turned
+    /// on in config, and emails go out only if they are on. A dry run counts
+    /// and writes nothing. The caller has checked the space has a course.
+    pub fn launch_onboarding(
+        &self,
+        dry_run: bool,
+        actor: Uuid,
+    ) -> Result<OnboardingLaunch, DatabaseError> {
+        let cfg = self.config.get_config().membership;
+        let now = Utc::now();
+        let deadline = now + Duration::days(i64::from(cfg.onboarding_grace_days));
+        let mut members = Vec::new();
+        for user in self.db.enrolled_users()? {
+            let terms = self.terms_for(&user)?;
+            if self.db.user_primary_role(user.id)? != terms.member_role {
+                continue;
+            }
+            let finished =
+                self.db.onboarding_state(user.id)? == crate::models::OnboardingState::Complete;
+            let graced = self.db.onboarding_grace_deadline(user.id)?.is_some();
+            members.push((user.id, finished, graced));
+        }
+        let targets = crate::onboarding::launch_targets(&members);
+        let given = if dry_run {
+            0
+        } else {
+            self.db.grant_onboarding_grace(&targets, now, deadline)?
+        };
+        let report = OnboardingLaunch {
+            dry_run,
+            members: members.len(),
+            already_finished: members.iter().filter(|(_, f, _)| *f).count(),
+            already_in_grace: members.iter().filter(|(_, f, g)| !*f && *g).count(),
+            to_be_given_grace: targets.len(),
+            given_grace: given,
+            deadline,
+            gate_on: cfg.onboarding_required,
+            emails_on: cfg.onboarding_emails,
+        };
+        if !dry_run {
+            self.audit_by(
+                AuditEventType::MembershipOnboardingLaunched,
+                None,
+                Some(actor),
+                serde_json::json!({
+                    "members": report.members,
+                    "already_finished": report.already_finished,
+                    "already_in_grace": report.already_in_grace,
+                    "given_grace": report.given_grace,
+                    "deadline": report.deadline,
+                }),
+            );
+        }
+        Ok(report)
     }
 
     /// The role to hold `uid` at for onboarding (#297), or `None` when the
@@ -601,7 +720,11 @@ impl MembershipService {
         }
         Ok(match self.db.onboarding_state(uid)? {
             crate::models::OnboardingState::Complete => None,
-            crate::models::OnboardingState::Incomplete => Some(cfg.onboarding_role),
+            // Within the launch's grace (#299) their access stands.
+            crate::models::OnboardingState::Incomplete => {
+                let deadline = self.db.onboarding_grace_deadline(uid)?;
+                (!crate::onboarding::in_grace(deadline, Utc::now())).then_some(cfg.onboarding_role)
+            }
             crate::models::OnboardingState::NoCourse => {
                 warn!(
                     "membership: onboarding is required but the space has no course; \

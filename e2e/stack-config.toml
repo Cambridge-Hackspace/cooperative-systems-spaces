@@ -120,6 +120,7 @@ onboarding_role = ""
 onboarding_emails = false
 onboarding_reminder_days = 7
 onboarding_reminder_max = 4
+onboarding_grace_days = 120
 
 [tool_billing]
 # Enabled so the stripe/toolbilling stage exercises metered tool billing against

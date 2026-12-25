@@ -459,9 +459,11 @@ async fn the_offline_device_surface_is_exactly_this_narrow() {
     // 287 = 285 + #298's two (both Admin): who the onboarding gate holds, at
     // /api/admin/membership/onboarding, and its emails as they would be sent,
     // at .../onboarding/preview.
-    assert_eq!(jwt_routes, 287, "JWT-authenticated routes");
+    // 288 = 287 + #299's one (Admin): the onboarding launch for existing
+    // members, at /api/admin/membership/onboarding/launch.
+    assert_eq!(jwt_routes, 288, "JWT-authenticated routes");
     assert_eq!(CREDS.iter().filter(|c| c.shape_only).count(), 3);
-    assert_eq!(asserted_pairs(), 287 * 7 + (27 + 6) * 3);
+    assert_eq!(asserted_pairs(), 288 * 7 + (27 + 6) * 3);
 
     // And the rows that are *not* asserted here have somewhere to be. They are
     // the live-database tier's: a device or session token can only be rejected

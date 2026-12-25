@@ -345,6 +345,15 @@ pub struct MembershipConfig {
     /// How many reminders follow the first email, at most. Default 4.
     #[serde(default = "default_onboarding_reminder_max")]
     pub onboarding_reminder_max: u32,
+    /// Days of grace the onboarding launch gives existing members (#299):
+    /// their access stands until then while they are asked to finish. Fixed
+    /// for each member at the launch. Default 120.
+    #[serde(default = "default_onboarding_grace_days")]
+    pub onboarding_grace_days: u32,
+}
+
+fn default_onboarding_grace_days() -> u32 {
+    120
 }
 
 fn default_onboarding_reminder_days() -> u32 {
@@ -393,6 +402,7 @@ impl Default for MembershipConfig {
             onboarding_emails: false,
             onboarding_reminder_days: default_onboarding_reminder_days(),
             onboarding_reminder_max: default_onboarding_reminder_max(),
+            onboarding_grace_days: default_onboarding_grace_days(),
         }
     }
 }
@@ -3173,9 +3183,9 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert_eq!(
-            text.lines().count() - 5,
+            text.lines().count() - 6,
             old.lines().count(),
-            "the fixture must remove exactly the five onboarding keys (#297, #298)"
+            "the fixture must remove exactly the six onboarding keys (#297, #298, #299)"
         );
         std::fs::write(&path, &old).expect("write the config");
         let loaded = AppConfig::from_file(&path).expect("a pre-onboarding config loads as it is");
@@ -3185,6 +3195,7 @@ mod tests {
         assert!(!loaded.membership.onboarding_emails);
         assert_eq!(loaded.membership.onboarding_reminder_days, 7);
         assert_eq!(loaded.membership.onboarding_reminder_max, 4);
+        assert_eq!(loaded.membership.onboarding_grace_days, 120);
     }
 
     #[test]
