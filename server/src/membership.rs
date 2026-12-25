@@ -147,6 +147,25 @@ pub fn after_onboarding_change(membership: Option<&Arc<MembershipService>>, who:
     }
 }
 
+/// Whether the onboarding gate holds `user` now (#298): the gate on, an
+/// onboarding role named, `user` enrolled and at it. Read from their tier,
+/// so a member an administrator set there is waiting from that moment. What
+/// the home page's prompt and the kiosk ask.
+pub fn onboarding_waiting(
+    db: &DatabaseManager,
+    cfg: &crate::config::MembershipConfig,
+    user: &User,
+) -> Result<bool, DatabaseError> {
+    let onboarding_role = cfg.onboarding_role.trim();
+    if !cfg.onboarding_required || onboarding_role.is_empty() {
+        return Ok(false);
+    }
+    if user.membership_next_due_at.is_none() {
+        return Ok(false);
+    }
+    Ok(db.user_primary_role(user.id)? == onboarding_role)
+}
+
 /// Whether a paid-up member is one the onboarding gate held (#297): their
 /// tier is the configured onboarding role. Billing itself never puts anyone
 /// there, so once the gate is off they are released. Matched by name, not by

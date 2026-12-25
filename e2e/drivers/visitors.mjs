@@ -499,6 +499,8 @@ async function visitorsDriver(bam) {
   const t1 = (await takeTap()).json?.data
   ok('visitors/the-display-hears-the-member', t1?.known === true && typeof t1?.first_name === 'string' && t1.first_name.length > 0, JSON.stringify(t1))
   assertEq('visitors/a-first-visit-carries-nothing', '', (t1?.carried ?? []).join(','))
+  // #298: with the onboarding gate off, as shipped, nobody is told they wait.
+  assertEq('visitors/a-tap-with-onboarding-off-says-no-wait', false, t1?.onboarding_waiting)
   assertEq('visitors/a-tap-is-taken-once', null, (await takeTap()).json?.data)
 
   const recognize = (tapId, answers) =>

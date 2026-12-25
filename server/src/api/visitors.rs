@@ -1426,8 +1426,14 @@ fn tap_json(
         .collect();
     let name = member_name(&member);
     let first = name.split_whitespace().next().unwrap_or(&name).to_string();
-    let label = state.config_manager.get_config().visitors.label.clone();
+    let config = state.config_manager.get_config();
+    let label = config.visitors.label.clone();
     let verified = member.email_verified_at.is_some();
+    // #298: a member the onboarding gate holds is told here that their door
+    // access waits on it, and where to finish. The kiosk does not ask them to
+    // sign; it says where.
+    let waiting = config.membership.enabled
+        && crate::membership::onboarding_waiting(&state.db, &config.membership, &member)?;
     Ok(serde_json::json!({
         "id": tap.id,
         "known": true,
@@ -1435,6 +1441,8 @@ fn tap_json(
         "carried": carried,
         "verified": verified,
         "can_print_pass": verified && label.enabled && !label.pass_template_id.trim().is_empty(),
+        "onboarding_waiting": waiting,
+        "onboarding_link": waiting.then(|| crate::onboarding::onboarding_link(&config.site.site_url)),
     }))
 }
 

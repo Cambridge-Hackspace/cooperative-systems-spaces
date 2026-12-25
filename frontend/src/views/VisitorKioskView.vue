@@ -225,6 +225,19 @@
             Your name label did not print. Please ask a member for one.
           </p>
           <p>Enjoy your visit.</p>
+          <!-- #298: the kiosk does not ask a member to sign; it says where. -->
+          <div
+            v-if="doneMember?.onboardingLink"
+            role="status"
+            class="alert alert-warning flex flex-col items-center gap-2"
+            data-test="onboarding-waits"
+          >
+            <p class="font-semibold">Your door access is waiting on the membership waiver.</p>
+            <img v-if="onboardingQr" :src="onboardingQr" alt="Finish onboarding" class="w-40" />
+            <p class="text-sm">
+              Scan this to sign it on your phone, or go to {{ doneMember.onboardingLink }}
+            </p>
+          </div>
           <div v-if="signUpQr" class="flex flex-col items-center gap-2" data-test="sign-up">
             <img :src="signUpQr" alt="Sign up" class="w-40" />
             <p class="text-sm">
@@ -333,12 +346,16 @@ type Member = {
   carried: string[]
   verified: boolean
   canPrintPass: boolean
+  /** #298: where to finish onboarding, when their door access waits on it. */
+  onboardingLink: string | null
 }
 const member = ref<Member | null>(null)
 /** The member just signed in, for what the done screen offers them (part 4b). */
 const doneMember = ref<Member | null>(null)
 /** A QR code to sign up from, after an anonymous visit. */
 const signUpQr = ref('')
+/** #298: a QR code to finish onboarding from, for a member whose access waits. */
+const onboardingQr = ref('')
 /** What became of a card registration or a pass printed, said on the done screen. */
 const extra = ref('')
 const scanVideo = ref<HTMLVideoElement | null>(null)
@@ -422,6 +439,7 @@ function reset() {
   member.value = null
   doneMember.value = null
   signUpQr.value = ''
+  onboardingQr.value = ''
   extra.value = ''
   host.value = null
   Object.assign(form, blank())
@@ -507,6 +525,8 @@ interface KioskTap {
   carried?: string[]
   verified?: boolean
   can_print_pass?: boolean
+  onboarding_waiting?: boolean
+  onboarding_link?: string | null
 }
 
 /** A member recognized, by a card or a pass. */
@@ -517,6 +537,7 @@ function recognize(tap: KioskTap) {
     carried: tap.carried ?? [],
     verified: !!tap.verified,
     canPrintPass: !!tap.can_print_pass,
+    onboardingLink: tap.onboarding_waiting ? (tap.onboarding_link ?? null) : null,
   }
   afterIdentity()
 }
@@ -758,6 +779,10 @@ async function submit() {
     doneMember.value = member.value
     const signUp = r.json?.data?.sign_up_url as string | undefined
     signUpQr.value = signUp ? await QRCode.toDataURL(signUp, { margin: 1, width: 200 }) : ''
+    const onboarding = member.value?.onboardingLink
+    onboardingQr.value = onboarding
+      ? await QRCode.toDataURL(onboarding, { margin: 1, width: 200 })
+      : ''
     label.value = (r.json?.data?.label as 'printed' | 'failed' | 'off' | undefined) ?? 'off'
     Object.assign(form, blank())
     answers.value = []

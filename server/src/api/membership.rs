@@ -157,13 +157,8 @@ async fn get_membership(
     let dues_exempt = live
         .as_ref()
         .is_some_and(|o| o.applies_at(now) && o.amount.is_none());
-    // Read from the member's tier, not the reminder table: a member an
-    // administrator set to the onboarding tier is waiting from that moment.
-    let onboarding_role = cfg.membership.onboarding_role.trim();
-    let onboarding_waiting = cfg.membership.onboarding_required
-        && !onboarding_role.is_empty()
-        && u.membership_next_due_at.is_some()
-        && state.db.user_primary_role(u.id).map_err(ApiError::from)? == onboarding_role;
+    let onboarding_waiting = crate::membership::onboarding_waiting(&state.db, &cfg.membership, u)
+        .map_err(ApiError::from)?;
     Ok(Json(ApiResponse::success(MembershipView {
         onboarding_waiting,
         enrolled: u.membership_next_due_at.is_some(),
