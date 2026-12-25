@@ -8,7 +8,7 @@
     <div v-else-if="error" class="error-state">
       <h2>😕 Page Not Found</h2>
       <p>{{ error }}</p>
-      <button class="back-btn" @click="$emit('back')">← Back to List</button>
+      <button class="back-btn btn btn-primary mt-6" @click="$emit('back')">← Back to List</button>
     </div>
 
     <article v-else-if="page" class="page-content">
@@ -171,7 +171,7 @@ async function fetchPage(slug: string) {
 .page-viewer {
   border-radius: 8px;
   padding: 2rem;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+  @apply shadow;
   min-height: 400px;
 }
 
@@ -183,8 +183,9 @@ async function fetchPage(slug: string) {
 }
 
 .spinner {
-  border: 4px solid #f3f3f3;
-  border-top: 4px solid #3788d8;
+  border-width: 4px;
+  border-style: solid;
+  @apply border-base-300 border-t-primary;
   border-radius: 50%;
   width: 50px;
   height: 50px;
@@ -202,28 +203,12 @@ async function fetchPage(slug: string) {
 }
 
 .error-state {
-  color: #d9534f;
+  @apply text-error;
 }
 
 .error-state h2 {
   font-size: 2rem;
   margin-bottom: 1rem;
-}
-
-.back-btn {
-  margin-top: 1.5rem;
-  padding: 0.75rem 1.5rem;
-  background: #3788d8;
-  color: white;
-  border: none;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 1rem;
-  transition: background 0.2s;
-}
-
-.back-btn:hover {
-  background: #2a6ab8;
 }
 
 .page-content {
@@ -234,7 +219,7 @@ async function fetchPage(slug: string) {
 .page-header {
   margin-bottom: 2rem;
   padding-bottom: 1rem;
-  border-bottom: 2px solid #e0e0e0;
+  @apply border-b-2 border-b-base-300;
 }
 
 .page-header h1 {
@@ -266,7 +251,7 @@ async function fetchPage(slug: string) {
   justify-content: flex-end;
   margin-top: 3rem;
   padding-top: 2rem;
-  border-top: 1px solid #e0e0e0;
+  @apply border-t border-t-base-300;
 }
 
 .edit-link {
@@ -278,13 +263,13 @@ async function fetchPage(slug: string) {
   border-radius: 6px;
   font-size: 0.875rem;
   transition: all 0.2s;
-  border: 1px solid #e0e0e0;
+  @apply border border-base-300;
 }
 
 .edit-link:hover {
-  background: #e9ecef;
-  color: #333;
-  border-color: #ccc;
+  @apply bg-base-200;
+  @apply text-base-content;
+  @apply border-base-300;
 }
 
 /* Markdown content styling */
@@ -328,7 +313,7 @@ async function fetchPage(slug: string) {
 }
 
 .markdown-content :deep(a:hover) {
-  border-bottom-color: #3788d8;
+  @apply border-b-primary;
 }
 
 .markdown-content :deep(ul),
@@ -342,12 +327,12 @@ async function fetchPage(slug: string) {
 }
 
 .markdown-content :deep(code) {
-  background: #f5f5f5;
+  @apply bg-base-200;
   padding: 0.2rem 0.4rem;
   border-radius: 3px;
   font-family: 'Courier New', Courier, monospace;
   font-size: 0.9em;
-  color: #d63384;
+  @apply text-base-content;
 }
 
 .markdown-content :deep(pre) {
@@ -355,7 +340,7 @@ async function fetchPage(slug: string) {
   border-radius: 6px;
   overflow-x: auto;
   margin-bottom: 1rem;
-  border: 1px solid #e0e0e0;
+  @apply border border-base-300;
 }
 
 .markdown-content :deep(pre code) {
@@ -365,10 +350,10 @@ async function fetchPage(slug: string) {
 }
 
 .markdown-content :deep(blockquote) {
-  border-left: 4px solid #3788d8;
+  @apply border-l-4 border-l-primary;
   padding-left: 1rem;
   margin: 1rem 0;
-  color: #666;
+  @apply text-base-content/70;
   font-style: italic;
 }
 
@@ -387,23 +372,23 @@ async function fetchPage(slug: string) {
 
 .markdown-content :deep(table th),
 .markdown-content :deep(table td) {
-  border: 1px solid #e0e0e0;
+  @apply border border-base-300;
   padding: 0.75rem;
   text-align: left;
 }
 
 .markdown-content :deep(table th) {
-  background: #f8f9fa;
+  @apply bg-base-200;
   font-weight: 600;
 }
 
 .markdown-content :deep(table tr:hover) {
-  background: #f8f9fa;
+  @apply bg-base-200;
 }
 
 .markdown-content :deep(hr) {
   border: none;
-  border-top: 2px solid #e0e0e0;
+  @apply border-t-2 border-t-base-300;
   margin: 2rem 0;
 }
 

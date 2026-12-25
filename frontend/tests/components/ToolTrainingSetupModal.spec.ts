@@ -95,6 +95,26 @@ describe('walking the wizard', () => {
     expect(buttonNamed(w, 'Next').attributes('disabled')).toBeUndefined()
   })
 
+  it('marks the page you are on, the pages behind you, and the pages ahead', async () => {
+    // One dot per page, in the theme's colours: primary for here, success for
+    // done, base-300 for still to come.
+    const w = modal()
+    const dots = () => w.findAll('.step-dot').map((d) => d.classes())
+    expect(dots()).toHaveLength(4)
+    expect(dots()[0]).toEqual(expect.arrayContaining(['active', 'bg-primary']))
+    for (const later of dots().slice(1)) {
+      expect(later).toContain('bg-base-300')
+      expect(later).not.toContain('active')
+      expect(later).not.toContain('completed')
+    }
+
+    await fillFirstStep(w)
+    expect(dots()[0]).toEqual(expect.arrayContaining(['completed', 'bg-success']))
+    expect(dots()[0]).not.toContain('active')
+    expect(dots()[1]).toEqual(expect.arrayContaining(['active', 'bg-primary']))
+    expect(dots()[2]).toContain('bg-base-300')
+  })
+
   it('will not leave the step page until every step has a name and a description', async () => {
     const w = modal()
     await buttonNamed(w, 'Next').trigger('click')

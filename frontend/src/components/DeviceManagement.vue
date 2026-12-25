@@ -19,8 +19,8 @@
 
     <!-- Devices Tab -->
     <div v-if="activeTab === 'devices'" class="devices-tab">
-      <div v-if="loading" class="loading">Loading devices...</div>
-      <div v-else-if="error" class="error">{{ error }}</div>
+      <div v-if="loading" class="loading-state text-base-content/70">Loading devices...</div>
+      <div v-else-if="error" class="error text-error">{{ error }}</div>
       <div v-else>
         <div class="devices-grid">
           <div
@@ -32,11 +32,11 @@
             <div class="device-header">
               <div class="device-status">
                 <span class="status-dot" :class="{ online: device.is_online }"></span>
-                <span class="status-text">
+                <span class="status-text text-base-content/70">
                   {{ device.is_online ? 'Online' : 'Offline' }}
                 </span>
               </div>
-              <span class="device-kind-badge">{{ device.roles.join(', ') }}</span>
+              <span class="device-kind-badge badge badge-info">{{ device.roles.join(', ') }}</span>
             </div>
 
             <h3 class="device-name">{{ device.name }}</h3>
@@ -69,17 +69,15 @@
             </div>
 
             <div class="device-actions">
-              <button class="btn btn-small btn-secondary" @click="renameDevice(device)">
+              <button class="btn btn-sm btn-secondary" @click="renameDevice(device)">
                 ✏️ Rename
               </button>
-              <button class="btn btn-small btn-danger" @click="confirmDelete(device)">
-                🗑️ Delete
-              </button>
+              <button class="btn btn-sm btn-error" @click="confirmDelete(device)">🗑️ Delete</button>
             </div>
           </div>
         </div>
 
-        <div v-if="devices.length === 0" class="empty-state">
+        <div v-if="devices.length === 0" class="empty-state text-base-content/70">
           <div class="empty-icon">📱</div>
           <h3>No devices registered</h3>
           <p>Generate an invite code to register your first device</p>
@@ -89,8 +87,8 @@
 
     <!-- Invites Tab -->
     <div v-if="activeTab === 'invites'" class="invites-tab">
-      <div v-if="loadingInvites" class="loading">Loading invites...</div>
-      <div v-else-if="invitesError" class="error">{{ invitesError }}</div>
+      <div v-if="loadingInvites" class="loading-state text-base-content/70">Loading invites...</div>
+      <div v-else-if="invitesError" class="error text-error">{{ invitesError }}</div>
       <div v-else>
         <table class="invites-table">
           <thead>
@@ -119,7 +117,7 @@
               <td>
                 <button
                   v-if="!invite.used_at && !isExpired(invite.expires_at)"
-                  class="btn btn-small btn-danger"
+                  class="btn btn-sm btn-error"
                   @click="expireInvite(invite.device_code)"
                 >
                   Expire
@@ -129,7 +127,7 @@
           </tbody>
         </table>
 
-        <div v-if="invites.length === 0" class="empty-state">
+        <div v-if="invites.length === 0" class="empty-state text-base-content/70">
           <div class="empty-icon">🎫</div>
           <h3>No invite codes</h3>
           <p>Generate an invite code to get started</p>
@@ -138,119 +136,99 @@
     </div>
 
     <!-- Invite Generation Modal -->
-    <div v-if="showInviteModal" class="modal-overlay" @click="closeInviteModal">
-      <div class="modal-content" @click.stop>
-        <div class="modal-header">
-          <h3>Generate Device Invite</h3>
-          <button class="close-btn" @click="closeInviteModal">✕</button>
+    <ModalShell
+      v-if="showInviteModal"
+      title="Generate Device Invite"
+      size="sm"
+      @close="closeInviteModal"
+    >
+      <div v-if="generatedInvite" class="generated-invite">
+        <div class="invite-success">
+          <div class="success-icon">✅</div>
+          <h4 class="text-success">Invite code generated!</h4>
         </div>
 
-        <div v-if="generatedInvite" class="generated-invite">
-          <div class="invite-success">
-            <div class="success-icon">✅</div>
-            <h4>Invite code generated!</h4>
-          </div>
-
-          <div class="invite-code-display">
-            <code class="large-code">{{ generatedInvite.device_code }}</code>
-          </div>
-
-          <div class="invite-details">
-            <p><strong>Expires:</strong> {{ formatExpiry(generatedInvite.expires_at) }}</p>
-            <p class="help-text">
-              Use this code with the edge apparatus registration command or web UI
-            </p>
-          </div>
-
-          <div class="modal-actions">
-            <button class="btn btn-secondary" @click="copyInviteCode">📋 Copy Code</button>
-            <button class="btn btn-primary" @click="closeInviteModal">Done</button>
-          </div>
+        <div class="invite-code-display bg-base-200 rounded-box">
+          <code class="large-code">{{ generatedInvite.device_code }}</code>
         </div>
 
-        <div v-else>
-          <div class="modal-body">
-            <p>Generate a new device invite code for registering an edge apparatus.</p>
-            <p class="help-text">The code will be valid for 24 hours.</p>
-          </div>
-
-          <div class="modal-actions">
-            <button class="btn btn-secondary" @click="closeInviteModal">Cancel</button>
-            <button :disabled="generating" class="btn btn-primary" @click="generateInvite">
-              {{ generating ? 'Generating...' : 'Generate Invite' }}
-            </button>
-          </div>
+        <div class="invite-details">
+          <p><strong>Expires:</strong> {{ formatExpiry(generatedInvite.expires_at) }}</p>
+          <p class="help-text text-base-content/70">
+            Use this code with the edge apparatus registration command or web UI
+          </p>
         </div>
       </div>
-    </div>
+
+      <div v-else>
+        <p>Generate a new device invite code for registering an edge apparatus.</p>
+        <p class="help-text text-base-content/70">The code will be valid for 24 hours.</p>
+      </div>
+
+      <template #footer>
+        <template v-if="generatedInvite">
+          <button class="btn btn-secondary" @click="copyInviteCode">📋 Copy Code</button>
+          <button class="btn btn-primary" @click="closeInviteModal">Done</button>
+        </template>
+        <template v-else>
+          <button class="btn btn-secondary" @click="closeInviteModal">Cancel</button>
+          <button :disabled="generating" class="btn btn-primary" @click="generateInvite">
+            {{ generating ? 'Generating...' : 'Generate Invite' }}
+          </button>
+        </template>
+      </template>
+    </ModalShell>
 
     <!-- Rename Modal -->
-    <div v-if="renameModal.show" class="modal-overlay" @click="closeRenameModal">
-      <div class="modal-content" @click.stop>
-        <div class="modal-header">
-          <h3>Rename Device</h3>
-          <button class="close-btn" @click="closeRenameModal">✕</button>
-        </div>
+    <ModalShell v-if="renameModal.show" title="Rename Device" size="sm" @close="closeRenameModal">
+      <label for="device-name">Device Name</label>
+      <input
+        id="device-name"
+        v-model="renameModal.newName"
+        type="text"
+        class="form-input input input-bordered w-full mt-2"
+        placeholder="Enter new device name"
+        @keyup.enter="submitRename"
+      />
 
-        <div class="modal-body">
-          <label for="device-name">Device Name</label>
-          <input
-            id="device-name"
-            v-model="renameModal.newName"
-            type="text"
-            class="form-input"
-            placeholder="Enter new device name"
-            @keyup.enter="submitRename"
-          />
-        </div>
-
-        <div class="modal-actions">
-          <button class="btn btn-secondary" @click="closeRenameModal">Cancel</button>
-          <button
-            :disabled="!renameModal.newName || renaming"
-            class="btn btn-primary"
-            @click="submitRename"
-          >
-            {{ renaming ? 'Renaming...' : 'Rename' }}
-          </button>
-        </div>
-      </div>
-    </div>
+      <template #footer>
+        <button class="btn btn-secondary" @click="closeRenameModal">Cancel</button>
+        <button
+          :disabled="!renameModal.newName || renaming"
+          class="btn btn-primary"
+          @click="submitRename"
+        >
+          {{ renaming ? 'Renaming...' : 'Rename' }}
+        </button>
+      </template>
+    </ModalShell>
 
     <!-- Delete Confirmation Modal -->
-    <div v-if="deleteModal.show" class="modal-overlay" @click="closeDeleteModal">
-      <div class="modal-content" @click.stop>
-        <div class="modal-header">
-          <h3>Delete Device</h3>
-          <button class="close-btn" @click="closeDeleteModal">✕</button>
-        </div>
-
-        <div class="modal-body">
-          <div class="warning-box">
-            <span class="warning-icon">⚠️</span>
-            <div>
-              <p>
-                <strong>Are you sure you want to delete "{{ deleteModal.device?.name }}"?</strong>
-              </p>
-              <p>The device will be disconnected and will need to be re-registered to reconnect.</p>
-            </div>
-          </div>
-        </div>
-
-        <div class="modal-actions">
-          <button class="btn btn-secondary" @click="closeDeleteModal">Cancel</button>
-          <button :disabled="deleting" class="btn btn-danger" @click="submitDelete">
-            {{ deleting ? 'Deleting...' : 'Delete Device' }}
-          </button>
+    <ModalShell v-if="deleteModal.show" title="Delete Device" size="sm" @close="closeDeleteModal">
+      <div class="warning-box rounded bg-warning/10 border-l-4 border-l-warning">
+        <span class="warning-icon">⚠️</span>
+        <div>
+          <p>
+            <strong>Are you sure you want to delete "{{ deleteModal.device?.name }}"?</strong>
+          </p>
+          <p>The device will be disconnected and will need to be re-registered to reconnect.</p>
         </div>
       </div>
-    </div>
+
+      <template #footer>
+        <button class="btn btn-secondary" @click="closeDeleteModal">Cancel</button>
+        <button :disabled="deleting" class="btn btn-error" @click="submitDelete">
+          {{ deleting ? 'Deleting...' : 'Delete Device' }}
+        </button>
+      </template>
+    </ModalShell>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, onMounted } from 'vue'
 import { apiClient } from '@/utils/api'
+import ModalShell from './ModalShell.vue'
 
 // Type definitions
 interface Device {
@@ -523,7 +501,7 @@ h2 {
   display: flex;
   gap: 10px;
   margin-bottom: 30px;
-  border-bottom: 2px solid var(--fallback-b3, oklch(var(--b3) / 1));
+  @apply border-b-2 border-b-base-300;
 }
 
 .tab {
@@ -533,79 +511,27 @@ h2 {
   border-bottom: 3px solid transparent;
   cursor: pointer;
   font-size: 16px;
-  color: #666;
   transition: all 0.2s;
+  @apply text-base-content/70;
 }
 
 .tab:hover {
-  color: #333;
+  @apply text-base-content;
 }
 
 .tab.active {
-  color: #2196f3;
-  border-bottom-color: #2196f3;
+  @apply text-primary border-b-primary;
 }
 
 .icon {
   margin-right: 8px;
 }
 
-.btn {
-  padding: 10px 20px;
-  border: none;
-  border-radius: 6px;
-  cursor: pointer;
-  font-size: 14px;
-  font-weight: 500;
-  transition: all 0.2s;
-}
-
-.btn-primary {
-  background: #2196f3;
-  color: white;
-}
-
-.btn-primary:hover:not(:disabled) {
-  background: #1976d2;
-}
-
-.btn-secondary {
-  background: #757575;
-  color: white;
-}
-
-.btn-secondary:hover:not(:disabled) {
-  background: #616161;
-}
-
-.btn-danger {
-  background: #f44336;
-  color: white;
-}
-
-.btn-danger:hover:not(:disabled) {
-  background: #d32f2f;
-}
-
-.btn-small {
-  padding: 6px 12px;
-  font-size: 13px;
-}
-
-.btn:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.loading,
+.loading-state,
 .error {
   text-align: center;
   padding: 40px;
   font-size: 16px;
-}
-
-.error {
-  color: #f44336;
 }
 
 .devices-grid {
@@ -615,19 +541,18 @@ h2 {
 }
 
 .device-card {
-  background: var(--fallback-b1, oklch(var(--b1) / 1));
-  border: 2px solid var(--fallback-b3, oklch(var(--b3) / 1));
   border-radius: 8px;
   padding: 20px;
   transition: all 0.2s;
+  @apply bg-base-100 border-2 border-base-300;
 }
 
 .device-card.online {
-  border-color: #4caf50;
+  @apply border-success;
 }
 
 .device-card:hover {
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+  @apply shadow-md;
 }
 
 .device-header {
@@ -647,12 +572,12 @@ h2 {
   width: 10px;
   height: 10px;
   border-radius: 50%;
-  background: #9e9e9e;
+  @apply bg-neutral;
 }
 
 .status-dot.online {
-  background: #4caf50;
   animation: pulse 2s infinite;
+  @apply bg-success;
 }
 
 @keyframes pulse {
@@ -667,22 +592,11 @@ h2 {
 
 .status-text {
   font-size: 13px;
-  color: #666;
-}
-
-.device-kind-badge {
-  background: #e3f2fd;
-  color: #1976d2;
-  padding: 4px 8px;
-  border-radius: 4px;
-  font-size: 12px;
-  font-weight: 500;
 }
 
 .device-name {
   margin: 0 0 16px;
   font-size: 20px;
-  color: #333;
 }
 
 .device-details {
@@ -697,11 +611,10 @@ h2 {
 }
 
 .detail-row .label {
-  color: #666;
+  @apply text-base-content/70;
 }
 
 .detail-row .value {
-  color: #333;
   font-weight: 500;
 }
 
@@ -713,28 +626,27 @@ h2 {
 .invites-table {
   width: 100%;
   border-collapse: collapse;
-  background: var(--fallback-b1, oklch(var(--b1) / 1));
+  @apply bg-base-100;
 }
 
 .invites-table th,
 .invites-table td {
   padding: 12px;
   text-align: left;
-  border-bottom: 1px solid var(--fallback-b3, oklch(var(--b3) / 1));
+  @apply border-b border-b-base-300;
 }
 
 .invites-table th {
-  background: var(--fallback-b2, oklch(var(--b2) / 1));
   font-weight: 600;
-  color: #666;
+  @apply bg-base-200 text-base-content/70;
 }
 
 .device-code {
-  background: var(--fallback-b2, oklch(var(--b2) / 1));
   padding: 4px 8px;
   border-radius: 4px;
   font-family: monospace;
   font-size: 14px;
+  @apply bg-base-200;
 }
 
 .large-code {
@@ -749,25 +661,23 @@ h2 {
   font-weight: 500;
 }
 
+/* An invite's state, in the theme's status colours. The class is
+   getInviteStatus's. */
 .status-badge.active {
-  background: #e8f5e9;
-  color: #2e7d32;
+  @apply bg-success text-success-content;
 }
 
 .status-badge.used {
-  background: #e3f2fd;
-  color: #1565c0;
+  @apply bg-info text-info-content;
 }
 
 .status-badge.expired {
-  background: #ffebee;
-  color: #c62828;
+  @apply bg-error text-error-content;
 }
 
 .empty-state {
   text-align: center;
   padding: 60px 20px;
-  color: #666;
 }
 
 .empty-icon {
@@ -775,88 +685,7 @@ h2 {
   margin-bottom: 16px;
 }
 
-.modal-overlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0, 0, 0, 0.5);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 1000;
-}
-
-.modal-content {
-  background: var(--fallback-b1, oklch(var(--b1) / 1));
-  border-radius: 8px;
-  width: 90%;
-  max-width: 500px;
-  max-height: 90vh;
-  overflow-y: auto;
-}
-
-.modal-header {
-  padding: 20px;
-  border-bottom: 1px solid var(--fallback-b3, oklch(var(--b3) / 1));
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.modal-header h3 {
-  margin: 0;
-  font-size: 20px;
-}
-
-.close-btn {
-  background: none;
-  border: none;
-  font-size: 24px;
-  cursor: pointer;
-  color: #666;
-  padding: 0;
-  width: 32px;
-  height: 32px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 4px;
-}
-
-.close-btn:hover {
-  background: var(--fallback-b2, oklch(var(--b2) / 1));
-}
-
-.modal-body {
-  padding: 20px;
-}
-
-.modal-actions {
-  padding: 20px;
-  border-top: 1px solid var(--fallback-b3, oklch(var(--b3) / 1));
-  display: flex;
-  gap: 10px;
-  justify-content: flex-end;
-}
-
-.form-input {
-  width: 100%;
-  padding: 10px;
-  border: 1px solid var(--fallback-b3, oklch(var(--b3) / 1));
-  border-radius: 4px;
-  font-size: 14px;
-  margin-top: 8px;
-}
-
-.form-input:focus {
-  outline: none;
-  border-color: #2196f3;
-}
-
 .generated-invite {
-  padding: 20px;
   text-align: center;
 }
 
@@ -872,12 +701,9 @@ h2 {
 .invite-success h4 {
   margin: 0;
   font-size: 20px;
-  color: #4caf50;
 }
 
 .invite-code-display {
-  background: var(--fallback-b2, oklch(var(--b2) / 1));
-  border-radius: 8px;
   padding: 20px;
   margin: 20px 0;
 }
@@ -887,7 +713,6 @@ h2 {
 }
 
 .help-text {
-  color: #666;
   font-size: 14px;
   margin-top: 8px;
 }
@@ -896,9 +721,6 @@ h2 {
   display: flex;
   gap: 12px;
   padding: 16px;
-  background: #fff3e0;
-  border-left: 4px solid #ff9800;
-  border-radius: 4px;
 }
 
 .warning-icon {

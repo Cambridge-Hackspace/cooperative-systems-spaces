@@ -31,6 +31,13 @@
       <div class="modal-body p-6">
         <slot />
       </div>
+
+      <div
+        v-if="$slots.footer"
+        class="modal-footer flex justify-end gap-4 px-6 py-4 border-t border-base-300 bg-base-200"
+      >
+        <slot name="footer" />
+      </div>
     </div>
   </div>
 </template>
@@ -38,8 +45,9 @@
 <script setup lang="ts">
 // The frame every page-owned modal shares: a scrim that closes on a click
 // outside, a panel on the theme's base colours, a titled header with a close
-// button, and a body. The modals bring only what is theirs to say, so the
-// theme -- not each modal -- decides what a modal looks like (#305).
+// button, a body, and a footer for whoever passes one. The modals bring only
+// what is theirs to say, so the theme -- not each modal -- decides what a
+// modal looks like (#305).
 import { useId } from 'vue'
 
 // Whole class names, so Tailwind's scan finds each one.

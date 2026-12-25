@@ -75,7 +75,7 @@ export const KINDS: Record<string, RegExp> = {
     'g'
   ),
   named: new RegExp(
-    `(?:^|[\\s;{"'])(?:color|background|background-color|border|border-color|border-[a-z]+-color|outline|outline-color|fill|stroke|box-shadow|text-shadow)\\s*:[^;"'}\\n]*?(?<![\\w-])(?:${NAMED})(?![\\w-])`,
+    `(?:^|[\\s;{"'])(?:color|background|background-color|border(?:-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?)?(?:-color)?|outline|outline-color|column-rule(?:-color)?|text-decoration(?:-color)?|caret-color|accent-color|fill|stroke|box-shadow|text-shadow)\\s*:[^;"'}\\n]*?(?<![\\w-])(?:${NAMED})(?![\\w-])`,
     'gi'
   ),
 }
@@ -92,18 +92,7 @@ export function colourLiterals(src: string): string[] {
 
 // prettier-ignore
 const BUDGET: Record<string, number> = {
-  'src/components/DeviceManagement.vue': 52,
-  'src/components/FacilityGraph.vue': 14,
-  'src/components/PageNavigation.vue': 9,
-  'src/components/PageViewer.vue': 23,
-  'src/components/SiteIndexContent.vue': 15,
-  'src/components/ToolCreateModal.vue': 12,
-  'src/components/ToolEditModal.vue': 12,
-  'src/components/ToolEventHistory.vue': 28,
   'src/components/ToolTrainingCard.vue': 68,
-  'src/components/ToolTrainingModal.vue': 83,
-  'src/components/ToolTrainingSetupModal.vue': 27,
-  'src/components/TrainingProgressModal.vue': 59,
 }
 
 function counts(): Record<string, number> {
@@ -133,6 +122,24 @@ describe('the check can see what it is for', () => {
       ).toBe(true)
     })
   }
+
+  it('finds a named colour in a side shorthand, and in the other colour properties', () => {
+    // `border-left: 4px solid red` passed the first version, which knew the
+    // `border` shorthand and `border-*-color` but not a side's shorthand.
+    for (const css of [
+      '.a { border-left: 4px solid red; }',
+      '.a { border-block-end: 1px dashed black; }',
+      '.a { border-top-color: white; }',
+      '.a { text-decoration: underline wavy red; }',
+      '.a { column-rule: 1px solid gray; }',
+      '.a { caret-color: blue; }',
+      '.a { accent-color: green; }',
+    ]) {
+      expect(colourLiterals(css), css).toHaveLength(1)
+    }
+    // And a side's width or style alone is not a colour.
+    expect(colourLiterals('.a { border-left: 4px solid; border-top-width: 2px; }')).toEqual([])
+  })
 
   it('finds the short hex, the alpha hex and an opacity-suffixed palette class', () => {
     expect(colourLiterals('a { color: #fff; } b { color: #ffffff80; }')).toEqual([

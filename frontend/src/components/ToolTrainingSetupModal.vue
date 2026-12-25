@@ -1,283 +1,303 @@
 <template>
-  <div class="modal-overlay" @click="closeModal">
-    <div class="modal-content bg-base-100 text-base-content" @click.stop>
-      <div class="modal-header bg-gradient-to-br from-primary via-secondary to-primary">
-        <div>
-          <h3 class="font">Set Up Training for {{ tool.name }}</h3>
-          <p class="subtitle font-bold">Create a comprehensive training program for this tool</p>
+  <ModalShell
+    :title="`Set Up Training for ${tool.name}`"
+    subtitle="Create a comprehensive training program for this tool"
+    size="lg"
+    @close="closeModal"
+  >
+    <div class="setup-body">
+      <!-- Step 1: Training Overview -->
+      <div v-if="currentStep === 1" class="setup-step">
+        <h4>Step 1: Training Overview</h4>
+        <p>
+          Let's set up the training requirements for <strong>{{ tool.name }}</strong
+          >. This will determine who can access this tool and what they need to learn.
+        </p>
+
+        <div class="form-group">
+          <label class="checkbox-label">
+            <input
+              v-model="trainingConfig.requiresTraining"
+              type="checkbox"
+              class="checkbox checkbox-sm"
+            />
+            <span class="checkbox-text">&nbsp; This tool requires training before use</span>
+          </label>
+          <div class="help-text text-accent">
+            If checked, users will need to complete training steps before they can access this tool.
+          </div>
         </div>
-        <button class="close-btn" @click="closeModal">&times;</button>
+
+        <div v-if="trainingConfig.requiresTraining" class="training-explanation">
+          <div class="info-box bg-secondary text-secondary-content">
+            <h5 class="font-bold">What happens when training is required?</h5>
+            <ul>
+              <li>Tool will show as "Training Required" for untrained users</li>
+              <li>Users must complete all training steps to access the tool</li>
+              <li>
+                Training can include safety orientation, skill assessments, and certifications
+              </li>
+              <li>Instructors can track progress and issue certifications</li>
+            </ul>
+          </div>
+        </div>
       </div>
 
-      <div class="modal-body">
-        <!-- Step 1: Training Overview -->
-        <div v-if="currentStep === 1" class="setup-step">
-          <h4>Step 1: Training Overview</h4>
-          <p>
-            Let's set up the training requirements for <strong>{{ tool.name }}</strong
-            >. This will determine who can access this tool and what they need to learn.
-          </p>
+      <!-- Step 2: Training Steps Configuration -->
+      <div v-if="currentStep === 2" class="setup-step">
+        <h4>Step 2: Configure Training Steps</h4>
+        <p>Define the training steps users must complete. Steps will be completed in order.</p>
 
-          <div class="form-group">
-            <label class="checkbox-label">
-              <input v-model="trainingConfig.requiresTraining" type="checkbox" class="checkbox" />
-              <span class="checkbox-text text-secondary"
-                >&nbsp; This tool requires training before use</span
+        <div class="training-steps-config">
+          <div
+            v-for="(step, index) in trainingConfig.steps"
+            :key="index"
+            class="step-config border border-base-300 rounded-box"
+          >
+            <div class="step-header">
+              <h5>Step {{ index + 1 }}</h5>
+              <button
+                v-if="trainingConfig.steps.length > 1"
+                class="btn btn-sm btn-error"
+                @click="removeStep(index)"
               >
-            </label>
-            <div class="help-text text-accent">
-              If checked, users will need to complete training steps before they can access this
-              tool.
+                Remove
+              </button>
             </div>
-          </div>
 
-          <div v-if="trainingConfig.requiresTraining" class="training-explanation">
-            <div class="info-box bg-secondary text-secondary-content">
-              <h5 class="font-bold">What happens when training is required?</h5>
-              <ul>
-                <li>Tool will show as "Training Required" for untrained users</li>
-                <li>Users must complete all training steps to access the tool</li>
-                <li>
-                  Training can include safety orientation, skill assessments, and certifications
-                </li>
-                <li>Instructors can track progress and issue certifications</li>
-              </ul>
-            </div>
-          </div>
-        </div>
-
-        <!-- Step 2: Training Steps Configuration -->
-        <div v-if="currentStep === 2" class="setup-step">
-          <h4>Step 2: Configure Training Steps</h4>
-          <p>Define the training steps users must complete. Steps will be completed in order.</p>
-
-          <div class="training-steps-config">
-            <div v-for="(step, index) in trainingConfig.steps" :key="index" class="step-config">
-              <div class="step-header">
-                <h5>Step {{ index + 1 }}</h5>
-                <button
-                  v-if="trainingConfig.steps.length > 1"
-                  class="btn btn-sm btn-danger"
-                  @click="removeStep(index)"
-                >
-                  Remove
-                </button>
+            <div class="step-form">
+              <div class="form-group">
+                <label>Step Title:</label>
+                <input
+                  v-model="step.step_name"
+                  type="text"
+                  class="input input-bordered input-sm w-full"
+                  :placeholder="`e.g., ${getStepTitleSuggestion(index)}`"
+                  required
+                />
               </div>
 
-              <div class="step-form">
+              <div class="form-group">
+                <label>Description:</label>
+                <textarea
+                  v-model="step.description"
+                  class="input input-bordered input-sm w-full"
+                  rows="2"
+                  :placeholder="getStepDescriptionSuggestion(index)"
+                  required
+                ></textarea>
+              </div>
+
+              <div class="form-row">
                 <div class="form-group">
-                  <label>Step Title:</label>
+                  <label>Assessment Type:</label>
+                  <select
+                    v-model="step.assessment_type"
+                    class="select select-bordered select-sm w-full"
+                  >
+                    <option value="observation_only">Observation Only</option>
+                    <option value="practical">Practical Test</option>
+                    <option value="written">Written Test</option>
+                    <option value="both">Practical + Written</option>
+                  </select>
+                </div>
+
+                <div v-if="step.assessment_type !== 'observation_only'" class="form-group">
+                  <label>Passing Score (%):</label>
                   <input
-                    v-model="step.step_name"
-                    type="text"
-                    class="form-control input"
-                    :placeholder="`e.g., ${getStepTitleSuggestion(index)}`"
-                    required
+                    v-model.number="step.passing_score"
+                    type="number"
+                    class="input input-bordered input-sm w-full"
+                    min="1"
+                    max="100"
+                    placeholder="80"
+                  />
+                </div>
+              </div>
+
+              <div class="form-row">
+                <div class="form-group">
+                  <label>Certification Expires After (days):</label>
+                  <input
+                    v-model.number="step.expires_after_days"
+                    type="number"
+                    class="input input-bordered input-sm w-full"
+                    min="1"
+                    placeholder="365 (leave blank for no expiration)"
                   />
                 </div>
 
                 <div class="form-group">
-                  <label>Description:</label>
-                  <textarea
-                    v-model="step.description"
-                    class="form-control input"
-                    rows="2"
-                    :placeholder="getStepDescriptionSuggestion(index)"
-                    required
-                  ></textarea>
-                </div>
-
-                <div class="form-row">
-                  <div class="form-group">
-                    <label>Assessment Type:</label>
-                    <select v-model="step.assessment_type" class="form-control select">
-                      <option value="observation_only">Observation Only</option>
-                      <option value="practical">Practical Test</option>
-                      <option value="written">Written Test</option>
-                      <option value="both">Practical + Written</option>
-                    </select>
-                  </div>
-
-                  <div v-if="step.assessment_type !== 'observation_only'" class="form-group">
-                    <label>Passing Score (%):</label>
-                    <input
-                      v-model.number="step.passing_score"
-                      type="number"
-                      class="form-control input"
-                      min="1"
-                      max="100"
-                      placeholder="80"
-                    />
-                  </div>
-                </div>
-
-                <div class="form-row">
-                  <div class="form-group">
-                    <label>Certification Expires After (days):</label>
-                    <input
-                      v-model.number="step.expires_after_days"
-                      type="number"
-                      class="form-control input"
-                      min="1"
-                      placeholder="365 (leave blank for no expiration)"
-                    />
-                  </div>
-
-                  <div class="form-group">
-                    <label class="checkbox-label">
-                      <input v-model="step.is_active" type="checkbox" class="checkbox" />
-                      <span class="checkbox-text">Active</span>
-                    </label>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <button class="btn btn-secondary" @click="addStep">+ Add Another Step</button>
-          </div>
-        </div>
-
-        <!-- Step 3: Prerequisites Setup -->
-        <div v-if="currentStep === 3" class="setup-step">
-          <h4>Step 3: Prerequisites (Optional)</h4>
-          <p>Set up dependencies between training steps if needed.</p>
-
-          <div v-if="trainingConfig.steps.length < 2" class="info-message">
-            <p>
-              Prerequisites are only available when you have multiple training steps. Each step can
-              require previous steps to be completed first.
-            </p>
-          </div>
-
-          <div v-else class="prerequisites-config">
-            <div
-              v-for="(step, stepIndex) in trainingConfig.steps.slice(1)"
-              :key="stepIndex + 1"
-              class="prerequisite-config"
-            >
-              <h5>{{ step.step_name }} (Step {{ stepIndex + 2 }})</h5>
-              <div class="form-group">
-                <label>Required Prerequisites:</label>
-                <div class="checkbox-group">
-                  <label
-                    v-for="(prereqStep, prereqIndex) in trainingConfig.steps.slice(
-                      0,
-                      stepIndex + 1
-                    )"
-                    :key="prereqIndex"
-                    class="checkbox-label"
-                  >
-                    <input
-                      v-model="step.prerequisites"
-                      type="checkbox"
-                      :value="prereqIndex"
-                      class="checkbox"
-                    />
-                    <span class="checkbox-text">
-                      Step {{ prereqIndex + 1 }}: {{ prereqStep.step_name }}
-                    </span>
+                  <label class="checkbox-label">
+                    <input v-model="step.is_active" type="checkbox" class="checkbox checkbox-sm" />
+                    <span class="checkbox-text">Active</span>
                   </label>
                 </div>
               </div>
             </div>
           </div>
+
+          <button class="btn btn-secondary" @click="addStep">+ Add Another Step</button>
+        </div>
+      </div>
+
+      <!-- Step 3: Prerequisites Setup -->
+      <div v-if="currentStep === 3" class="setup-step">
+        <h4>Step 3: Prerequisites (Optional)</h4>
+        <p>Set up dependencies between training steps if needed.</p>
+
+        <div
+          v-if="trainingConfig.steps.length < 2"
+          class="info-message rounded-box border border-warning/40 bg-warning/10 p-4"
+        >
+          <p>
+            Prerequisites are only available when you have multiple training steps. Each step can
+            require previous steps to be completed first.
+          </p>
         </div>
 
-        <!-- Step 4: Review and Confirm -->
-        <div v-if="currentStep === 4" class="setup-step">
-          <h4>Step 4: Review Training Setup</h4>
-          <p>Review your training configuration before creating the training steps.</p>
-
-          <div class="review-section bg-secondary text-secondary-content">
-            <div class="review-item"><strong>Tool:</strong> {{ tool.name }}</div>
-            <div class="review-item">
-              <strong>Requires Training:</strong>
-              <span :class="trainingConfig.requiresTraining ? 'text-success' : 'text-muted'">
-                {{ trainingConfig.requiresTraining ? 'Yes' : 'No' }}
-              </span>
+        <div v-else class="prerequisites-config">
+          <div
+            v-for="(step, stepIndex) in trainingConfig.steps.slice(1)"
+            :key="stepIndex + 1"
+            class="prerequisite-config border border-base-300 rounded-box"
+          >
+            <h5>{{ step.step_name }} (Step {{ stepIndex + 2 }})</h5>
+            <div class="form-group">
+              <label>Required Prerequisites:</label>
+              <div class="checkbox-group">
+                <label
+                  v-for="(prereqStep, prereqIndex) in trainingConfig.steps.slice(0, stepIndex + 1)"
+                  :key="prereqIndex"
+                  class="checkbox-label"
+                >
+                  <input
+                    v-model="step.prerequisites"
+                    type="checkbox"
+                    :value="prereqIndex"
+                    class="checkbox"
+                  />
+                  <span class="checkbox-text">
+                    Step {{ prereqIndex + 1 }}: {{ prereqStep.step_name }}
+                  </span>
+                </label>
+              </div>
             </div>
+          </div>
+        </div>
+      </div>
 
-            <div v-if="trainingConfig.requiresTraining" class="review-item">
-              <strong>Training Steps:</strong>
-              <div class="steps-review">
-                <div v-for="(step, index) in trainingConfig.steps" :key="index" class="step-review">
-                  <div class="step-title">Step {{ index + 1 }}: {{ step.step_name }}</div>
-                  <div class="step-details">
-                    <div>{{ step.description }}</div>
-                    <div class="step-meta">
-                      <span>{{ formatAssessmentType(step.assessment_type) }}</span>
-                      <span v-if="step.passing_score">• {{ step.passing_score }}% required</span>
-                      <span v-if="step.expires_after_days"
-                        >• Expires in {{ step.expires_after_days }} days</span
-                      >
-                      <span :class="step.is_active ? 'text-success' : 'text-muted'">
-                        • {{ step.is_active ? 'Active' : 'Inactive' }}
-                      </span>
-                    </div>
-                    <div
-                      v-if="step.prerequisites && step.prerequisites.length > 0"
-                      class="prerequisites-info"
+      <!-- Step 4: Review and Confirm -->
+      <div v-if="currentStep === 4" class="setup-step">
+        <h4>Step 4: Review Training Setup</h4>
+        <p>Review your training configuration before creating the training steps.</p>
+
+        <div class="review-section bg-secondary text-secondary-content">
+          <div class="review-item border-b border-secondary-content/20">
+            <strong>Tool:</strong> {{ tool.name }}
+          </div>
+          <div class="review-item border-b border-secondary-content/20">
+            <strong>Requires Training:</strong>
+            <span
+              :class="trainingConfig.requiresTraining ? 'text-success' : 'text-base-content/70'"
+            >
+              {{ trainingConfig.requiresTraining ? 'Yes' : 'No' }}
+            </span>
+          </div>
+
+          <div
+            v-if="trainingConfig.requiresTraining"
+            class="review-item border-b border-secondary-content/20"
+          >
+            <strong>Training Steps:</strong>
+            <div class="steps-review">
+              <div
+                v-for="(step, index) in trainingConfig.steps"
+                :key="index"
+                class="step-review border border-secondary-content/20 rounded-box"
+              >
+                <div class="step-title">Step {{ index + 1 }}: {{ step.step_name }}</div>
+                <div class="step-details">
+                  <div>{{ step.description }}</div>
+                  <div class="step-meta">
+                    <span>{{ formatAssessmentType(step.assessment_type) }}</span>
+                    <span v-if="step.passing_score">• {{ step.passing_score }}% required</span>
+                    <span v-if="step.expires_after_days"
+                      >• Expires in {{ step.expires_after_days }} days</span
                     >
-                      Prerequisites:
-                      <span v-for="(prereqIndex, i) in step.prerequisites" :key="prereqIndex">
-                        Step {{ prereqIndex + 1
-                        }}{{ i < step.prerequisites.length - 1 ? ', ' : '' }}
-                      </span>
-                    </div>
+                    <span :class="step.is_active ? 'text-success' : 'text-base-content/70'">
+                      • {{ step.is_active ? 'Active' : 'Inactive' }}
+                    </span>
+                  </div>
+                  <div
+                    v-if="step.prerequisites && step.prerequisites.length > 0"
+                    class="prerequisites-info"
+                  >
+                    Prerequisites:
+                    <span v-for="(prereqIndex, i) in step.prerequisites" :key="prereqIndex">
+                      Step {{ prereqIndex + 1 }}{{ i < step.prerequisites.length - 1 ? ', ' : '' }}
+                    </span>
                   </div>
                 </div>
               </div>
             </div>
           </div>
         </div>
+      </div>
 
-        <div v-if="error" class="error-message">
-          {{ error }}
+      <div v-if="error" class="error-message alert alert-error mt-4" role="alert">
+        {{ error }}
+      </div>
+
+      <!-- Navigation -->
+      <div class="modal-footer border-t border-base-300">
+        <div class="step-indicator">
+          <span
+            v-for="step in totalSteps"
+            :key="step"
+            class="step-dot h-3 w-3 rounded-full transition-colors"
+            :class="
+              step === currentStep
+                ? 'active bg-primary'
+                : step < currentStep
+                  ? 'completed bg-success'
+                  : 'bg-base-300'
+            "
+          ></span>
         </div>
 
-        <!-- Navigation -->
-        <div class="modal-footer">
-          <div class="step-indicator">
-            <span
-              v-for="step in totalSteps"
-              :key="step"
-              class="step-dot"
-              :class="{ active: step === currentStep, completed: step < currentStep }"
-            ></span>
-          </div>
+        <div class="navigation-buttons">
+          <button v-if="currentStep > 1" class="btn btn-ghost" @click="previousStep">
+            Previous
+          </button>
 
-          <div class="navigation-buttons">
-            <button v-if="currentStep > 1" class="btn btn-secondary" @click="previousStep">
-              Previous
-            </button>
+          <button class="btn btn-outline" @click="closeModal">Cancel</button>
 
-            <button class="btn btn-outline" @click="closeModal">Cancel</button>
+          <button
+            v-if="currentStep < totalSteps"
+            class="btn btn-primary"
+            :disabled="!canProceedToNextStep"
+            @click="nextStep"
+          >
+            Next
+          </button>
 
-            <button
-              v-if="currentStep < totalSteps"
-              class="btn btn-primary"
-              :disabled="!canProceedToNextStep"
-              @click="nextStep"
-            >
-              Next
-            </button>
-
-            <button
-              v-if="currentStep === totalSteps"
-              class="btn btn-success"
-              :disabled="loading || !canCreateSetup"
-              @click="createTrainingSetup"
-            >
-              {{ loading ? 'Creating...' : 'Create Training Setup' }}
-            </button>
-          </div>
+          <button
+            v-if="currentStep === totalSteps"
+            class="btn btn-success"
+            :disabled="loading || !canCreateSetup"
+            @click="createTrainingSetup"
+          >
+            {{ loading ? 'Creating...' : 'Create Training Setup' }}
+          </button>
         </div>
       </div>
     </div>
-  </div>
+  </ModalShell>
 </template>
 
 <script setup lang="ts">
+import ModalShell from './ModalShell.vue'
 import { computed, reactive, ref } from 'vue'
 import { toolsApi, trainingApi } from '../utils/api'
 import { AssessmentType, CreateTrainingStepRequest, Tool } from '../types'
@@ -505,66 +525,7 @@ const createTrainingSetup = async () => {
 </script>
 
 <style scoped>
-.modal-overlay {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0, 0, 0, 0.5);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 1000;
-}
-
-.modal-content {
-  border-radius: 8px;
-  max-width: 800px;
-  width: 90%;
-  max-height: 90vh;
-  overflow-y: auto;
-}
-
-.modal-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  padding: 1.5rem;
-  border-bottom: 1px solid #e1e5e9;
-}
-
-.modal-header h3 {
-  margin: 0 0 0.25rem 0;
-  font-size: 1.5rem;
-}
-
-.subtitle {
-  margin: 0;
-  font-size: 0.9rem;
-}
-
-.close-btn {
-  background: none;
-  border: none;
-  font-size: 1.5rem;
-  cursor: pointer;
-  color: #6c757d;
-  padding: 0;
-  width: 30px;
-  height: 30px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.close-btn:hover {
-  color: #2c3e50;
-}
-
-.modal-body {
-  padding: 1.5rem;
+.setup-body {
   min-height: 400px;
 }
 
@@ -595,34 +556,12 @@ const createTrainingSetup = async () => {
   font-weight: 500;
 }
 
-.checkbox-label {
+.form-group .checkbox-label {
   display: flex;
   align-items: center;
   gap: 0.5rem;
   cursor: pointer;
   font-weight: normal;
-}
-
-.checkbox {
-  width: 18px;
-  height: 18px;
-}
-
-.checkbox-text {
-}
-
-.form-control {
-  width: 100%;
-  padding: 0.5rem;
-  border: 1px solid #ced4da;
-  border-radius: 4px;
-  font-size: 0.9rem;
-}
-
-.form-control:focus {
-  outline: none;
-  border-color: #007bff;
-  box-shadow: 0 0 0 2px rgba(0, 123, 255, 0.25);
 }
 
 .help-text {
@@ -635,19 +574,16 @@ const createTrainingSetup = async () => {
 }
 
 .info-box {
-  border: 1px solid #bee5eb;
   border-radius: 4px;
   padding: 1rem;
 }
 
 .info-box h5 {
   margin: 0 0 0.5rem 0;
-  color: #0c5460;
 }
 
 .info-box ul {
   margin: 0;
-  color: #0c5460;
 }
 
 .training-steps-config {
@@ -657,8 +593,6 @@ const createTrainingSetup = async () => {
 }
 
 .step-config {
-  border: 1px solid #e1e5e9;
-  border-radius: 6px;
   padding: 1rem;
 }
 
@@ -671,7 +605,6 @@ const createTrainingSetup = async () => {
 
 .step-header h5 {
   margin: 0;
-  //color: #2c3e50;
 }
 
 .step-form {
@@ -686,14 +619,6 @@ const createTrainingSetup = async () => {
   gap: 0.5rem;
 }
 
-.info-message {
-  background: #fff3cd;
-  border: 1px solid #ffeaa7;
-  border-radius: 4px;
-  padding: 1rem;
-  color: #856404;
-}
-
 .prerequisites-config {
   display: flex;
   flex-direction: column;
@@ -701,8 +626,6 @@ const createTrainingSetup = async () => {
 }
 
 .prerequisite-config {
-  border: 1px solid #e1e5e9;
-  border-radius: 6px;
   padding: 1rem;
 }
 
@@ -718,7 +641,6 @@ const createTrainingSetup = async () => {
 .review-item {
   margin-bottom: 1rem;
   padding-bottom: 1rem;
-  border-bottom: 1px solid #e1e5e9;
 }
 
 .review-item:last-child {
@@ -732,8 +654,6 @@ const createTrainingSetup = async () => {
 }
 
 .step-review {
-  border: 1px solid #e1e5e9;
-  border-radius: 4px;
   padding: 1rem;
   margin-bottom: 0.5rem;
 }
@@ -744,7 +664,6 @@ const createTrainingSetup = async () => {
 }
 
 .step-details {
-  //color: #6c757d;
   font-size: 0.9rem;
 }
 
@@ -758,15 +677,6 @@ const createTrainingSetup = async () => {
 .prerequisites-info {
   margin-top: 0.5rem;
   font-size: 0.85rem;
-  color: #007bff;
-}
-
-.text-success {
-  color: #28a745 !important;
-}
-
-.text-muted {
-  color: #6c757d !important;
 }
 
 .modal-footer {
@@ -774,7 +684,6 @@ const createTrainingSetup = async () => {
   justify-content: space-between;
   align-items: center;
   padding-top: 1rem;
-  border-top: 1px solid #e1e5e9;
   margin-top: 1rem;
 }
 
@@ -783,71 +692,18 @@ const createTrainingSetup = async () => {
   gap: 0.5rem;
 }
 
-.step-dot {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: #e1e5e9;
-  transition: background-color 0.2s;
-}
-
-.step-dot.active {
-  background: #007bff;
-}
-
-.step-dot.completed {
-  background: #28a745;
-}
-
 .navigation-buttons {
   display: flex;
   gap: 1rem;
 }
 
-.btn {
-  padding: 0.5rem 1rem;
-  border: 1px solid transparent;
-  border-radius: 4px;
-  cursor: pointer;
-  font-size: 0.9rem;
-  transition: all 0.2s;
-}
-
-.btn-sm {
-  padding: 0.25rem 0.5rem;
-  font-size: 0.8rem;
-}
-
-.btn:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.error-message {
-  background: #f8d7da;
-  color: #721c24;
-  padding: 0.75rem;
-  border-radius: 4px;
-  margin-top: 1rem;
-  border: 1px solid #f5c6cb;
-}
-
 @media (max-width: 768px) {
-  .modal-content {
-    width: 95%;
-    margin: 1rem;
-  }
-
   .form-row {
     flex-direction: column;
   }
 
   .navigation-buttons {
     flex-direction: column;
-  }
-
-  .btn {
-    width: 100%;
   }
 
   .modal-footer {
