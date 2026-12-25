@@ -11,15 +11,11 @@
 // So colours live in src/themes/ (each theme's skin) and tailwind.config.js
 // (each theme's tokens), and this fails on one anywhere else under src/.
 //
-// THE BUDGET, and what it narrows. About six hundred literals predated this
-// check, across 29 files; the first change took twelve of those files to
-// zero, and these remain. Replacing them is the rest of #305, a few
-// files at a time, each one looked at in every theme. Until then each of those
-// files may keep the count it has: BUDGET below lists them. A file not listed
-// gets no colours at all, a listed file may not gain any, and a listed file
-// that loses some must have its budget lowered to match -- the same ratchet as
-// checks/tests/database_errors_keep_their_meaning.rs. What this does not
-// prove, while BUDGET is not empty: that the listed files follow the theme.
+// No exceptions. About six hundred literals predated this check, across 29
+// files, and #305 took them to zero a few files at a time, under a per-file
+// budget that could only shrink. The budget reached zero when the last file,
+// the unused ToolTrainingCard, was deleted, so the budget is gone with it: a
+// file that needs a colour of its own is a theme's job now, not an exception.
 //
 // What counts as a colour:
 //   - hex: #rgb, #rgba, #rrggbb, #rrggbbaa;
@@ -88,11 +84,6 @@ export function colourLiterals(src: string): string[] {
     for (const m of code.matchAll(re)) found.push(`${kind}: ${m[0].trim()}`)
   }
   return found
-}
-
-// prettier-ignore
-const BUDGET: Record<string, number> = {
-  'src/components/ToolTrainingCard.vue': 68,
 }
 
 function counts(): Record<string, number> {
@@ -168,39 +159,17 @@ describe('the check can see what it is for', () => {
 })
 
 describe('pages take their colours from the theme', () => {
-  it('no file outside the budget has a colour of its own', () => {
+  it('no file has a colour of its own', () => {
     const now = counts()
-    const unbudgeted = Object.entries(now)
-      .filter(([file]) => !(file in BUDGET))
-      .map(([file]) => {
-        const sample = colourLiterals(readFileSync(join(ROOT, file), 'utf8')).slice(0, 3)
-        return `${file}: ${sample.join(', ')}`
-      })
+    const coloured = Object.entries(now).map(([file]) => {
+      const sample = colourLiterals(readFileSync(join(ROOT, file), 'utf8')).slice(0, 3)
+      return `${file}: ${sample.join(', ')}`
+    })
     expect(
-      unbudgeted,
+      coloured,
       'these files write colours of their own, so no theme reaches them. Use a theme ' +
         'token (bg-base-200, text-error, border-primary...) or, for something only one ' +
         "theme draws, put it in that theme's skin under src/themes/"
-    ).toEqual([])
-  })
-
-  it('no budgeted file gained colours', () => {
-    const now = counts()
-    const grew = Object.entries(BUDGET)
-      .filter(([file, allowed]) => (now[file] ?? 0) > allowed)
-      .map(([file, allowed]) => `${file}: ${allowed} -> ${now[file] ?? 0}`)
-    expect(grew, 'these files gained colours of their own').toEqual([])
-  })
-
-  it('every budget is exactly what is left, so ground won is not given back', () => {
-    const now = counts()
-    const shrank = Object.entries(BUDGET)
-      .filter(([file, allowed]) => (now[file] ?? 0) < allowed)
-      .map(([file, allowed]) => `${file}: ${allowed} -> ${now[file] ?? 0}`)
-    expect(
-      shrank,
-      'these files have fewer colours than their budget -- good news; lower BUDGET ' +
-        'to match (and delete an entry that reaches 0)'
     ).toEqual([])
   })
 })

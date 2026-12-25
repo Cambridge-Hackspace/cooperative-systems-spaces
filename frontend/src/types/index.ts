@@ -725,7 +725,7 @@ export interface AuditLog {
 }
 
 // Theme types
-export type Theme = 'css-light' | 'css-dark' | 'light' | 'dark' | 'cupcake' | 'corporate'
+export type Theme = 'system' | 'css-light' | 'css-dark' | 'workshop'
 
 // Notification types
 export interface Notification {

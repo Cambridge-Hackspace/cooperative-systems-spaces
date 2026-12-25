@@ -28,7 +28,7 @@ describe('the registry', () => {
     const groups = themeGroups()
     const listed = groups.flatMap((g) => g.themes.map((t) => t.value))
     expect(listed).toEqual([SYSTEM_ENTRY.value, ...THEMES.map((t) => t.value)])
-    expect(groups.map((g) => g.name)).toEqual(['CSS', 'NEIAM', 'DAISY'])
+    expect(groups.map((g) => g.name)).toEqual(['CSS'])
   })
 
   it('keeps a group that appears out of order rather than dropping it', () => {
@@ -127,7 +127,7 @@ describe('theme behaviour follows data-theme', () => {
 
 describe('resolving a theme', () => {
   it("uses a member's own registered choice over the space's default", () => {
-    expect(resolveTheme('forest', 'workshop')).toBe('forest')
+    expect(resolveTheme('css-dark', 'workshop')).toBe('css-dark')
   })
 
   it("gives the space's default to someone who has not chosen", () => {
@@ -138,6 +138,10 @@ describe('resolving a theme', () => {
 
   it('treats a theme this build does not have as no choice', () => {
     expect(resolveTheme('removed-theme', 'workshop')).toBe('workshop')
+    // The themes the trim removed are such names now: a member who chose one
+    // sees the space's default, or follows their device.
+    expect(resolveTheme('forest', 'workshop')).toBe('workshop')
+    expect(resolveTheme('cupcake')).toBe('css-light')
     expect(resolveTheme('removed-theme')).toBe('css-light')
   })
 

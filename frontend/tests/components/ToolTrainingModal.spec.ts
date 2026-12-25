@@ -1,7 +1,7 @@
 // Tier 2: ToolTrainingModal.
 //
-// The training UI that actually ships -- ToolTrainingCard renders the same flow
-// and is imported by nothing.
+// The training UI that actually ships. (ToolTrainingCard rendered the same flow,
+// was imported by nothing, and was deleted in #305.)
 //
 // FIXED, and this was the largest finding of the tier-2 sweep. None of the
 // three action buttons could render, for anyone, on any step:
@@ -372,7 +372,7 @@ describe('what it loads', () => {
     const w = mount(ToolTrainingModal, { props: { tool: TOOL }, global: { stubs } })
     await flushPromises()
 
-    // Worth asserting: unlike ToolTrainingCard, which renders `error` nowhere,
+    // Worth asserting: the deleted ToolTrainingCard rendered `error` nowhere;
     // this one does show it.
     expect(w.text()).toContain('Forbidden')
   })

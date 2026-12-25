@@ -10,11 +10,12 @@ import { describe, expect, it } from 'vitest'
  * for it, and still looks from the outside like part of the product — which is
  * exactly how one came to carry a defect nobody had reported:
  *
- *   - `ToolTrainingCard` opens its template with a red `background: red` debug
- *     banner reading "ToolTrainingCard is rendering!". Nobody has seen it.
+ *   - `ToolTrainingCard` opened its template with a red `background: red` debug
+ *     banner reading "ToolTrainingCard is rendering!". Nobody ever saw it; it
+ *     was deleted in #305 rather than restyled.
  *
- * The defect is real and its spec pins it, because the day the component is
- * wired up the defect arrives with it. What the spec must not claim is that
+ * A defect in an unreferenced component is real, and its spec should pin it,
+ * because the day the component is wired up the defect arrives with it. What the spec must not claim is that
  * users are hitting it today, and this check is what keeps the two facts
  * attached to each other.
  *
@@ -29,9 +30,6 @@ const FRONTEND_ROOT = process.cwd()
 
 /** Components known to be referenced by nothing, with why they still exist. */
 const UNREFERENCED: Record<string, string> = {
-  ToolTrainingCard:
-    'Superseded by ToolTrainingModal, which renders the same training flow. ' +
-    'This copy still carries a red debug banner in its template.',
   SiteIndexContent:
     'Arrived unreferenced with the gitwiki/pages work and is superseded by ' +
     'SiteView, which composes PageNavigation and PageViewer. Left in place ' +

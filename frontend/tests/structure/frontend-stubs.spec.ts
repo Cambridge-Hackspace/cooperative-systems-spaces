@@ -48,12 +48,6 @@ const KNOWN: Stub[] = [
       'empty list.',
   },
   {
-    file: 'src/components/ToolTrainingCard.vue',
-    note:
-      '`isInstructor` returns staff-or-admin as a proxy for certification. ' +
-      'The component is also imported by nothing -- see components-are-reachable.',
-  },
-  {
     file: 'src/components/PrerequisitesModal.vue',
     note:
       '`getToolName` returns a truncated UUID because no tools lookup is ' +

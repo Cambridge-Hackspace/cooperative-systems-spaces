@@ -57,7 +57,7 @@ fn tailwind_themes() -> Vec<String> {
     for line in body.lines() {
         let code = line.split("//").next().unwrap_or("").trim();
         // A custom theme is an object key -- quoted when it contains a hyphen
-        // ('css-light'), bare when it does not (afterdark).
+        // ('css-light'), bare when it does not (workshop).
         if let Some(name) = key_before_brace(code) {
             out.push(name);
             continue;
@@ -134,19 +134,22 @@ fn fixture_themes() -> Vec<String> {
 fn all_three_lists_were_actually_parsed() {
     // Any of them silently returning nothing would make the comparisons below
     // pass over empty sets.
-    assert!(
-        tailwind_themes().len() >= 14,
-        "parsed only {:?} from tailwind.config.js",
-        tailwind_themes()
+    // Exact since the trim to css-light, css-dark and workshop: fewer is a
+    // broken parser, and a theme added or removed is a decision to restate.
+    assert_eq!(
+        tailwind_themes(),
+        ["css-light", "css-dark", "workshop"],
+        "the themes parsed from tailwind.config.js"
     );
-    assert!(
-        server_themes().len() >= 14,
-        "parsed only {:?} from update_user_theme",
-        server_themes()
+    assert_eq!(
+        server_themes(),
+        ["system", "css-light", "css-dark", "workshop"],
+        "the themes parsed from VALID_THEMES"
     );
-    assert!(
-        fixture_themes().len() >= 14,
-        "parsed too few from themes.json"
+    assert_eq!(
+        fixture_themes(),
+        ["css-light", "css-dark", "workshop"],
+        "the themes parsed from themes.json"
     );
 }
 

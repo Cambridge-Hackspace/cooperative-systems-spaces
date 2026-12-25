@@ -62,7 +62,7 @@ function configThemes(): string[] {
     // could not read is a scraper that reports agreement it did not verify.
     const code = line.split('//')[0] ?? ''
     // A custom theme is an object key -- quoted when it contains a hyphen
-    // ('css-light') and bare when it does not (afterdark), because that is what
+    // ('css-light') and bare when it does not (workshop), because that is what
     // a JavaScript object literal and prettier between them produce. Matching
     // only the quoted form dropped six of the fourteen and left the comparison
     // reporting differences that were entirely the scraper's.
@@ -115,9 +115,11 @@ describe('the theme list', () => {
   it('is parsed from all three places', () => {
     // The guard on the guards. Any of the three scrapers silently returning
     // nothing would make every comparison below pass over empty sets.
-    expect(configThemes().length, 'tailwind.config.js').toBeGreaterThanOrEqual(14)
-    expect(pickerThemes().length, 'registry.ts').toBeGreaterThanOrEqual(14)
-    expect(fixtureThemes().length, 'themes.json').toBeGreaterThanOrEqual(14)
+    // Exactly three since the trim (css-light, css-dark, workshop): a
+    // scraper that finds fewer is broken, and a theme added changes this.
+    expect(configThemes().length, 'tailwind.config.js').toBe(3)
+    expect(pickerThemes().length, 'registry.ts').toBe(3)
+    expect(fixtureThemes().length, 'themes.json').toBe(3)
   })
 
   it('is the same set in the config and the picker', () => {
