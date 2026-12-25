@@ -61,6 +61,7 @@ import { onBeforeUnmount, ref, watch, nextTick } from 'vue'
 import { useReloadOnReactivate } from '@/composables/useReloadOnReactivate'
 import cytoscape, { type Core, type ElementDefinition } from 'cytoscape'
 import { placesApi, doorsApi } from '@/utils/api'
+import { graphPalette, onThemeChange, type GraphPalette } from '@/themes/graph'
 import type { Door, Place } from '@/types'
 
 type LayoutName = 'cose' | 'breadthfirst' | 'concentric' | 'grid'
@@ -153,6 +154,84 @@ function buildElements(): ElementDefinition[] {
   return els
 }
 
+// The stylesheet, in the active theme's colours (src/themes/graph.ts). Built
+// fresh for each theme, because Cytoscape cannot read CSS.
+function graphStyle(p: GraphPalette) {
+  return [
+    {
+      selector: 'node',
+      style: {
+        'background-color': p.place,
+        label: 'data(label)',
+        color: p.placeText,
+        'text-valign': 'center',
+        'text-halign': 'center',
+        'font-size': 11,
+        padding: '8px',
+        width: 'label' as any,
+        height: 'label' as any,
+        shape: 'round-rectangle',
+        'text-wrap': 'wrap',
+        'text-max-width': '140px',
+      },
+    },
+    {
+      // Operator-defined special places (Outside, Common Area, Parking, …)
+      selector: 'node.special',
+      style: { 'background-color': p.special, color: p.specialText },
+    },
+    {
+      // Loose-end placeholder for doors with one side unset.
+      selector: 'node.unset',
+      style: {
+        'background-color': p.unset,
+        color: p.unsetText,
+        shape: 'ellipse',
+        'font-size': 10,
+      },
+    },
+    {
+      selector: 'node:selected',
+      style: { 'border-width': 3, 'border-color': p.selected },
+    },
+    {
+      selector: 'edge.hierarchy',
+      style: {
+        'line-style': 'dashed',
+        'line-color': p.edge,
+        'target-arrow-color': p.edge,
+        'target-arrow-shape': 'triangle',
+        'curve-style': 'bezier',
+        width: 1,
+        opacity: 0.7,
+      },
+    },
+    {
+      selector: 'edge.door',
+      style: {
+        label: 'data(label)',
+        'font-size': 10,
+        color: p.label,
+        'text-background-color': p.labelBackground,
+        'text-background-opacity': 0.8,
+        'text-background-padding': 2,
+        'text-rotation': 'autorotate' as any,
+        'curve-style': 'bezier',
+        width: 2,
+      },
+    },
+    { selector: 'edge.door-enabled', style: { 'line-color': p.doorOpen } },
+    {
+      selector: 'edge.door-disabled',
+      style: { 'line-color': p.edge, 'line-style': 'dotted' },
+    },
+    {
+      selector: 'edge:selected',
+      style: { width: 4, 'line-color': p.selected },
+    },
+  ]
+}
+
 function rebuild() {
   if (!cyContainer.value) return
   if (cy) {
@@ -166,79 +245,7 @@ function rebuild() {
     // Cytoscape's strict TS types disagree with itself on string-vs-number
     // for several style props; the runtime accepts both. Cast the whole
     // stylesheet to keep the source readable.
-    style: [
-      {
-        selector: 'node',
-        style: {
-          'background-color': '#3b82f6',
-          label: 'data(label)',
-          color: '#ffffff',
-          'text-valign': 'center',
-          'text-halign': 'center',
-          'font-size': 11,
-          padding: '8px',
-          width: 'label' as any,
-          height: 'label' as any,
-          shape: 'round-rectangle',
-          'text-wrap': 'wrap',
-          'text-max-width': '140px',
-        },
-      },
-      {
-        // Operator-defined special places (Outside, Common Area, Parking, …)
-        selector: 'node.special',
-        style: { 'background-color': '#f59e0b', color: '#000' },
-      },
-      {
-        // Loose-end placeholder for doors with one side unset.
-        selector: 'node.unset',
-        style: {
-          'background-color': '#e5e7eb',
-          color: '#374151',
-          shape: 'ellipse',
-          'font-size': 10,
-        },
-      },
-      {
-        selector: 'node:selected',
-        style: { 'border-width': 3, 'border-color': '#fbbf24' },
-      },
-      {
-        selector: 'edge.hierarchy',
-        style: {
-          'line-style': 'dashed',
-          'line-color': '#9ca3af',
-          'target-arrow-color': '#9ca3af',
-          'target-arrow-shape': 'triangle',
-          'curve-style': 'bezier',
-          width: 1,
-          opacity: 0.7,
-        },
-      },
-      {
-        selector: 'edge.door',
-        style: {
-          label: 'data(label)',
-          'font-size': 10,
-          color: '#1f2937',
-          'text-background-color': '#ffffff',
-          'text-background-opacity': 0.8,
-          'text-background-padding': 2,
-          'text-rotation': 'autorotate' as any,
-          'curve-style': 'bezier',
-          width: 2,
-        },
-      },
-      { selector: 'edge.door-enabled', style: { 'line-color': '#22c55e' } },
-      {
-        selector: 'edge.door-disabled',
-        style: { 'line-color': '#9ca3af', 'line-style': 'dotted' },
-      },
-      {
-        selector: 'edge:selected',
-        style: { width: 4, 'line-color': '#fbbf24' },
-      },
-    ] as any,
+    style: graphStyle(graphPalette()) as any,
     layout: layoutOptions(layoutName.value),
     wheelSensitivity: 0.2,
   })
@@ -332,7 +339,13 @@ watch(layoutName, () => {
 // The graph draws places *and* doors, so it is stale with respect to both
 // sibling tabs. It is also the tab somebody opens last, to check their work.
 useReloadOnReactivate(load)
+// A theme change repaints the graph in the new theme's colours, in place:
+// the layout and the selection stay where they were.
+const stopThemeWatch = onThemeChange(() => {
+  cy?.style(graphStyle(graphPalette()) as any)
+})
 onBeforeUnmount(() => {
+  stopThemeWatch()
   if (cy) {
     cy.destroy()
     cy = null

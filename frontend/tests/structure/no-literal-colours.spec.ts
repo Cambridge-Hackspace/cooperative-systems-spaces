@@ -92,7 +92,6 @@ export function colourLiterals(src: string): string[] {
 
 // prettier-ignore
 const BUDGET: Record<string, number> = {
-  'src/components/FacilityGraph.vue': 14,
   'src/components/ToolTrainingCard.vue': 68,
 }
 

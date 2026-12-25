@@ -13,8 +13,8 @@
 // four layouts look different, or that a graph is legible. Tier 10 drives this
 // view in a real browser; nothing here substitutes for that.
 
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import type { Door, Place } from '@/types'
 
@@ -31,8 +31,12 @@ type TapHandler = (evt: TapEvent) => void
 // The fake core. `elements` and `layout` are recorded from the constructor
 // options; `layoutRuns` accumulates every layout re-run so the select can be
 // asserted without reading cytoscape's internals.
+type Sheet = { selector: string; style: Record<string, unknown> }[]
+
 interface GraphRecorder {
-  constructed: { elements: Element[]; layout: { name: string } }[]
+  constructed: { elements: Element[]; layout: { name: string }; style: Sheet }[]
+  /** Every stylesheet handed to core.style() after construction. */
+  restyles: Sheet[]
   layoutRuns: { name: string }[]
   destroys: number
   handlers: { node: TapHandler | null; edge: TapHandler | null; background: TapHandler | null }
@@ -41,6 +45,7 @@ interface GraphRecorder {
 
 const graph = vi.hoisted<GraphRecorder>(() => ({
   constructed: [],
+  restyles: [],
   layoutRuns: [],
   destroys: 0,
   handlers: { node: null, edge: null, background: null },
@@ -49,8 +54,8 @@ const graph = vi.hoisted<GraphRecorder>(() => ({
 
 const cytoscapeMock = vi.hoisted(
   () =>
-    function cytoscapeFake(opts: { elements: Element[]; layout: { name: string } }) {
-      graph.constructed.push({ elements: opts.elements, layout: opts.layout })
+    function cytoscapeFake(opts: { elements: Element[]; layout: { name: string }; style: Sheet }) {
+      graph.constructed.push({ elements: opts.elements, layout: opts.layout, style: opts.style })
       const core = {
         on(event: string, a: string | TapHandler, b?: TapHandler) {
           if (typeof a === 'function') graph.handlers.background = a
@@ -59,6 +64,9 @@ const cytoscapeMock = vi.hoisted(
         },
         destroy() {
           graph.destroys++
+        },
+        style(sheet: Sheet) {
+          graph.restyles.push(sheet)
         },
         layout(o: { name: string }) {
           return {
@@ -122,8 +130,13 @@ function door(id: string, name: string, over: Partial<Door> = {}): Door {
   }
 }
 
+// Every graph a test mounts is unmounted after it. Each one watches the
+// theme, so a graph left mounted would repaint on a later test's theme change.
+enableAutoUnmount(afterEach)
+
 beforeEach(() => {
   graph.constructed.length = 0
+  graph.restyles.length = 0
   graph.layoutRuns.length = 0
   graph.destroys = 0
   graph.handlers = { node: null, edge: null, background: null }
@@ -460,5 +473,62 @@ describe('what happens when the server does not cooperate', () => {
       ?.trigger('click')
     await flushPromises()
     expect(w.find('.alert-error').exists()).toBe(false)
+  })
+})
+
+describe("the theme's colours", () => {
+  // Cytoscape cannot read CSS, so the stylesheet is built from the theme's
+  // properties (src/themes/graph.ts, whose own spec checks the conversion).
+  // These check that the graph uses it, and keeps using it.
+  const root = document.documentElement
+  const backgroundOf = (sheet: Sheet, selector: string) =>
+    sheet.find((r) => r.selector === selector)?.style['background-color']
+
+  afterEach(() => {
+    root.removeAttribute('style')
+    root.removeAttribute('data-theme')
+  })
+
+  it("draws places in the theme's primary and doors in its success colour", async () => {
+    // workshop's primary (#d8a300) and success (#89b108), as daisyUI writes them.
+    root.style.setProperty('--p', '74.4702% .152608 85.079794')
+    root.style.setProperty('--su', '70.5237% .174185 124.36224')
+    await graphWith([place('a', 'Shop')], [])
+    const sheet = built().style
+    expect(backgroundOf(sheet, 'node')).toBe('#d8a300')
+    expect(sheet.find((r) => r.selector === 'edge.door-enabled')?.style['line-color']).toBe(
+      '#89b108'
+    )
+  })
+
+  it('repaints in place when the theme changes, without rebuilding the graph', async () => {
+    await graphWith([place('a', 'Shop')], [])
+    const before = backgroundOf(built().style, 'node')
+
+    root.style.setProperty('--p', '74.4702% .152608 85.079794')
+    root.setAttribute('data-theme', 'workshop')
+    await flushPromises()
+
+    expect(graph.restyles).toHaveLength(1)
+    expect(backgroundOf(graph.restyles[0], 'node')).toBe('#d8a300')
+    expect(backgroundOf(graph.restyles[0], 'node')).not.toBe(before)
+    expect(graph.constructed).toHaveLength(1)
+    expect(graph.destroys).toBe(0)
+  })
+
+  it('stops listening once it is gone', async () => {
+    // Two oracles. Unmounting nulls the graph, so a leaked observer's repaint
+    // would be a no-op and draw nothing either way: the restyle count alone
+    // cannot see the leak, and the disconnect is asserted directly.
+    const disconnect = vi.spyOn(MutationObserver.prototype, 'disconnect')
+    const w = await graphWith([place('a', 'Shop')], [])
+    const before = disconnect.mock.calls.length
+    w.unmount()
+    expect(disconnect.mock.calls.length).toBeGreaterThan(before)
+    disconnect.mockRestore()
+
+    root.setAttribute('data-theme', 'workshop')
+    await flushPromises()
+    expect(graph.restyles).toHaveLength(0)
   })
 })
