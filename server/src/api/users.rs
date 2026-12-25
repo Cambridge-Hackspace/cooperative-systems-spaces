@@ -520,24 +520,7 @@ async fn delete_user(
 /// checks/tests/theme_list_server_side.rs asserts this list against
 /// tailwind.config.js, the frontend's theme registry and the audit fixture,
 /// so they cannot drift.
-pub(crate) const VALID_THEMES: &[&str] = &[
-    "system",
-    "css-light",
-    "css-dark",
-    "workshop",
-    "afterdark",
-    "her",
-    "forest",
-    "sky",
-    "clays",
-    "stones",
-    "lofi",
-    "black",
-    "light",
-    "dark",
-    "cupcake",
-    "corporate",
-];
+pub(crate) const VALID_THEMES: &[&str] = &["system", "css-light", "css-dark", "workshop"];
 
 // Request body for updating theme
 #[derive(Debug, Deserialize)]

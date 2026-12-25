@@ -37,18 +37,6 @@ export const THEMES: readonly ThemeEntry[] = [
   { value: 'css-light', label: 'CSS Light', group: 'CSS' },
   { value: 'css-dark', label: 'CSS Dark', group: 'CSS' },
   { value: 'workshop', label: 'Workshop', group: 'CSS', install: installWorkshopWall },
-  { value: 'afterdark', label: 'After Dark', group: 'NEIAM' },
-  { value: 'her', label: 'Her', group: 'NEIAM' },
-  { value: 'forest', label: 'Forest', group: 'NEIAM' },
-  { value: 'sky', label: 'Sky', group: 'NEIAM' },
-  { value: 'clays', label: 'Clays', group: 'NEIAM' },
-  { value: 'stones', label: 'Stones', group: 'NEIAM' },
-  { value: 'lofi', label: 'Lo-Fi', group: 'DAISY' },
-  { value: 'black', label: 'Black', group: 'DAISY' },
-  { value: 'light', label: 'Light', group: 'DAISY' },
-  { value: 'dark', label: 'Dark', group: 'DAISY' },
-  { value: 'cupcake', label: 'Cupcake', group: 'DAISY' },
-  { value: 'corporate', label: 'Corporate', group: 'DAISY' },
 ]
 
 export function isRegistered(name: string | null | undefined): name is string {

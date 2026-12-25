@@ -668,9 +668,6 @@ does not read `.success` cannot tell a refusal from a success.
 - `ToolEventHistory` sets `events = response.data || []` without reading the
   flag, so a 403 renders as "No events recorded for this tool." — a confident
   wrong answer rather than a blank.
-- `ToolTrainingCard` sets `error` and renders it nowhere, so a refused overview
-  says "No training steps configured for this tool." while the header reads
-  "Loading..." permanently.
 - `ToolTrainingSetupModal` ignores the tool update, then creates steps anyway.
 - Several components' `catch` blocks are unreachable for the same reason, and
   three of them read `err.response.data.message` where the envelope fills
@@ -790,10 +787,10 @@ Not attributable to the four causes above.
   posts to a route that does not exist; remove sends a `training_steps` id where
   the server deletes from `training_prerequisites`, matching nothing and
   answering 200.
-- **`AssignTrainerModal` never announces success**, and `ToolTrainingCard`
-  carries a red debug banner — both in components nothing imports, recorded in
-  `tests/structure/components-are-reachable.spec.ts` so the specs cannot claim
-  users are hitting them.
+- **`AssignTrainerModal` never announces success** — in a component nothing
+  imports, recorded in `tests/structure/components-are-reachable.spec.ts` so
+  the specs cannot claim users are hitting it. (`ToolTrainingCard`, with its
+  red debug banner, was the other; #305 deleted it.)
 - **Two components render a `console.log` per step per render**, and
   `DeviceManagement` reports five of six write failures through `alert()` with
   the axios message rather than the server's.
@@ -1166,13 +1163,14 @@ endpoint: `api.ts` wraps every call in `.catch` and produces the same generic
 *(`checks/tests/unimplemented_endpoints.rs` pins the list and asserts each one
 says which feature is missing.)*
 
-### Thirty-six color pairings are below WCAG AA
+### Seventeen color pairings are below WCAG AA
 
 `text-error`, `text-warning`, `text-success` and `text-info` set a foreground
 and leave the background to whatever card the element sits in — `base-100`,
-`base-200` or `base-300` in this application. Across the fourteen themes, 36 of
-those pairings fall below 4.5:1. `lofi`'s `text-success` on `base-300` is
-**1.01:1** — the same color, effectively.
+`base-200` or `base-300` in this application. Of the three themes left after
+#305's trim, `workshop` passes every pairing; `css-light` and `css-dark` carry
+all 17 failures (36 across the fifteen themes before it). `css-light`'s
+`text-warning` on `base-300` is **1.37:1**.
 
 Not hypothetical: `ProfileField.vue` renders both the required marker and the
 validation message in `text-error`, so a theme in that list is a theme where the

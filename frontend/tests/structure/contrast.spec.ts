@@ -1,7 +1,7 @@
 // Tier 11's measurable half: is the text readable, in every theme?
 //
-// Fifteen themes ship. Nobody looks at all fifteen, and the ones nobody looks
-// at are exactly where an unreadable pairing survives — a `text-error` that is
+// Three themes ship. Nobody looks at every page in every one, and the pages
+// nobody looks at are exactly where an unreadable pairing survives — a `text-error` that is
 // dark red on a dark card renders, passes every other test in this repository,
 // and cannot be read.
 //
@@ -158,21 +158,6 @@ function customThemes(): Record<string, Palette> {
   return out
 }
 
-/** The six daisyUI built-ins this project ships, from daisyUI's own data. */
-async function builtinThemes(): Promise<Record<string, Palette>> {
-  const mod = (await import('daisyui/src/theming/themes.js')) as unknown as {
-    default?: Record<string, Palette>
-  }
-  const all = mod.default ?? (mod as unknown as Record<string, Palette>)
-  const shipped = ['lofi', 'black', 'light', 'dark', 'cupcake', 'corporate']
-  const out: Record<string, Palette> = {}
-  for (const name of shipped) {
-    const palette = all[name]
-    if (palette) out[name] = palette
-  }
-  return out
-}
-
 /** Backgrounds an element carrying a semantic text color actually sits on. */
 const BASES = ['base-100', 'base-200', 'base-300'] as const
 
@@ -189,18 +174,20 @@ const SEMANTIC = ['error', 'warning', 'success', 'info'] as const
 const AA_NORMAL = 4.5
 
 describe('the palettes were read', () => {
-  it('finds all fifteen themes', async () => {
-    // Either loader silently returning nothing would make every assertion below
+  it('finds all three themes', () => {
+    // The loader silently returning nothing would make every assertion below
     // pass over an empty set -- which for an accessibility check is the worst
     // possible failure, because the report says "all themes pass".
     const custom = customThemes()
-    const builtin = await builtinThemes()
-    expect(Object.keys(custom).length, `custom: ${Object.keys(custom).join(',')}`).toBe(9)
-    expect(Object.keys(builtin).length, `builtin: ${Object.keys(builtin).join(',')}`).toBe(6)
+    expect(Object.keys(custom), 'the themes tailwind.config.js declares').toEqual([
+      'css-light',
+      'css-dark',
+      'workshop',
+    ])
   })
 
-  it('parses every color it finds', async () => {
-    const all = { ...customThemes(), ...(await builtinThemes()) }
+  it('parses every color it finds', () => {
+    const all = customThemes()
     const unparsed: string[] = []
     for (const [theme, palette] of Object.entries(all)) {
       for (const [key, value] of Object.entries(palette)) {
@@ -246,8 +233,8 @@ describe('the reference implementation is right', () => {
 })
 
 describe('semantic text is legible on every surface it lands on', () => {
-  it('reports every pairing below AA, per theme', async () => {
-    const all = { ...customThemes(), ...(await builtinThemes()) }
+  it('reports every pairing below AA, per theme', () => {
+    const all = customThemes()
     const failures: string[] = []
     let checked = 0
 
@@ -272,7 +259,9 @@ describe('semantic text is legible on every surface it lands on', () => {
       }
     }
 
-    expect(checked, 'no pairings were checked at all').toBeGreaterThan(50)
+    // Every semantic colour each theme declares, on each of its three bases:
+    // pinned exactly, so a theme or a declaration dropped from the audit shows.
+    expect(checked, 'the pairings the three themes declare').toBe(36)
 
     // Reported rather than asserted clean, for now. Several themes fail, and
     // changing a designer's palette from a test is not this file's business --
@@ -301,7 +290,7 @@ describe('semantic text is legible on every surface it lands on', () => {
  * alternative to a ratchet here is either a red suite forever or a palette
  * change made from a test.
  */
-const EXPECTED_FAILURES = 36
+const EXPECTED_FAILURES = 17
 
 // NOT CHECKED HERE: the separation between base-100, base-200 and base-300.
 //
@@ -309,10 +298,9 @@ const EXPECTED_FAILURES = 36
 // it at the surface tints, and it is wrong. That criterion is about the
 // boundary of a *control* against its adjacent background -- an input's border,
 // a focus ring. Card surfaces are deliberately close: a subtle elevation is the
-// point of having three of them, and every one of the seven themes that
-// declares all three lands between 1.1:1 and 1.7:1.
+// point of having three of them.
 //
-// Asserting 3:1 there would manufacture six findings out of a criterion that
+// Asserting 3:1 there would manufacture findings out of a criterion that
 // does not apply, which is worse than not checking: it puts noise in the report
 // and teaches the next reader to discount it. What *would* be checkable is a
 // control's border against the surface it sits on -- and that is a rendered
@@ -321,9 +309,9 @@ const EXPECTED_FAILURES = 36
 describe('at least one theme is meaningfully dark and one is meaningfully light', () => {
   // A sanity check on the whole exercise. If every theme resolved to the same
   // near-white base, the ratios above would all be similar and the audit would
-  // be measuring one theme fifteen times.
-  it('the base backgrounds span a real range', async () => {
-    const all = { ...customThemes(), ...(await builtinThemes()) }
+  // be measuring one theme three times.
+  it('the base backgrounds span a real range', () => {
+    const all = customThemes()
     const lums = Object.values(all)
       .map((p) => {
         const base = p['base-100']
@@ -332,7 +320,7 @@ describe('at least one theme is meaningfully dark and one is meaningfully light'
       .filter((c): c is Linear => c !== null)
       .map(luminance)
 
-    expect(lums.length).toBeGreaterThan(10)
+    expect(lums.length, 'one base-100 per theme').toBe(3)
     expect(Math.max(...lums), 'no theme has a light background').toBeGreaterThan(0.7)
     expect(Math.min(...lums), 'no theme has a dark background').toBeLessThan(0.1)
   })

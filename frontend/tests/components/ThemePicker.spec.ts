@@ -36,7 +36,7 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function picker(user: Record<string, unknown> | null = { id: 'u1', meta: { theme: 'forest' } }) {
+function picker(user: Record<string, unknown> | null = { id: 'u1', meta: { theme: 'css-light' } }) {
   const w = mount(ThemePicker, {
     global: { plugins: [createTestingPinia({ createSpy: vi.fn, stubActions: false })] },
   })
@@ -62,30 +62,30 @@ function buttonFor(w: ReturnType<typeof picker>, label: string) {
 }
 
 describe('how themes are grouped', () => {
-  it('renders one section per group, in the declared order', async () => {
+  it('renders one section per group: one, since every theme is CSS', async () => {
     // Groups come from the registry, in the order their first theme appears
-    // (#305). Asserted through the sections and their contents, because the
-    // names themselves are never shown -- see the finding below.
+    // (#305); tests/unit/themes.spec.ts drives several groups through
+    // themeGroups. Asserted through the sections and their contents, because
+    // the names themselves are never shown -- see the finding below.
     const w = picker()
     await flushPromises()
     const sections = w.findAll('.space-y-4')
-    expect(sections).toHaveLength(3)
-    expect(sections[0].text()).toContain('CSS Light')
-    expect(sections[1].text()).toContain('After Dark')
-    expect(sections[2].text()).toContain('Lo-Fi')
+    expect(sections).toHaveLength(1)
+    for (const label of ['System', 'CSS Light', 'CSS Dark', 'Workshop']) {
+      expect(sections[0].text()).toContain(label)
+    }
   })
 
   it('never shows the group names it went to the trouble of computing', async () => {
     // A PINNED FINDING, not a passing behavior.
     //
-    // `themeGroups` builds named groups and orders them CSS, NEIAM, DAISY. The
+    // `themeGroups` builds named groups (one, CSS, since the trim). The
     // template renders that name into
     //
     //     <h3 class="text-lg font-semibold text-base-content/70"></h3>
     //
-    // which is empty. So the user sees three unlabeled clusters of buttons
-    // with no indication of what separates them, and the ordering work is
-    // invisible. An empty <h3> is also a heading with no accessible name, which
+    // which is empty. With more than one group the user would see unlabeled
+    // clusters of buttons with no indication of what separates them. An empty <h3> is also a heading with no accessible name, which
     // a screen reader announces as a heading and then says nothing.
     //
     // If this fails, somebody filled the heading in -- delete it and assert the
@@ -96,7 +96,7 @@ describe('how themes are grouped', () => {
     expect(headings.length).toBeGreaterThan(0)
     expect(
       headings.every((h) => h.text().trim() === ''),
-      'PINNED FINDING: the group headings are empty, so CSS/NEIAM/DAISY are ' +
+      'PINNED FINDING: the group headings are empty, so the group names are ' +
         'computed and never shown'
     ).toBe(true)
   })
@@ -104,7 +104,7 @@ describe('how themes are grouped', () => {
   it('offers every theme it declares', async () => {
     const w = picker()
     await flushPromises()
-    for (const label of ['CSS Light', 'Workshop', 'After Dark', 'Lo-Fi', 'Corporate']) {
+    for (const label of ['CSS Light', 'CSS Dark', 'Workshop']) {
       expect(findButton(w, label), `${label} is missing from the picker`).toBeTruthy()
     }
   })
@@ -124,28 +124,28 @@ describe('how themes are grouped', () => {
 
 describe('choosing a theme', () => {
   it('writes it for the user and applies it to the document', async () => {
-    patch.mockResolvedValue({ success: true, data: { id: 'u1', meta: { theme: 'sky' } } })
+    patch.mockResolvedValue({ success: true, data: { id: 'u1', meta: { theme: 'css-dark' } } })
     const w = picker()
     await flushPromises()
 
-    await buttonFor(w, 'Sky').trigger('click')
+    await buttonFor(w, 'CSS Dark').trigger('click')
     await flushPromises()
 
-    expect(patch).toHaveBeenCalledWith('/users/u1/theme', { theme: 'sky' })
+    expect(patch).toHaveBeenCalledWith('/users/u1/theme', { theme: 'css-dark' })
     expect(
       document.documentElement.getAttribute('data-theme'),
       'the theme must be applied to the document immediately; waiting for a ' +
         'reload would make the picker look broken'
-    ).toBe('sky')
+    ).toBe('css-dark')
   })
 
   it('does nothing when the chosen theme is already current', async () => {
     // `theme === currentTheme.value` returns early. Without it every click
     // writes to the server, and a user clicking their own theme gets a network
     // round-trip and a success banner for a change that did not happen.
-    const w = picker({ id: 'u1', meta: { theme: 'forest' } })
+    const w = picker({ id: 'u1', meta: { theme: 'css-dark' } })
     await flushPromises()
-    await buttonFor(w, 'Forest').trigger('click')
+    await buttonFor(w, 'CSS Dark').trigger('click')
     await flushPromises()
     expect(patch).not.toHaveBeenCalled()
   })
@@ -163,9 +163,9 @@ describe('choosing a theme', () => {
     await flushPromises()
     expect(buttonFor(w, 'System').classes()).toContain('border-primary')
 
-    await buttonFor(w, 'Light').trigger('click')
+    await buttonFor(w, 'CSS Light').trigger('click')
     await flushPromises()
-    expect(patch).toHaveBeenCalledWith('/users/u1/theme', { theme: 'light' })
+    expect(patch).toHaveBeenCalledWith('/users/u1/theme', { theme: 'css-light' })
   })
 
   it('resolves System against the OS preference rather than guessing light', async () => {
@@ -195,23 +195,23 @@ describe('choosing a theme', () => {
 
 describe('messages', () => {
   it('confirms the change, then clears itself', async () => {
-    patch.mockResolvedValue({ success: true, data: { id: 'u1', meta: { theme: 'sky' } } })
+    patch.mockResolvedValue({ success: true, data: { id: 'u1', meta: { theme: 'css-dark' } } })
     const w = picker()
     await flushPromises()
-    await buttonFor(w, 'Sky').trigger('click')
+    await buttonFor(w, 'CSS Dark').trigger('click')
     await flushPromises()
 
-    expect(w.text()).toContain('Theme changed to sky')
+    expect(w.text()).toContain('Theme changed to css-dark')
     vi.advanceTimersByTime(3000)
     await flushPromises()
-    expect(w.text()).not.toContain('Theme changed to sky')
+    expect(w.text()).not.toContain('Theme changed to css-dark')
   })
 
   it('reports a thrown failure and clears it later', async () => {
     patch.mockRejectedValue(new Error('Network down'))
     const w = picker()
     await flushPromises()
-    await buttonFor(w, 'Sky').trigger('click')
+    await buttonFor(w, 'CSS Dark').trigger('click')
     await flushPromises()
 
     expect(w.text()).toContain('Network down')
@@ -240,7 +240,7 @@ describe('findings: a refused write says nothing', () => {
     patch.mockResolvedValue({ success: false, error: 'Not permitted' })
     const w = picker()
     await flushPromises()
-    await buttonFor(w, 'Sky').trigger('click')
+    await buttonFor(w, 'CSS Dark').trigger('click')
     await flushPromises()
 
     expect(
@@ -248,7 +248,7 @@ describe('findings: a refused write says nothing', () => {
       'PINNED FINDING: a refused theme change is silent -- the server said ' +
         '"Not permitted" and the user is shown nothing'
     ).toBe(false)
-    expect(document.documentElement.getAttribute('data-theme')).not.toBe('sky')
+    expect(document.documentElement.getAttribute('data-theme')).not.toBe('css-dark')
   })
 })
 
@@ -283,10 +283,10 @@ describe("the space's default theme (#305)", () => {
   })
 
   it("does not override a member's own choice", async () => {
-    const w = picker({ id: 'u1', meta: { theme: 'forest' } })
+    const w = picker({ id: 'u1', meta: { theme: 'css-dark' } })
     withDefault('workshop')
     await flushPromises()
-    expect(buttonFor(w, 'Forest').classes()).toContain('border-primary')
+    expect(buttonFor(w, 'CSS Dark').classes()).toContain('border-primary')
     expect(buttonFor(w, 'Workshop').classes()).not.toContain('border-primary')
   })
 })
