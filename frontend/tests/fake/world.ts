@@ -116,6 +116,35 @@ export const TIER_PERMISSIONS: Record<string, string[]> = {
   admin: ['member.access', 'staff.access', 'admin.access'],
 }
 
+/**
+ * The feature modules the fake can switch (#306): by their block in
+ * /config/public, except wiki and site, which are flags in the `pages` block.
+ */
+export const FAKE_MODULES = [
+  'calendar',
+  'wiki',
+  'site',
+  'cmi5',
+  'visitors',
+  'groupsio',
+  'membership',
+  'tool_billing',
+] as const
+export type FakeModule = (typeof FAKE_MODULES)[number]
+
+function allModulesOff(): Record<FakeModule, boolean> {
+  return {
+    calendar: false,
+    wiki: false,
+    site: false,
+    cmi5: false,
+    visitors: false,
+    groupsio: false,
+    membership: false,
+    tool_billing: false,
+  }
+}
+
 export class World {
   users: User[] = []
   profileFields: ProfileField[] = []
@@ -139,11 +168,11 @@ export class World {
   /** Unspent recovery codes for the enrolled user. Consumed on use. */
   recoveryCodes: string[] = []
   /**
-   * Whether the visitors module is on (#306). Off by default, as the fake's
-   * config had no visitors block before; a spec turns it on through
+   * Which feature modules are on (#306). All off by default, as the fake's
+   * config had none of their blocks before; a spec turns one on through
    * `/__fake/modules` to see the module both ways.
    */
-  visitorsEnabled = false
+  modules: Record<FakeModule, boolean> = allModulesOff()
   armed: Armed[] = []
   /** Every request the fake has seen, so a spec can assert on retries. */
   requests: Array<{ method: string; path: string }> = []
@@ -174,7 +203,7 @@ export class World {
       }),
     ]
     this.challenges.clear()
-    this.visitorsEnabled = false
+    this.modules = allModulesOff()
     this.recoveryCodes = ['ABCD-EFGH-JKLM', 'NPQR-STUV-WXYZ']
     this.profileFields = [
       {

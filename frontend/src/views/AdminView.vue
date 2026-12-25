@@ -239,75 +239,6 @@
         </div>
       </div>
 
-      <!-- Mailing List (only when the Groups.io module is enabled) -->
-      <div v-if="groupsioEnabled" class="card bg-base-100 shadow-xl">
-        <div class="card-body">
-          <h2 class="card-title">
-            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M3 8l7.89 5.26a2 2 0 002.22 0L21 8M5 19h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"
-              />
-            </svg>
-            Mailing List
-          </h2>
-          <p>Groups.io sync status, recent reconciliation runs, and a manual reconcile.</p>
-          <div class="card-actions justify-end">
-            <router-link to="/admin/groupsio" class="btn btn-primary btn-sm">
-              Manage Mailing List
-            </router-link>
-          </div>
-        </div>
-      </div>
-
-      <!-- Membership (only when the membership module is enabled) -->
-      <div v-if="membershipEnabled" class="card bg-base-100 shadow-xl">
-        <div class="card-body">
-          <h2 class="card-title">
-            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"
-              />
-            </svg>
-            Membership
-          </h2>
-          <p>Dues status, recent renewal runs, a manual reconcile, and logging cash payments.</p>
-          <div class="card-actions justify-end">
-            <router-link to="/admin/membership" class="btn btn-primary btn-sm">
-              Manage Membership
-            </router-link>
-          </div>
-        </div>
-      </div>
-
-      <!-- Tool billing (only when the tool-billing module is enabled) -->
-      <div v-if="toolBillingEnabled" class="card bg-base-100 shadow-xl">
-        <div class="card-body">
-          <h2 class="card-title">
-            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
-              />
-            </svg>
-            Tool Billing
-          </h2>
-          <p>Metered tool-billing status and a member's tool-use sessions.</p>
-          <div class="card-actions justify-end">
-            <router-link to="/admin/tool-billing" class="btn btn-primary btn-sm">
-              Manage Tool Billing
-            </router-link>
-          </div>
-        </div>
-      </div>
-
       <!-- Homepage links -->
       <div class="card bg-base-100 shadow-xl">
         <div class="card-body">
@@ -411,62 +342,6 @@
         </div>
       </div>
 
-      <!-- Wiki Pages Management -->
-      <div class="card bg-base-100 shadow-xl">
-        <div class="card-body">
-          <h2 class="card-title">
-            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"
-              />
-            </svg>
-            Wiki Pages
-          </h2>
-          <p>Refresh wiki pages from the Git repository.</p>
-          <div class="card-actions justify-end">
-            <button
-              class="btn btn-secondary btn-sm"
-              :disabled="isRefreshingWiki"
-              @click="refreshWikiPages"
-            >
-              <span v-if="isRefreshingWiki" class="loading loading-spinner loading-sm"></span>
-              <span v-else>Refresh Wiki</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Site Pages Management -->
-      <div class="card bg-base-100 shadow-xl">
-        <div class="card-body">
-          <h2 class="card-title">
-            <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                stroke-width="2"
-                d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"
-              />
-            </svg>
-            Site Pages
-          </h2>
-          <p>Refresh site pages from the Git repository.</p>
-          <div class="card-actions justify-end">
-            <button
-              class="btn btn-secondary btn-sm"
-              :disabled="isRefreshingSite"
-              @click="refreshSitePages"
-            >
-              <span v-if="isRefreshingSite" class="loading loading-spinner loading-sm"></span>
-              <span v-else>Refresh Site</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
       <!-- The enabled modules' cards (#306), each behind its own permission. -->
       <component :is="card.component" v-for="card in moduleCards" :key="card.id" />
     </div>
@@ -520,9 +395,6 @@ import { adminCards } from '@/modules/registry'
 
 const authStore = useAuthStore()
 const configStore = useConfigStore()
-const groupsioEnabled = computed(() => configStore.groupsioEnabled())
-const membershipEnabled = computed(() => configStore.membershipEnabled())
-const toolBillingEnabled = computed(() => configStore.toolBillingEnabled())
 // Cards from the modules the server has switched on (#306).
 const moduleCards = computed(() =>
   adminCards(configStore.config, (permission) => authStore.hasPermission(permission)).map(
@@ -538,10 +410,6 @@ const canAccessAdmin = computed(() => {
 const isReloading = ref(false)
 const reloadMessage = ref('')
 const reloadSuccess = ref(false)
-
-// Pages refresh state
-const isRefreshingWiki = ref(false)
-const isRefreshingSite = ref(false)
 
 const reloadConfig = async () => {
   if (!canAccessAdmin.value) return
@@ -602,83 +470,5 @@ const reloadConfig = async () => {
 const clearMessage = () => {
   reloadMessage.value = ''
   reloadSuccess.value = false
-}
-
-const refreshWikiPages = async () => {
-  if (!canAccessAdmin.value) return
-
-  isRefreshingWiki.value = true
-  reloadMessage.value = ''
-
-  try {
-    const response = await fetch('/api/admin/pages/wiki/refresh', {
-      method: 'POST',
-      // #135: authenticate via the httpOnly session cookie, not a JS-held token.
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-    })
-
-    const result = await response.json()
-
-    if (response.ok && result.success) {
-      reloadSuccess.value = true
-      reloadMessage.value = result.message || 'Wiki pages refreshed successfully'
-    } else {
-      reloadSuccess.value = false
-      reloadMessage.value = result.error || result.message || 'Failed to refresh wiki pages'
-    }
-  } catch (error) {
-    console.error('Wiki refresh error:', error)
-    reloadSuccess.value = false
-    reloadMessage.value = error instanceof Error ? error.message : 'Network error occurred'
-  } finally {
-    isRefreshingWiki.value = false
-
-    // Auto-clear the message after 5 seconds
-    setTimeout(() => {
-      clearMessage()
-    }, 5000)
-  }
-}
-
-const refreshSitePages = async () => {
-  if (!canAccessAdmin.value) return
-
-  isRefreshingSite.value = true
-  reloadMessage.value = ''
-
-  try {
-    const response = await fetch('/api/admin/pages/site/refresh', {
-      method: 'POST',
-      // #135: authenticate via the httpOnly session cookie, not a JS-held token.
-      credentials: 'include',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-    })
-
-    const result = await response.json()
-
-    if (response.ok && result.success) {
-      reloadSuccess.value = true
-      reloadMessage.value = result.message || 'Site pages refreshed successfully'
-    } else {
-      reloadSuccess.value = false
-      reloadMessage.value = result.error || result.message || 'Failed to refresh site pages'
-    }
-  } catch (error) {
-    console.error('Site refresh error:', error)
-    reloadSuccess.value = false
-    reloadMessage.value = error instanceof Error ? error.message : 'Network error occurred'
-  } finally {
-    isRefreshingSite.value = false
-
-    // Auto-clear the message after 5 seconds
-    setTimeout(() => {
-      clearMessage()
-    }, 5000)
-  }
 }
 </script>

@@ -109,6 +109,15 @@ pub struct PublicGroupsioConfig {
     pub enabled: bool,
 }
 
+/// Whether the cmi5 training modules are on (#306): the SPA builds its "My
+/// Modules" and "Training Modules" entries and pages from this, so a server
+/// with `[cmi5] enabled = false` shows neither instead of pages whose every
+/// request is refused.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PublicCmi5Config {
+    pub enabled: bool,
+}
+
 /// Membership facts the SPA needs to render the billing card. No secrets: the
 /// checkout/portal flow mints hosted URLs server-side, so not even a publishable
 /// key is exposed.
@@ -181,6 +190,7 @@ pub struct PublicConfig {
     pub membership: PublicMembershipConfig,
     pub tool_billing: PublicToolBillingConfig,
     pub visitors: PublicVisitorsConfig,
+    pub cmi5: PublicCmi5Config,
 }
 
 /// The configured default theme, if it is one a member could choose (#305).
@@ -268,6 +278,9 @@ fn build_public_config(state: &AppState) -> PublicConfig {
         },
         visitors: PublicVisitorsConfig {
             enabled: config.visitors.enabled,
+        },
+        cmi5: PublicCmi5Config {
+            enabled: config.cmi5.enabled,
         },
     }
 }

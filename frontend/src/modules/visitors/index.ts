@@ -44,4 +44,11 @@ export const visitors: AppModule = {
       load: () => import('./AdminCard.vue'),
     },
   ],
+  profileCards: [
+    {
+      id: 'visitor-pass',
+      placement: 'lead',
+      load: () => import('@/components/VisitorPassCard.vue'),
+    },
+  ],
 }

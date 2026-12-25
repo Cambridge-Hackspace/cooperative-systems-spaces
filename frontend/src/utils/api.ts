@@ -1645,3 +1645,21 @@ export const cmi5Api = {
     return apiClient.post<import('@/types').Cmi5LaunchResponse>(`/cmi5/aus/${auId}/launch`)
   },
 }
+
+/**
+ * Refresh the wiki's or the site's pages from their Git repositories (#306:
+ * the wiki and site modules' dashboard cards). Raw fetch rather than
+ * apiClient, as the dashboard always did: the card reads the server's own
+ * `message` on success, which the envelope helper does not keep. Each path is
+ * a literal on its own `fetch(` line, so checks/tests/route_parity.rs sees it.
+ */
+const PAGES_REFRESH: RequestInit = {
+  method: 'POST',
+  // #135: authenticate via the httpOnly session cookie, not a JS-held token.
+  credentials: 'include',
+  headers: { 'Content-Type': 'application/json' },
+}
+export const pagesAdminApi = {
+  refreshWiki: () => fetch('/api/admin/pages/wiki/refresh', PAGES_REFRESH),
+  refreshSite: () => fetch('/api/admin/pages/site/refresh', PAGES_REFRESH),
+}

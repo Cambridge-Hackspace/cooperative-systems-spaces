@@ -88,3 +88,53 @@ describe('the router', () => {
     expect([...asked].sort()).toEqual(['admin.access', 'staff.access'])
   })
 })
+
+// Each module's admin page, by deep link, with only that module on and with
+// every module but it on. Written out rather than read off the modules.
+const PAGES = [
+  { key: 'calendar', path: '/events', name: 'events' },
+  { key: 'pages.wiki_enabled', path: '/wiki/Home', name: 'wiki' },
+  { key: 'cmi5', path: '/modules', name: 'my-modules' },
+  { key: 'cmi5', path: '/admin/cmi5', name: 'admin-cmi5' },
+  { key: 'pages.site_enabled', path: '/page/about', name: 'site' },
+  { key: 'groupsio', path: '/admin/groupsio', name: 'admin-groupsio' },
+  { key: 'membership', path: '/admin/membership', name: 'admin-membership' },
+  { key: 'tool_billing', path: '/admin/tool-billing', name: 'admin-tool-billing' },
+  { key: 'visitors', path: '/admin/visitors', name: 'admin-visitors' },
+]
+
+/** Only the modules named on: `block` for a block's `enabled`, `block.flag` for a flag in one. */
+function modulesOn(...keys: string[]): PublicConfig {
+  const config: Record<string, Record<string, unknown>> = {}
+  for (const p of PAGES) {
+    const [block = p.key, flag = 'enabled'] = p.key.split('.')
+    config[block] = { ...config[block], [flag]: keys.includes(p.key) }
+  }
+  return config as unknown as PublicConfig
+}
+
+describe("each module's page", () => {
+  async function landAt(path: string, config: PublicConfig) {
+    vi.resetModules()
+    api.get.mockResolvedValue({ success: true, data: config })
+    const pinia = (await import('pinia')).createPinia()
+    ;(await import('pinia')).setActivePinia(pinia)
+    const { useAuthStore } = await import('@/stores/auth')
+    const auth = useAuthStore()
+    auth.user = { id: 'u', username: 'u', email: 'u@e.invalid', full_name: 'U', role: 'x' } as never
+    auth.permissions = ['member.access', 'staff.access', 'admin.access']
+    auth.initialized = true
+    const router = (await import('@/router')).default
+    await router.push(path)
+    return router.currentRoute.value
+  }
+
+  it.each(PAGES)('$path opens when only its module is on', async (p) => {
+    expect((await landAt(p.path, modulesOn(p.key))).name).toBe(p.name)
+  })
+
+  it.each(PAGES)('$path is not found when every module but its own is on', async (p) => {
+    const rest = PAGES.filter((o) => o.key !== p.key).map((o) => o.key)
+    expect((await landAt(p.path, modulesOn(...rest))).name).toBe('not-found')
+  })
+})

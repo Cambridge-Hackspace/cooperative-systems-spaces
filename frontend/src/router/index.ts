@@ -32,11 +32,6 @@ const router = createRouter({
       component: () => import('@/views/JoinView.vue'),
     },
     {
-      path: '/events',
-      name: 'events',
-      component: () => import('@/views/EventsView.vue'),
-    },
-    {
       path: '/directions',
       name: 'directions',
       component: () => import('@/views/DirectionsView.vue'),
@@ -202,15 +197,6 @@ const router = createRouter({
       },
     },
     {
-      path: '/admin/cmi5',
-      name: 'admin-cmi5',
-      component: () => import('@/components/Cmi5Management.vue'),
-      meta: {
-        requiresAuth: true,
-        requiredPermission: 'admin.access',
-      },
-    },
-    {
       // #296: sign the documents a signing step asks for.
       path: '/sign/:stepId',
       name: 'sign-documents',
@@ -224,22 +210,6 @@ const router = createRouter({
       path: '/signatures/:id',
       name: 'signed-copy',
       component: () => import('@/views/SignedCopyView.vue'),
-      meta: {
-        requiresAuth: true,
-      },
-    },
-    {
-      path: '/modules',
-      name: 'my-modules',
-      component: () => import('@/views/Cmi5ModulesView.vue'),
-      meta: {
-        requiresAuth: true,
-      },
-    },
-    {
-      path: '/modules/:auId/play',
-      name: 'cmi5-player',
-      component: () => import('@/views/Cmi5PlayerView.vue'),
       meta: {
         requiresAuth: true,
       },
@@ -276,33 +246,6 @@ const router = createRouter({
       path: '/oauth/logout',
       name: 'oauth-logout',
       component: () => import('@/views/OAuthLogoutView.vue'),
-    },
-    {
-      path: '/admin/groupsio',
-      name: 'admin-groupsio',
-      component: () => import('@/components/GroupsioManagement.vue'),
-      meta: {
-        requiresAuth: true,
-        requiredPermission: 'admin.access',
-      },
-    },
-    {
-      path: '/admin/membership',
-      name: 'admin-membership',
-      component: () => import('@/components/MembershipManagement.vue'),
-      meta: {
-        requiresAuth: true,
-        requiredPermission: 'admin.access',
-      },
-    },
-    {
-      path: '/admin/tool-billing',
-      name: 'admin-tool-billing',
-      component: () => import('@/components/ToolBillingManagement.vue'),
-      meta: {
-        requiresAuth: true,
-        requiredPermission: 'admin.access',
-      },
     },
     {
       path: '/admin/doors',
@@ -381,16 +324,6 @@ const router = createRouter({
       meta: {
         requiresAuth: true,
       },
-    },
-    {
-      path: '/wiki/:slug(.*)*',
-      name: 'wiki',
-      component: () => import('@/views/WikiView.vue'),
-    },
-    {
-      path: '/page/:slug(.*)*',
-      name: 'site',
-      component: () => import('@/views/SiteView.vue'),
     },
     {
       path: '/:pathMatch(.*)*',

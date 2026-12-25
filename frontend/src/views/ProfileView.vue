@@ -52,8 +52,12 @@
       <router-link to="/profile/notifications" class="btn btn-primary btn-sm">Choose</router-link>
     </div>
 
+    <!-- Modules' cards that lead the member's own profile (#306) -->
+    <template v-if="isOwnProfile">
+      <component :is="card.component" v-for="card in leadCards" :key="card.id" class="mb-6" />
+    </template>
+
     <!-- Email addresses (#118): own profile, or a manager viewing someone else's -->
-    <VisitorPassCard v-if="visitorsEnabled && isOwnProfile" />
     <EmailAddressesCard
       v-if="userId && (isOwnProfile || canManageUsers)"
       :user-id="userId"
@@ -82,14 +86,13 @@
       <router-link to="/profile/card" class="btn btn-primary btn-sm">Manage</router-link>
     </div>
 
-    <!-- Mailing List subscription (own profile only, when the module is enabled) -->
-    <MembershipCard v-if="isOwnProfile && membershipEnabled" class="mb-6" />
+    <!-- Modules' cards on the member's own profile: membership, tool billing,
+         mailing list -- whichever the server has on (#306) -->
+    <template v-if="isOwnProfile">
+      <component :is="card.component" v-for="card in bodyCards" :key="card.id" class="mb-6" />
+    </template>
 
     <SignedDocumentsCard v-if="isOwnProfile" class="mb-6" />
-
-    <ToolBillingCard v-if="isOwnProfile && toolBillingEnabled" class="mb-6" />
-
-    <MailingListCard v-if="isOwnProfile && groupsioEnabled" class="mb-6" />
 
     <!-- Theme Picker (only shown for own profile) -->
     <ThemePicker v-if="isOwnProfile" :user-id="userId" />
@@ -102,21 +105,18 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, defineAsyncComponent, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useConfigStore } from '@/stores/config'
 import UserProfile from '@/components/UserProfile.vue'
 import ThemePicker from '@/components/ThemePicker.vue'
-import MailingListCard from '@/components/MailingListCard.vue'
-import MembershipCard from '@/components/MembershipCard.vue'
-import ToolBillingCard from '@/components/ToolBillingCard.vue'
 import InstanceQrCard from '@/components/InstanceQrCard.vue'
 import EmailAddressesCard from '@/components/EmailAddressesCard.vue'
-import VisitorPassCard from '@/components/VisitorPassCard.vue'
 import StripeCustomersCard from '@/components/StripeCustomersCard.vue'
 import SignedDocumentsCard from '@/components/SignedDocumentsCard.vue'
 import { apiClient, mfaApi } from '@/utils/api'
+import { profileCards, type ProfilePlacement } from '@/modules/registry'
 import type { User } from '@/types'
 
 const route = useRoute()
@@ -131,12 +131,17 @@ const error = ref<string | null>(null)
 const mfaAvailable = ref(false)
 /** True when the server has a profile field configured to hold a card id. */
 const cardFieldConfigured = computed(() => !!configStore.cardIdField())
-/** True when the Groups.io mailing-list module is enabled server-side. */
-const groupsioEnabled = computed(() => configStore.groupsioEnabled())
-const membershipEnabled = computed(() => configStore.membershipEnabled())
-const toolBillingEnabled = computed(() => configStore.toolBillingEnabled())
 const stripeEnabled = computed(() => configStore.stripeEnabled())
-const visitorsEnabled = computed(() => configStore.visitorsEnabled())
+
+/** The enabled modules' cards for one place on the profile, loaded on demand (#306). */
+function moduleCards(placement: ProfilePlacement) {
+  return profileCards(configStore.config, placement).map((card) => ({
+    id: card.id,
+    component: defineAsyncComponent(card.load),
+  }))
+}
+const leadCards = computed(() => moduleCards('lead'))
+const bodyCards = computed(() => moduleCards('body'))
 
 // Computed properties
 const userId = computed(() => {

@@ -76,6 +76,11 @@ export interface PublicVisitorsConfig {
   enabled: boolean
 }
 
+/** Whether the cmi5 training modules are on (#306). */
+export interface PublicCmi5Config {
+  enabled: boolean
+}
+
 export interface PublicToolBillingConfig {
   enabled: boolean
   billing_mode: string
@@ -132,7 +137,16 @@ export interface PublicConfig {
   groupsio?: PublicGroupsioConfig
   membership?: PublicMembershipConfig
   tool_billing?: PublicToolBillingConfig
+  cmi5?: PublicCmi5Config
   visitors?: PublicVisitorsConfig
+}
+
+/**
+ * Whether a pages link setting puts the link in the site's navigation. Shared
+ * by the store's own checks and the wiki and site modules' entries (#306).
+ */
+export function linkInNav(link: string | undefined): boolean {
+  return link === 'Navigation' || link === 'Both'
 }
 
 export const useConfigStore = defineStore('config', () => {
@@ -223,7 +237,7 @@ export const useConfigStore = defineStore('config', () => {
     }
     const link = config.value?.pages?.wiki_link
     console.log('Wiki link location:', link)
-    return link === 'Navigation' || link === 'Both'
+    return linkInNav(link)
   }
 
   function shouldShowSiteInNav(): boolean {
@@ -233,7 +247,7 @@ export const useConfigStore = defineStore('config', () => {
     }
     const link = config.value?.pages?.site_link
     console.log('Site link location:', link)
-    return link === 'Navigation' || link === 'Both'
+    return linkInNav(link)
   }
 
   function shouldShowWikiOnHomePage(): boolean {

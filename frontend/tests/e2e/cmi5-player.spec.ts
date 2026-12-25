@@ -11,10 +11,12 @@
 
 import { expect, test } from '@playwright/test'
 
-import { arm, reset, signIn } from './fake'
+import { arm, reset, setModules, signIn } from './fake'
 
 test.beforeEach(async ({ request }) => {
   await reset(request)
+  // cmi5 is a module the server switches on (#306); the fake's modules start off.
+  await setModules(request, { cmi5: true })
 })
 
 test('a learner opens a module and the player renders it to completion', async ({ page }) => {

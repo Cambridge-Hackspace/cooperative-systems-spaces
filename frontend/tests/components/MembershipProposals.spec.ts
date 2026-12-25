@@ -149,6 +149,17 @@ describe('MembershipProposals', () => {
     expect(w.emitted('changed')).toBeUndefined()
   })
 
+  it('offers no save when the settings never loaded, so defaults cannot overwrite them', async () => {
+    api.automation.mockReturnValue(fail('Failed to load the automation settings'))
+    const w = await mounted()
+    // The page drew, with the load's refusal -- so the button's state is this case's.
+    expect(w.find('[role="alert"]').text()).toContain('automation settings')
+    expect(w.find('.save-automation').attributes('disabled')).toBeDefined()
+    await w.find('.save-automation').trigger('click')
+    await flushPromises()
+    expect(api.setAutomation).not.toHaveBeenCalled()
+  })
+
   it('loads each row, and saves only the rows that changed, each whole', async () => {
     const w = await mounted()
     const sel = (row: string, kind: string) =>

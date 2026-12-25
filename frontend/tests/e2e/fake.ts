@@ -48,7 +48,22 @@ export async function requests(
 }
 
 /** Switch a module on or off in the config the fake serves (#306). */
-export async function setModules(request: APIRequestContext, modules: { visitors: boolean }) {
+export async function setModules(
+  request: APIRequestContext,
+  modules: Partial<
+    Record<
+      | 'calendar'
+      | 'wiki'
+      | 'site'
+      | 'cmi5'
+      | 'visitors'
+      | 'groupsio'
+      | 'membership'
+      | 'tool_billing',
+      boolean
+    >
+  >
+) {
   const res = await request.post('/__fake/modules', { data: modules })
   if (!res.ok()) throw new Error(`fake modules failed: ${res.status()}`)
 }

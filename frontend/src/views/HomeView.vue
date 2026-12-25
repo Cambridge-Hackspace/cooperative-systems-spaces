@@ -90,28 +90,31 @@
       </div>
     </section>
 
-    <!-- Calendar Events Section -->
-    <div class="mt-16">
-      <CalendarEvents :timezone="siteTimezone" />
-    </div>
+    <!-- Modules' sections: the calendar's coming events, when it is on (#306) -->
+    <component :is="slot.component" v-for="slot in moduleSlots" :key="slot.id" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, defineAsyncComponent, onMounted } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { useConfigStore } from '@/stores/config'
-import CalendarEvents from '@/components/CalendarEvents.vue'
 import BrandContact from '@/components/BrandContact.vue'
 import BrandPage from '@/components/BrandPage.vue'
 import { schedulesApi, homeLinksApi } from '@/utils/api'
+import { homeSlots } from '@/modules/registry'
 import type { DayOfWeek, HomeLink, HomeLinkAudience, Schedule } from '@/types'
 
 const authStore = useAuthStore()
 const configStore = useConfigStore()
 const siteName = computed(() => configStore.siteName())
-/** Event times belong to the building, not to whoever is reading the page. */
-const siteTimezone = computed(() => configStore.siteTimezone())
+/** The enabled modules' sections, each loaded on demand (#306). */
+const moduleSlots = computed(() =>
+  homeSlots(configStore.config).map((slot) => ({
+    id: slot.id,
+    component: defineAsyncComponent(slot.load),
+  }))
+)
 
 /** Public schedules drive the "Hours today" panel. */
 const publicSchedules = ref<Schedule[]>([])
