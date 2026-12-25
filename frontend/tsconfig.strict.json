@@ -49,13 +49,16 @@
   // The three account-recovery views were written under strict and added here
   // when they landed, which is the cheap version of that work: a new file costs
   // nothing to hold to the standard, and the expensive part of this ratchet is
-  // only ever retrofitting old ones.
+  // only ever retrofitting old ones. The feature modules (#306) are new in the
+  // same way and joined under the same terms.
   "include": [
     "src/types/**/*.ts",
     "src/components/schedule_templates.ts",
     "src/views/ForgotPasswordView.vue",
     "src/views/ResetPasswordView.vue",
     "src/views/VerifyEmailView.vue",
+    "src/modules/**/*.ts",
+    "src/modules/**/*.vue",
     "tests/unit/**/*.ts",
     "tests/structure/**/*.ts"
   ]

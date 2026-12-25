@@ -499,7 +499,7 @@ onBeforeUnmount(() => {
 onMounted(async () => {
   globalLoading.value = true
   try {
-    await Promise.all([authStore.initialize(), configStore.fetchConfig()])
+    await Promise.all([authStore.initialize(), configStore.ensureLoaded()])
   } catch (error) {
     console.error('Initialization failed:', error)
     addNotification({

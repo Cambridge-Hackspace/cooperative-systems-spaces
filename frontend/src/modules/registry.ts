@@ -1,0 +1,81 @@
+// Features are modules the app is assembled from (#306).
+//
+// A module is a feature a server can switch on or off: visitors, doors, the
+// calendar, and so on. Each one declares what it adds to the app -- its
+// routes, its cards on the admin dashboard -- and the shell builds itself from
+// the modules the server reports as enabled. A module that is off registers no
+// routes, so its URLs reach the not-found page instead of rendering an empty
+// one, and contributes no cards.
+//
+// Modules are in-repo: loading one from outside the bundle is out of scope
+// until a space needs it.
+
+import type { AsyncComponentLoader } from 'vue'
+import type { RouteRecordRaw, Router } from 'vue-router'
+import type { PublicConfig } from '@/stores/config'
+import { visitors } from './visitors'
+
+export interface AdminCard {
+  /** Unique across modules; the dashboard keys and tests by it. */
+  id: string
+  /** The permission a member needs to see the card (#301). */
+  permission: string
+  /** Loads the card, as a route loads its page, so a module's cards cost nothing until shown. */
+  load: AsyncComponentLoader
+}
+
+export interface AppModule {
+  id: string
+  /** Whether the server has this module switched on, read off /config/public. */
+  enabled: (config: PublicConfig | null) => boolean
+  routes: RouteRecordRaw[]
+  adminCards?: AdminCard[]
+}
+
+// prettier-ignore
+export const MODULES: readonly AppModule[] = [
+  visitors,
+]
+
+export function enabledModules(
+  config: PublicConfig | null,
+  modules: readonly AppModule[] = MODULES
+): AppModule[] {
+  return modules.filter((m) => m.enabled(config))
+}
+
+/**
+ * Add each enabled module's routes to `router`, once. Returns the names of the
+ * routes it added; a route already present is left alone, so calling this
+ * again is harmless.
+ */
+export function installModuleRoutes(
+  router: Router,
+  config: PublicConfig | null,
+  modules: readonly AppModule[] = MODULES
+): string[] {
+  const added: string[] = []
+  for (const m of enabledModules(config, modules)) {
+    for (const route of m.routes) {
+      const name = route.name
+      if (typeof name !== 'string') {
+        throw new Error(`module ${m.id}: every route needs a string name, so it is added once`)
+      }
+      if (router.hasRoute(name)) continue
+      router.addRoute(route)
+      added.push(name)
+    }
+  }
+  return added
+}
+
+/** The admin dashboard's module cards this member may see, in module order. */
+export function adminCards(
+  config: PublicConfig | null,
+  can: (permission: string) => boolean,
+  modules: readonly AppModule[] = MODULES
+): AdminCard[] {
+  return enabledModules(config, modules)
+    .flatMap((m) => m.adminCards ?? [])
+    .filter((card) => can(card.permission))
+}

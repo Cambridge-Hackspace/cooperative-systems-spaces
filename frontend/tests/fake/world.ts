@@ -102,6 +102,20 @@ function user(over: Partial<User> = {}): User {
 }
 
 /** The whole world, rebuilt for each test run so specs cannot leak into each other. */
+/**
+ * What each seeded tier carries (server/migrations/..._add_rbac and
+ * _roles_are_data), written out as the seed states it rather than derived
+ * from the client: only staff and admin carry staff access, only admin carries
+ * admin access. `/auth/me` reports these, as the real server does.
+ */
+export const TIER_PERMISSIONS: Record<string, string[]> = {
+  guest: [],
+  historical: [],
+  active: ['member.access'],
+  staff: ['member.access', 'staff.access'],
+  admin: ['member.access', 'staff.access', 'admin.access'],
+}
+
 export class World {
   users: User[] = []
   profileFields: ProfileField[] = []
@@ -124,6 +138,12 @@ export class World {
   challenges = new Map<string, string>()
   /** Unspent recovery codes for the enrolled user. Consumed on use. */
   recoveryCodes: string[] = []
+  /**
+   * Whether the visitors module is on (#306). Off by default, as the fake's
+   * config had no visitors block before; a spec turns it on through
+   * `/__fake/modules` to see the module both ways.
+   */
+  visitorsEnabled = false
   armed: Armed[] = []
   /** Every request the fake has seen, so a spec can assert on retries. */
   requests: Array<{ method: string; path: string }> = []
@@ -154,6 +174,7 @@ export class World {
       }),
     ]
     this.challenges.clear()
+    this.visitorsEnabled = false
     this.recoveryCodes = ['ABCD-EFGH-JKLM', 'NPQR-STUV-WXYZ']
     this.profileFields = [
       {

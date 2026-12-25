@@ -47,6 +47,12 @@ export async function requests(
   return body.data ?? []
 }
 
+/** Switch a module on or off in the config the fake serves (#306). */
+export async function setModules(request: APIRequestContext, modules: { visitors: boolean }) {
+  const res = await request.post('/__fake/modules', { data: modules })
+  if (!res.ok()) throw new Error(`fake modules failed: ${res.status()}`)
+}
+
 export const PASSWORD = 'fake-password'
 
 /**

@@ -141,6 +141,18 @@ export const useConfigStore = defineStore('config', () => {
   const loading = ref(false)
   const error = ref<string | null>(null)
 
+  // The first load, shared: the router's first navigation and App's boot both
+  // wait on it, and only one request goes out (#306). fetchConfig() records a
+  // failure in `error` rather than throwing, so a load that brought no config
+  // is forgotten and the next caller asks again. fetchConfig() still refreshes.
+  let firstLoad: Promise<void> | null = null
+  function ensureLoaded(): Promise<void> {
+    firstLoad ??= fetchConfig().then(() => {
+      if (!config.value) firstLoad = null
+    })
+    return firstLoad
+  }
+
   // Actions
   async function fetchConfig() {
     loading.value = true
@@ -327,6 +339,7 @@ export const useConfigStore = defineStore('config', () => {
     loading,
     error,
     fetchConfig,
+    ensureLoaded,
     shouldShowWikiInNav,
     shouldShowSiteInNav,
     shouldShowWikiOnHomePage,

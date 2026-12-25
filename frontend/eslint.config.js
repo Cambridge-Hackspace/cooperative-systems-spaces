@@ -94,7 +94,12 @@ export default tseslint.config(
     // The ratchet's current reach. Keep in step with tsconfig.strict.json's
     // `include`; a path in one and not the other is a gap that looks like
     // coverage.
-    files: ['src/types/**/*.ts', 'src/components/schedule_templates.ts', 'tests/**/*.ts'],
+    files: [
+      'src/types/**/*.ts',
+      'src/components/schedule_templates.ts',
+      'src/modules/**/*.ts',
+      'tests/**/*.ts',
+    ],
     rules: {
       '@typescript-eslint/no-unsafe-member-access': 'error',
       '@typescript-eslint/no-unsafe-assignment': 'error',
