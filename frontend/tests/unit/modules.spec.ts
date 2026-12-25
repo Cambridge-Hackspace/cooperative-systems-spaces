@@ -21,7 +21,9 @@ import {
   enabledModules,
   installModuleRoutes,
   MODULES,
+  profileCards,
   type AppModule,
+  type ProfilePlacement,
 } from '@/modules/registry'
 import { visitors } from '@/modules/visitors'
 import { useConfigStore } from '@/stores/config'
@@ -94,6 +96,25 @@ describe('the registry', () => {
     expect(adminCards(null, () => false, mods)).toEqual([])
   })
 
+  it("gives one place on the profile the enabled modules' cards for it, in module order", () => {
+    const withProfile = (id: string, enabled: boolean, places: ProfilePlacement[]): AppModule => ({
+      ...fake(id, enabled),
+      profileCards: places.map((placement, i) => ({
+        id: `${id}-${i}`,
+        placement,
+        load: () => Promise.resolve({}),
+      })),
+    })
+    const mods = [
+      withProfile('b', true, ['body', 'lead']),
+      withProfile('a', true, ['body']),
+      withProfile('off', false, ['lead', 'body']),
+      fake('none', true),
+    ]
+    expect(profileCards(null, 'body', mods).map((c) => c.id)).toEqual(['b-0', 'a-0'])
+    expect(profileCards(null, 'lead', mods).map((c) => c.id)).toEqual(['b-1'])
+  })
+
   it('keeps module order', () => {
     expect(enabledModules(null, [fake('b', true), fake('a', true)]).map((m) => m.id)).toEqual([
       'b',
@@ -125,10 +146,28 @@ describe('the visitors module', () => {
 // Written out here rather than read off the modules, so the table is the
 // check: each module, the config block that switches it, the pages it owns
 // and its dashboard card.
-const EXPECTED: Record<string, { key: string; paths: string[]; card: string }> = {
-  groupsio: { key: 'groupsio', paths: ['/admin/groupsio'], card: 'groupsio' },
-  membership: { key: 'membership', paths: ['/admin/membership'], card: 'membership' },
-  'tool-billing': { key: 'tool_billing', paths: ['/admin/tool-billing'], card: 'tool-billing' },
+const EXPECTED: Record<
+  string,
+  { key: string; paths: string[]; card: string; profile: [string, ProfilePlacement] }
+> = {
+  groupsio: {
+    key: 'groupsio',
+    paths: ['/admin/groupsio'],
+    card: 'groupsio',
+    profile: ['mailing-list', 'body'],
+  },
+  membership: {
+    key: 'membership',
+    paths: ['/admin/membership'],
+    card: 'membership',
+    profile: ['membership', 'body'],
+  },
+  'tool-billing': {
+    key: 'tool_billing',
+    paths: ['/admin/tool-billing'],
+    card: 'tool-billing',
+    profile: ['tool-billing', 'body'],
+  },
   visitors: {
     key: 'visitors',
     paths: [
@@ -138,6 +177,7 @@ const EXPECTED: Record<string, { key: string; paths: string[]; card: string }> =
       '/visitor-kiosk',
     ],
     card: 'visitors',
+    profile: ['visitor-pass', 'lead'],
   },
 }
 
@@ -147,6 +187,13 @@ function onlyOn(key: string | null): PublicConfig {
     Object.values(EXPECTED).map((e) => [e.key, { enabled: e.key === key }])
   )
   return blocks as unknown as PublicConfig
+}
+
+/** A config with every module in the table switched on. */
+function onlyOnAll(): PublicConfig {
+  return Object.fromEntries(
+    Object.values(EXPECTED).map((e) => [e.key, { enabled: true }])
+  ) as unknown as PublicConfig
 }
 
 describe('the modules', () => {
@@ -166,17 +213,34 @@ describe('the modules', () => {
     }
   )
 
-  it.each(Object.entries(EXPECTED))('%s owns its pages and its card', (id, { paths, card }) => {
-    const m = MODULES.find((x) => x.id === id)
-    expect(m?.routes.map((r) => r.path).sort()).toEqual([...paths].sort())
-    expect(m?.adminCards?.map((c) => c.id)).toEqual([card])
+  it.each(Object.entries(EXPECTED))(
+    '%s owns its pages, its dashboard card and its profile card',
+    (id, { paths, card, profile }) => {
+      const m = MODULES.find((x) => x.id === id)
+      expect(m?.routes.map((r) => r.path).sort()).toEqual([...paths].sort())
+      expect(m?.adminCards?.map((c) => c.id)).toEqual([card])
+      expect(m?.profileCards?.map((c) => [c.id, c.placement])).toEqual([profile])
+    }
+  )
+
+  it('puts the profile body in the order membership, tool billing, mailing list', () => {
+    // The order the profile had before its cards came from modules.
+    const all = onlyOnAll()
+    expect(profileCards(all, 'body').map((c) => c.id)).toEqual([
+      'membership',
+      'tool-billing',
+      'mailing-list',
+    ])
+    expect(profileCards(all, 'lead').map((c) => c.id)).toEqual(['visitor-pass'])
   })
 
   it('never share a route name or a card id, which would add one and drop the other', () => {
     const names = MODULES.flatMap((m) => m.routes.map((r) => r.name))
     const cards = MODULES.flatMap((m) => (m.adminCards ?? []).map((c) => c.id))
+    const profile = MODULES.flatMap((m) => (m.profileCards ?? []).map((c) => c.id))
     expect(new Set(names).size).toBe(names.length)
     expect(new Set(cards).size).toBe(cards.length)
+    expect(new Set(profile).size).toBe(profile.length)
   })
 })
 

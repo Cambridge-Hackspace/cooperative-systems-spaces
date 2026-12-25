@@ -118,6 +118,28 @@ for (const m of ADMIN_MODULES) {
   })
 }
 
+test.describe("the member's own profile", () => {
+  // One module's profile card both ways, in the real bundle: the card is
+  // loaded on demand, and this is where that load is seen to work. Which
+  // module gets which card, and where, is ProfileView-modules.spec.
+  test('has the visitor pass when visitors is on, and not when it is off', async ({
+    page,
+    request,
+  }) => {
+    await setModules(request, { visitors: true })
+    await signIn(page, 'ada')
+    await page.goto('/profile/me')
+    await expect(page.getByRole('heading', { name: 'Your visitor pass' })).toBeVisible()
+
+    await setModules(request, { visitors: false })
+    await page.goto('/profile/me')
+    // The profile drew -- its password link is there -- so the pass's
+    // absence is the module's.
+    await expect(page.locator('a[href="/profile/password"]')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Your visitor pass' })).toHaveCount(0)
+  })
+})
+
 test("the fake's module switch refuses a key it does not know", async ({ request }) => {
   // The apparatus's own check: a misspelt module would otherwise switch
   // nothing, and an 'off' test would pass against a module that was never on.

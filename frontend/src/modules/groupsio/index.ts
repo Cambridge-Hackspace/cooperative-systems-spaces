@@ -21,4 +21,11 @@ export const groupsio: AppModule = {
       load: () => import('./AdminCard.vue'),
     },
   ],
+  profileCards: [
+    {
+      id: 'mailing-list',
+      placement: 'body',
+      load: () => import('@/components/MailingListCard.vue'),
+    },
+  ],
 }

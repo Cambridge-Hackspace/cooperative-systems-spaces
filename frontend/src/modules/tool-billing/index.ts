@@ -21,4 +21,11 @@ export const toolBilling: AppModule = {
       load: () => import('./AdminCard.vue'),
     },
   ],
+  profileCards: [
+    {
+      id: 'tool-billing',
+      placement: 'body',
+      load: () => import('@/components/ToolBillingCard.vue'),
+    },
+  ],
 }

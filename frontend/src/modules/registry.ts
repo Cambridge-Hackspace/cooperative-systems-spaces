@@ -27,19 +27,36 @@ export interface AdminCard {
   load: AsyncComponentLoader
 }
 
+/**
+ * Where on a member's own profile a module's card goes: `lead` above the
+ * account's own cards (email addresses and the rest), `body` with the
+ * features' cards below them.
+ */
+export type ProfilePlacement = 'lead' | 'body'
+
+export interface ProfileCard {
+  /** Unique across modules; the profile keys and tests by it. */
+  id: string
+  placement: ProfilePlacement
+  /** Loads the card on demand, as an admin card is loaded. */
+  load: AsyncComponentLoader
+}
+
 export interface AppModule {
   id: string
   /** Whether the server has this module switched on, read off /config/public. */
   enabled: (config: PublicConfig | null) => boolean
   routes: RouteRecordRaw[]
   adminCards?: AdminCard[]
+  /** Cards on the member's own profile. Shown only there, never on someone else's. */
+  profileCards?: ProfileCard[]
 }
 
 // prettier-ignore
 export const MODULES: readonly AppModule[] = [
-  groupsio,
   membership,
   toolBilling,
+  groupsio,
   visitors,
 ]
 
@@ -84,4 +101,15 @@ export function adminCards(
   return enabledModules(config, modules)
     .flatMap((m) => m.adminCards ?? [])
     .filter((card) => can(card.permission))
+}
+
+/** The enabled modules' cards for one place on a member's own profile, in module order. */
+export function profileCards(
+  config: PublicConfig | null,
+  placement: ProfilePlacement,
+  modules: readonly AppModule[] = MODULES
+): ProfileCard[] {
+  return enabledModules(config, modules)
+    .flatMap((m) => m.profileCards ?? [])
+    .filter((card) => card.placement === placement)
 }

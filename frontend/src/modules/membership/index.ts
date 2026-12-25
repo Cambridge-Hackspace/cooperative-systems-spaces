@@ -21,4 +21,11 @@ export const membership: AppModule = {
       load: () => import('./AdminCard.vue'),
     },
   ],
+  profileCards: [
+    {
+      id: 'membership',
+      placement: 'body',
+      load: () => import('@/components/MembershipCard.vue'),
+    },
+  ],
 }

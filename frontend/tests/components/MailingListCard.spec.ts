@@ -6,8 +6,9 @@
 // envelope's `error` or a thrown message).
 //
 // What this spec does NOT prove: that the endpoints answer, or that the module
-// is gated -- ProfileView decides whether to render this at all (Tier 2 in its
-// own spec), and the server tier owns the endpoint behavior.
+// is gated -- the groupsio module decides whether the profile renders it at
+// all (tests/components/ProfileView-modules.spec.ts), and the server tier owns
+// the endpoint behavior.
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
