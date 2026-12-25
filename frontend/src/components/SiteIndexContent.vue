@@ -47,7 +47,7 @@ async function fetchSiteIndex() {
 .site-index-content {
   border-radius: 8px;
   padding: 2rem;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+  @apply shadow;
 }
 
 .loading-state {
@@ -56,8 +56,9 @@ async function fetchSiteIndex() {
 }
 
 .spinner {
-  border: 3px solid #f3f3f3;
-  border-top: 3px solid #3788d8;
+  border-width: 3px;
+  border-style: solid;
+  @apply border-base-300 border-t-primary;
   border-radius: 50%;
   width: 40px;
   height: 40px;
@@ -110,7 +111,7 @@ async function fetchSiteIndex() {
 }
 
 .markdown-content :deep(a:hover) {
-  border-bottom-color: #3788d8;
+  @apply border-b-primary;
 }
 
 .markdown-content :deep(ul),
@@ -124,35 +125,35 @@ async function fetchSiteIndex() {
 }
 
 .markdown-content :deep(code) {
-  background: #f5f5f5;
+  @apply bg-base-200;
   padding: 0.2rem 0.4rem;
   border-radius: 3px;
   font-family: 'Courier New', Courier, monospace;
   font-size: 0.9em;
-  color: #d63384;
+  @apply text-base-content;
 }
 
 .markdown-content :deep(pre) {
-  background: #f8f9fa;
+  @apply bg-base-200;
   padding: 1rem;
   border-radius: 6px;
   overflow-x: auto;
   margin-bottom: 1rem;
-  border: 1px solid #e0e0e0;
+  @apply border border-base-300;
 }
 
 .markdown-content :deep(pre code) {
   background: none;
   padding: 0;
-  color: #333;
+  @apply text-base-content;
   font-size: 0.875rem;
 }
 
 .markdown-content :deep(blockquote) {
-  border-left: 4px solid #3788d8;
+  @apply border-l-4 border-l-primary;
   padding-left: 1rem;
   margin: 1rem 0;
-  color: #666;
+  @apply text-base-content/70;
   font-style: italic;
 }
 
@@ -171,23 +172,23 @@ async function fetchSiteIndex() {
 
 .markdown-content :deep(table th),
 .markdown-content :deep(table td) {
-  border: 1px solid #e0e0e0;
+  @apply border border-base-300;
   padding: 0.75rem;
   text-align: left;
 }
 
 .markdown-content :deep(table th) {
-  background: #f8f9fa;
+  @apply bg-base-200;
   font-weight: 600;
 }
 
 .markdown-content :deep(table tr:hover) {
-  background: #f8f9fa;
+  @apply bg-base-200;
 }
 
 .markdown-content :deep(hr) {
   border: none;
-  border-top: 2px solid #e0e0e0;
+  @apply border-t-2 border-t-base-300;
   margin: 2rem 0;
 }
 

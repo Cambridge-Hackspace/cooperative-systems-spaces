@@ -94,9 +94,6 @@ export function colourLiterals(src: string): string[] {
 const BUDGET: Record<string, number> = {
   'src/components/DeviceManagement.vue': 52,
   'src/components/FacilityGraph.vue': 14,
-  'src/components/PageNavigation.vue': 9,
-  'src/components/PageViewer.vue': 23,
-  'src/components/SiteIndexContent.vue': 15,
   'src/components/ToolEventHistory.vue': 28,
   'src/components/ToolTrainingCard.vue': 68,
 }
