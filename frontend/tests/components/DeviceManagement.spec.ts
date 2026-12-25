@@ -236,7 +236,7 @@ describe('invites', () => {
     await buttonNamed(w, 'Invites').trigger('click')
     await nextTick()
 
-    expect(w.findAll('.invites-table .btn-danger')).toHaveLength(1)
+    expect(w.findAll('.invites-table .btn-error')).toHaveLength(1)
   })
 
   it('asks before expiring, and refreshes afterwards', async () => {
@@ -248,7 +248,7 @@ describe('invites', () => {
     await buttonNamed(w, 'Invites').trigger('click')
     await nextTick()
     mocks.get.mockClear()
-    await w.find('.invites-table .btn-danger').trigger('click')
+    await w.find('.invites-table .btn-error').trigger('click')
     await flushPromises()
 
     expect(mocks.delete).toHaveBeenCalledWith('/admin/devices/invites/ABC')
@@ -263,7 +263,7 @@ describe('invites', () => {
     const w = await page([], [invite()])
     await buttonNamed(w, 'Invites').trigger('click')
     await nextTick()
-    await w.find('.invites-table .btn-danger').trigger('click')
+    await w.find('.invites-table .btn-error').trigger('click')
     await flushPromises()
 
     expect(mocks.delete).not.toHaveBeenCalled()
@@ -330,6 +330,19 @@ describe('renaming and deleting', () => {
     await nextTick()
 
     expect((w.find('.form-input').element as HTMLInputElement).value).toBe('Front door edge')
+  })
+
+  it('closes the rename dialog from its header and from outside it, renaming nothing', async () => {
+    const w = await page([device({ name: 'Front door edge' })])
+    for (const close of ['.close-btn', '.modal-overlay']) {
+      await w.find('.btn-secondary').trigger('click')
+      await nextTick()
+      expect(w.find('.form-input').exists()).toBe(true)
+      await w.find(close).trigger('click')
+      await nextTick()
+      expect(w.find('.form-input').exists(), `still open after ${close}`).toBe(false)
+    }
+    expect(mocks.patch).not.toHaveBeenCalled()
   })
 
   it('sends the new name and refreshes', async () => {
