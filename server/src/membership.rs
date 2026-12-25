@@ -267,6 +267,8 @@ pub struct MembershipService {
     door_service: Arc<DoorService>,
     /// `None` when Stripe is disabled (cash-only operation).
     stripe: Option<StripeClient>,
+    /// For onboarding's emails (#298); nothing is sent unless they are on.
+    mail: Arc<crate::mail::MailService>,
 }
 
 impl MembershipService {
@@ -275,12 +277,14 @@ impl MembershipService {
         config: Arc<ConfigManager>,
         door_service: Arc<DoorService>,
         stripe: Option<StripeClient>,
+        mail: Arc<crate::mail::MailService>,
     ) -> Arc<Self> {
         Arc::new(Self {
             db,
             config,
             door_service,
             stripe,
+            mail,
         })
     }
 
@@ -509,6 +513,61 @@ impl MembershipService {
         Ok(())
     }
 
+    /// After a tier is written: if it is the onboarding role, the gate now
+    /// holds `uid` -- recorded, and their first email sent if onboarding mail
+    /// is on (#298), without waiting for the daily pass; any other tier ends
+    /// a hold, and with it the reminders.
+    fn track_onboarding(&self, uid: Uuid, to: &str) -> Result<(), DatabaseError> {
+        let cfg = self.config.get_config();
+        let onboarding_role = cfg.membership.onboarding_role.trim();
+        if onboarding_role.is_empty() || to != onboarding_role {
+            return self.db.release_onboarding(uid);
+        }
+        self.db.hold_onboarding(uid)?;
+        // Sent from a task: a tier is written inside a request or the cycle,
+        // and neither should wait on SMTP. Outside a runtime (a unit test)
+        // the daily pass sends it instead.
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let (db, mail) = (self.db.clone(), self.mail.clone());
+            runtime.spawn(async move {
+                if let Ok(Some(user)) = db.find_user_by_id(uid) {
+                    if let Err(e) = crate::onboarding::send_due(&db, &mail, &cfg, &user).await {
+                        warn!("membership: {e}");
+                    }
+                }
+            });
+        }
+        Ok(())
+    }
+
+    /// The onboarding pass of the daily cycle (#298): the reminder table made
+    /// to say exactly who the gate holds -- enrolled members at the onboarding
+    /// role -- and, with onboarding mail on, each of them sent what they are
+    /// owed. Returns how many failed. Nothing at all with no role named.
+    pub async fn onboarding_mail_pass(&self) -> Result<usize, DatabaseError> {
+        let cfg = self.config.get_config();
+        let onboarding_role = cfg.membership.onboarding_role.trim().to_string();
+        if !self.enabled() || onboarding_role.is_empty() {
+            return Ok(0);
+        }
+        let mut held = Vec::new();
+        for user in self.db.enrolled_users()? {
+            if self.db.user_primary_role(user.id)? == onboarding_role {
+                held.push(user);
+            }
+        }
+        let ids: Vec<Uuid> = held.iter().map(|u| u.id).collect();
+        self.db.track_onboarding_holds(&ids)?;
+        let mut errors = 0;
+        for user in &held {
+            if let Err(e) = crate::onboarding::send_due(&self.db, &self.mail, &cfg, user).await {
+                errors += 1;
+                warn!("membership: {e}");
+            }
+        }
+        Ok(errors)
+    }
+
     /// The role to hold `uid` at for onboarding (#297), or `None` when the
     /// gate is off or they have finished the space's course.
     ///
@@ -608,6 +667,7 @@ impl MembershipService {
         self.db.set_user_primary_role(uid, to)?;
         // A role change moves the user in/out of role-based door allow-lists.
         self.door_service.republish_all();
+        self.track_onboarding(uid, to)?;
         let event = match change.kind {
             ChangeKind::Grant => AuditEventType::MembershipGranted,
             ChangeKind::Removal => AuditEventType::MembershipRevoked,
@@ -1311,7 +1371,18 @@ impl MembershipService {
             }
         }
 
-        // 5. The daily digest of proposed role changes: counts only.
+        // 5. Onboarding's emails (#298): after the pass above, so the table
+        //    says who is held now, and a member it just released is not
+        //    reminded.
+        match self.onboarding_mail_pass().await {
+            Ok(errors) => outcome.errors += errors,
+            Err(e) => {
+                outcome.errors += 1;
+                warn!("membership: onboarding mail pass failed: {e}");
+            }
+        }
+
+        // 6. The daily digest of proposed role changes: counts only.
         if let Err(e) = self.send_digest_if_due() {
             outcome.errors += 1;
             warn!("membership: proposals digest failed: {e}");
@@ -1333,7 +1404,9 @@ impl MembershipService {
         if !crate::membership_automation::digest_due(last, Utc::now()) {
             return Ok(());
         }
-        let counts = self.db.role_proposal_counts(last)?;
+        let mut counts = self.db.role_proposal_counts(last)?;
+        // Members the onboarding gate holds (#298): waiting, like a proposal.
+        counts.onboarding_waiting = self.db.onboarding_waiting_count()?;
         if !counts.worth_sending() {
             return Ok(());
         }
@@ -1345,6 +1418,7 @@ impl MembershipService {
                 "proposed": counts.proposed,
                 "applied": counts.applied,
                 "dismissed": counts.dismissed,
+                "onboarding_waiting": counts.onboarding_waiting,
                 "since": last,
             }),
         );

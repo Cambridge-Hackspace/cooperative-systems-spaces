@@ -33,25 +33,57 @@
 // it through the same republish every tier change makes; doors.mjs and
 // cards.mjs own that path.
 
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import {
-  main,
-  ok,
-  assertEq,
-  GET,
-  POST,
-  PUT,
-  account,
-  adminAccount,
-  RUN_TAG,
-} from './lib.mjs'
+import { main, ok, assertEq, GET, POST, PUT, account, adminAccount, RUN_TAG } from './lib.mjs'
 
 const STACK_DIR = process.env.CSS_STACK_DIR ?? '/stack'
 const CONFIG = join(STACK_DIR, 'config.toml')
 const tag = String(RUN_TAG)
   .toLowerCase()
   .replace(/[^a-z0-9]/g, '')
+
+// The onboarding emails' subjects, restated from src/onboarding.rs on purpose:
+// an account gets other mail too (confirming its address), which is not what
+// these checks are about.
+const ONBOARDING_SUBJECTS = [
+  'Sign the membership waiver to activate your access',
+  'Reminder: your door access is waiting on your waiver',
+]
+
+// The smtp sink's store (#298), read as mail.mjs reads it.
+const MAILDIR = join(STACK_DIR, 'mail')
+const messagesTo = (addr) => {
+  let names
+  try {
+    names = readdirSync(MAILDIR).filter((n) => n.endsWith('.eml'))
+  } catch {
+    return []
+  }
+  return names
+    .sort()
+    .map((n) => readFileSync(join(MAILDIR, n), 'utf8'))
+    .filter((m) => m.includes(`X-Sink-Rcpt-To: <${addr}>`))
+    .filter((m) => ONBOARDING_SUBJECTS.includes(m.match(/^Subject: (.*?)\r?$/m)?.[1]))
+}
+const waitForMailTo = async (addr, count, timeoutMs = 5000) => {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const found = messagesTo(addr)
+    if (found.length >= count || Date.now() > deadline) return found
+    await new Promise((r) => setTimeout(r, 100))
+  }
+}
+/** Undo quoted-printable, as a mail client does (see mail.mjs). */
+const decodeQP = (text) =>
+  text
+    .replace(/=\r?\n/g, '')
+    .replace(/=([0-9A-Fa-f]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+/** Absence with time allowed: the sink stays empty for `addr` for `ms`. */
+const noMailTo = async (addr, ms = 3000) => {
+  await new Promise((r) => setTimeout(r, ms))
+  return messagesTo(addr).length === 0
+}
 
 /** The shared pieces: an admin, roles, payments, the config switch. */
 async function setup(level, suffix) {
@@ -86,10 +118,11 @@ async function setup(level, suffix) {
   const original = readFileSync(CONFIG, 'utf8')
   // The role stays named when the gate goes off again: that is how an
   // operator switches it off and releases whoever it held.
-  const setGate = async (on) => {
+  const setGate = async (on, { emails = false } = {}) => {
     const text = original
       .replace(/^onboarding_required = .*/m, `onboarding_required = ${on}`)
       .replace(/^onboarding_role = .*/m, `onboarding_role = "${tierName}"`)
+      .replace(/^onboarding_emails = .*/m, `onboarding_emails = ${emails}`)
     if (text === original) throw new Error('the stack config has no onboarding keys')
     writeFileSync(CONFIG, text)
     return POST('/api/admin/reload-config', T)
@@ -115,7 +148,11 @@ async function refusePhase() {
   try {
     const refused = await setGate(true)
     assertEq('onboarding/no-course-the-gate-will-not-switch-on', 400, refused.status)
-    ok('onboarding/no-course-it-says-why', /no course/.test(refused.text), refused.text.slice(0, 300))
+    ok(
+      'onboarding/no-course-it-says-why',
+      /no course/.test(refused.text),
+      refused.text.slice(0, 300)
+    )
     // The running config kept the gate off.
     const meanwhile = await member('onb_meanwhile')
     await pay(meanwhile)
@@ -234,6 +271,26 @@ async function mainPhase() {
     assertEq('onboarding/a-payer-who-has-not-finished-waits', tierName, await roleOf(ona))
     assertEq('onboarding/the-door-refuses-them', false, await opens(ona))
 
+    // #298, emails off (as shipped): nothing is sent, but the list and the
+    // preview work.
+    ok('onboarding/emails-off-a-held-payer-is-sent-nothing', await noMailTo(ona.user.email))
+    const listed = (await GET('/api/admin/membership/onboarding', T)).json?.data
+    assertEq('onboarding/the-list-says-emails-are-off', false, listed?.emails)
+    const onaRow = (listed?.waiting ?? []).find((w) => w.user_id === ona.user.id)
+    ok('onboarding/the-list-shows-who-waits', !!onaRow, JSON.stringify(listed?.waiting ?? []))
+    assertEq('onboarding/the-list-says-nothing-was-sent', 0, onaRow?.emails_sent)
+    const preview = (await GET('/api/admin/membership/onboarding/preview', T)).json?.data ?? []
+    assertEq(
+      'onboarding/the-preview-is-the-first-email-and-a-reminder',
+      'first,reminder',
+      preview.map((p) => p.kind).join(',')
+    )
+    ok(
+      'onboarding/the-preview-says-where-to-go',
+      (preview[0]?.body ?? '').includes('/onboarding'),
+      preview[0]?.body
+    )
+
     // Everything but the waiver: still waiting.
     await finishAllButTheWaiver(ona)
     assertEq('onboarding/all-but-one-step-is-not-finished', 'incomplete', await courseState(ona))
@@ -241,14 +298,49 @@ async function mainPhase() {
 
     // An existing member who never finished is held back on the next cycle.
     assertEq('onboarding/a-cycle-runs', 200, (await reconcile()).status)
-    assertEq('onboarding/an-unfinished-member-is-held-back-by-the-cycle', tierName, await roleOf(early))
+    assertEq(
+      'onboarding/an-unfinished-member-is-held-back-by-the-cycle',
+      tierName,
+      await roleOf(early)
+    )
     assertEq('onboarding/and-their-door-shuts', false, await opens(early))
+
+    // #298, emails on: a new payer is emailed at once, exactly the preview.
+    const mailing = await setGate(true, { emails: true })
+    assertEq('onboarding/emails-switch-on', 200, mailing.status, mailing.text.slice(0, 300))
+    const mo = await member('onb_mo')
+    await pay(mo)
+    const [first] = await waitForMailTo(mo.user.email, 1)
+    ok('onboarding/emails-on-a-payer-gets-the-first-email-at-once', !!first)
+    ok(
+      'onboarding/the-first-email-is-the-preview',
+      !!first && decodeQP(first).includes(preview[0]?.body ?? '\u0000'),
+      first?.slice(0, 600)
+    )
+    // The cycle sends a held member their first email, and no reminder to
+    // someone emailed a moment ago.
+    await reconcile()
+    ok(
+      'onboarding/the-cycle-emails-a-held-member',
+      (await waitForMailTo(ona.user.email, 1)).length === 1
+    )
+    assertEq(
+      'onboarding/no-reminder-before-its-time',
+      1,
+      (await waitForMailTo(mo.user.email, 2, 2000)).length
+    )
 
     // Signing the waiver finishes the course, and makes a member at once.
     assertEq('onboarding/the-waiver-is-signed', 201, (await signStep(ona, waiverStep))?.status)
     assertEq('onboarding/the-course-is-finished', 'complete', await courseState(ona))
     assertEq('onboarding/finishing-makes-a-member-at-once', 'active', await roleOf(ona))
     assertEq('onboarding/and-the-door-opens', true, await opens(ona))
+    // #298: and their reminders stop -- they are off the list.
+    const after = (await GET('/api/admin/membership/onboarding', T)).json?.data?.waiting ?? []
+    ok(
+      'onboarding/a-member-who-finishes-is-off-the-list',
+      !after.some((w) => w.user_id === ona.user.id)
+    )
 
     // New wording everyone must sign again: back to waiting, door shut.
     const v2 = await POST(`/api/admin/visitors/documents/${waiver?.id}/versions`, {

@@ -5849,6 +5849,155 @@ impl DatabaseManager {
         Ok(())
     }
 
+    // --- onboarding reminders (#298) -----------------------------------------
+
+    /// A held member's reminder state: when the gate first held them, when
+    /// they were last emailed, and how many emails they have had. `None`
+    /// when they are not held.
+    pub fn onboarding_reminder(
+        &self,
+        uid: uuid::Uuid,
+    ) -> Result<
+        Option<(
+            chrono::DateTime<chrono::Utc>,
+            Option<chrono::DateTime<chrono::Utc>>,
+            i32,
+        )>,
+        DatabaseError,
+    > {
+        use crate::schema::onboarding_reminders::dsl::*;
+        let mut conn = self.get_connection()?;
+        onboarding_reminders
+            .filter(user_id.eq(uid))
+            .select((held_since, last_sent_at, sent_count))
+            .first(&mut conn)
+            .optional()
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Record that the gate holds `uid`, from now unless it already did.
+    pub fn hold_onboarding(&self, uid: uuid::Uuid) -> Result<(), DatabaseError> {
+        use crate::schema::onboarding_reminders::dsl::*;
+        let mut conn = self.get_connection()?;
+        diesel::insert_into(onboarding_reminders)
+            .values(user_id.eq(uid))
+            .on_conflict_do_nothing()
+            .execute(&mut conn)
+            .map(|_| ())
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Record that the gate no longer holds `uid`: their reminders stop.
+    pub fn release_onboarding(&self, uid: uuid::Uuid) -> Result<(), DatabaseError> {
+        use crate::schema::onboarding_reminders::dsl::*;
+        let mut conn = self.get_connection()?;
+        diesel::delete(onboarding_reminders.filter(user_id.eq(uid)))
+            .execute(&mut conn)
+            .map(|_| ())
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Make the table say exactly who is held: a row for each of `held`
+    /// (kept if it exists, so `held_since` is when the hold began), and none
+    /// for anyone else. One transaction.
+    pub fn track_onboarding_holds(&self, held: &[uuid::Uuid]) -> Result<(), DatabaseError> {
+        use crate::schema::onboarding_reminders::dsl::*;
+        let mut conn = self.get_connection()?;
+        conn.transaction::<_, diesel::result::Error, _>(|conn| {
+            diesel::delete(onboarding_reminders.filter(diesel::dsl::not(user_id.eq_any(held))))
+                .execute(conn)?;
+            if !held.is_empty() {
+                let rows: Vec<_> = held.iter().map(|uid| user_id.eq(*uid)).collect();
+                diesel::insert_into(onboarding_reminders)
+                    .values(&rows)
+                    .on_conflict_do_nothing()
+                    .execute(conn)?;
+            }
+            Ok(())
+        })
+        .map_err(DatabaseError::Diesel)
+    }
+
+    /// Claim the next email for `uid`: count it sent now, but only if the
+    /// count still reads `expected`. True when this caller won the claim.
+    pub fn claim_onboarding_mail(
+        &self,
+        uid: uuid::Uuid,
+        expected: i32,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool, DatabaseError> {
+        use crate::schema::onboarding_reminders::dsl::*;
+        let mut conn = self.get_connection()?;
+        diesel::update(
+            onboarding_reminders
+                .filter(user_id.eq(uid))
+                .filter(sent_count.eq(expected)),
+        )
+        .set((sent_count.eq(expected + 1), last_sent_at.eq(Some(now))))
+        .execute(&mut conn)
+        .map(|n| n == 1)
+        .map_err(DatabaseError::Diesel)
+    }
+
+    /// Give back a claim whose email was not sent.
+    pub fn unclaim_onboarding_mail(
+        &self,
+        uid: uuid::Uuid,
+        expected: i32,
+        previous: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<(), DatabaseError> {
+        use crate::schema::onboarding_reminders::dsl::*;
+        let mut conn = self.get_connection()?;
+        diesel::update(
+            onboarding_reminders
+                .filter(user_id.eq(uid))
+                .filter(sent_count.eq(expected + 1)),
+        )
+        .set((sent_count.eq(expected), last_sent_at.eq(previous)))
+        .execute(&mut conn)
+        .map(|_| ())
+        .map_err(DatabaseError::Diesel)
+    }
+
+    /// Everyone the gate holds, longest-waiting first, for the admin list:
+    /// `(user, held_since, last_sent_at, sent_count)`.
+    pub fn onboarding_waiting(
+        &self,
+    ) -> Result<
+        Vec<(
+            User,
+            chrono::DateTime<chrono::Utc>,
+            Option<chrono::DateTime<chrono::Utc>>,
+            i32,
+        )>,
+        DatabaseError,
+    > {
+        use crate::schema::onboarding_reminders::dsl as r;
+        use crate::schema::users;
+        let mut conn = self.get_connection()?;
+        r::onboarding_reminders
+            .inner_join(users::table.on(users::id.eq(r::user_id)))
+            .order(r::held_since.asc())
+            .select((
+                User::as_select(),
+                r::held_since,
+                r::last_sent_at,
+                r::sent_count,
+            ))
+            .load(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// How many members the gate holds, for the digest.
+    pub fn onboarding_waiting_count(&self) -> Result<i64, DatabaseError> {
+        use crate::schema::onboarding_reminders::dsl::*;
+        let mut conn = self.get_connection()?;
+        onboarding_reminders
+            .count()
+            .get_result(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
     /// Every enrolled user (has a membership clock), for the renewal cycle.
     pub fn enrolled_users(&self) -> Result<Vec<User>, DatabaseError> {
         use crate::schema::users::dsl::*;
@@ -9926,6 +10075,8 @@ impl DatabaseManager {
             proposed,
             applied,
             dismissed,
+            // Counted by the caller, from the onboarding table (#298).
+            onboarding_waiting: 0,
         })
     }
 

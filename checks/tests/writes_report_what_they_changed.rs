@@ -49,6 +49,33 @@ struct Writer {
 /// the two agree in both directions.
 const WRITERS: &[Writer] = &[
     Writer {
+        name: "hold_onboarding",
+        exempt: Some(
+            "#298: record that the onboarding gate holds a member, \
+                      `on_conflict_do_nothing`. Zero rows means the hold was \
+                      already recorded, which must keep its first `held_since`; \
+                      there is no missing target to report.",
+        ),
+    },
+    Writer {
+        name: "release_onboarding",
+        exempt: Some(
+            "#298: end a hold after any tier change that is not to the \
+                      onboarding role. Run on every tier write, so most find \
+                      no row -- the member was never held -- and that is the \
+                      ordinary case, not a miss.",
+        ),
+    },
+    Writer {
+        name: "unclaim_onboarding_mail",
+        exempt: Some(
+            "#298: give back a claimed email whose send failed, only if \
+                      the claim is still this caller's. Zero rows means the \
+                      member was released meanwhile (row gone) or the count \
+                      moved on; either way there is nothing to give back.",
+        ),
+    },
+    Writer {
         name: "record_step_completion",
         exempt: Some(
             "The shared training-completion path: an upsert \
