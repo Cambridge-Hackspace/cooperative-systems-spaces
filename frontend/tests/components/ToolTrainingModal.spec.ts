@@ -415,6 +415,31 @@ describe('closing', () => {
     await w.find('.close-btn').trigger('click')
     expect(w.emitted('close')).toHaveLength(1)
   })
+
+  it('closes from the footer button too', async () => {
+    const w = await modal()
+    const close = w.findAll('.modal-footer button').find((b) => b.text().trim() === 'Close')
+    expect(close, 'no Close button in the footer').toBeDefined()
+    await close.trigger('click')
+    expect(w.emitted('close')).toHaveLength(1)
+  })
+
+  it("closes the training history with the history's own button, and only that", async () => {
+    asRole('staff')
+    const w = await modal()
+    const open = w.findAll('button').find((b) => b.text().trim() === 'View Training Records')
+    expect(open, 'no View Training Records button for staff').toBeDefined()
+    await open.trigger('click')
+    await flushPromises()
+    expect(mocks.getTrainingHistory).toHaveBeenCalled()
+    expect(w.find('.training-history').exists()).toBe(true)
+
+    await w.find('.history-close').trigger('click')
+    expect(w.find('.training-history').exists()).toBe(false)
+    expect(w.emitted('close')).toBeUndefined()
+    // The header's close is still the modal's, not the history's.
+    expect(w.find('.close-btn').attributes('aria-label')).toBe('Close')
+  })
 })
 
 // ---------------------------------------------------------------------------

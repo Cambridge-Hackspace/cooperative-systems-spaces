@@ -7,7 +7,7 @@
       </div>
 
       <div class="modal-body">
-        <div v-if="loading" class="loading">Loading events...</div>
+        <div v-if="loading" class="loading-state">Loading events...</div>
 
         <div v-else-if="error" class="error">
           {{ error }}
@@ -207,7 +207,7 @@ onMounted(() => {
   padding: 1.5rem;
 }
 
-.loading {
+.loading-state {
   text-align: center;
   padding: 2rem;
   color: #7f8c8d;

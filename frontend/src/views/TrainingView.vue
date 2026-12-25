@@ -31,7 +31,7 @@
       </div>
     </div>
 
-    <div v-if="loading" class="loading text-base-content/70">Loading training steps...</div>
+    <div v-if="loading" class="loading-state text-base-content/70">Loading training steps...</div>
 
     <div v-else-if="error" class="error alert alert-error">
       {{ error }}
@@ -333,7 +333,7 @@ onMounted(async () => {
   min-width: 200px;
 }
 
-.loading,
+.loading-state,
 .error {
   text-align: center;
   padding: 2rem;

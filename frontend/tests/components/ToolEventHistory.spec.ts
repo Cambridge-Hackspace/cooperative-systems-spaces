@@ -89,7 +89,7 @@ describe('the shell', () => {
     // reason.
     expect(w.find('.no-events').exists()).toBe(true)
     await nextTick()
-    expect(w.find('.loading').text()).toBe('Loading events...')
+    expect(w.find('.loading-state').text()).toBe('Loading events...')
     expect(w.find('.no-events').exists()).toBe(false)
   })
 })
@@ -261,6 +261,6 @@ describe('the error branch', () => {
     mocks.getToolEvents.mockRejectedValue(new Error('Network Error'))
     const w = mount(ToolEventHistory, { props: { tool: TOOL } })
     await flushPromises()
-    expect(w.find('.loading').exists()).toBe(false)
+    expect(w.find('.loading-state').exists()).toBe(false)
   })
 })

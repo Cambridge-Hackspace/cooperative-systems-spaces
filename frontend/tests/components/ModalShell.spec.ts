@@ -45,6 +45,21 @@ describe('ModalShell', () => {
     expect(shell().find('.modal-body .inside').text()).toBe('body')
   })
 
+  it('has a footer only when given one, below the body', () => {
+    expect(shell().find('.modal-footer').exists()).toBe(false)
+    const w = mount(ModalShell, {
+      props: { title: 'T' },
+      slots: {
+        default: '<p class="inside">body</p>',
+        footer: '<button class="done">Close</button>',
+      },
+    })
+    expect(w.find('.modal-footer .done').exists()).toBe(true)
+    expect(w.find('.modal-body .done').exists()).toBe(false)
+    const content = w.find('.modal-content').element
+    expect(content.lastElementChild?.classList.contains('modal-footer')).toBe(true)
+  })
+
   it('closes from the scrim and the close button, and not from a click inside', async () => {
     const w = shell()
     await w.find('.modal-content').trigger('click')

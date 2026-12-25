@@ -19,7 +19,7 @@
 
     <!-- Devices Tab -->
     <div v-if="activeTab === 'devices'" class="devices-tab">
-      <div v-if="loading" class="loading">Loading devices...</div>
+      <div v-if="loading" class="loading-state">Loading devices...</div>
       <div v-else-if="error" class="error">{{ error }}</div>
       <div v-else>
         <div class="devices-grid">
@@ -89,7 +89,7 @@
 
     <!-- Invites Tab -->
     <div v-if="activeTab === 'invites'" class="invites-tab">
-      <div v-if="loadingInvites" class="loading">Loading invites...</div>
+      <div v-if="loadingInvites" class="loading-state">Loading invites...</div>
       <div v-else-if="invitesError" class="error">{{ invitesError }}</div>
       <div v-else>
         <table class="invites-table">
@@ -597,7 +597,7 @@ h2 {
   cursor: not-allowed;
 }
 
-.loading,
+.loading-state,
 .error {
   text-align: center;
   padding: 40px;

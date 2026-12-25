@@ -5,7 +5,7 @@
     size="lg"
     @close="$emit('close')"
   >
-    <div v-if="loading" class="loading text-base-content/70">Loading progress data...</div>
+    <div v-if="loading" class="loading-state text-base-content/70">Loading progress data...</div>
 
     <div v-else>
       <!-- Summary Stats -->
@@ -339,7 +339,7 @@ onMounted(() => {
 </script>
 
 <style scoped>
-.loading {
+.loading-state {
   text-align: center;
   padding: 2rem;
 }

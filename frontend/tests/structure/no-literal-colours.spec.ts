@@ -99,7 +99,6 @@ const BUDGET: Record<string, number> = {
   'src/components/SiteIndexContent.vue': 15,
   'src/components/ToolEventHistory.vue': 28,
   'src/components/ToolTrainingCard.vue': 68,
-  'src/components/ToolTrainingModal.vue': 83,
 }
 
 function counts(): Record<string, number> {
