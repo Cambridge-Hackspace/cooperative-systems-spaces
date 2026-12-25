@@ -121,6 +121,10 @@ pub struct MembershipView {
     pub due_amount: String,
     /// Whether they are exempt from dues now (#272).
     pub dues_exempt: bool,
+    /// Whether the onboarding gate holds them (#297, #298): paid up, at the
+    /// onboarding tier, with their door access waiting on the space's course.
+    /// What the home page's prompt asks.
+    pub onboarding_waiting: bool,
 }
 
 /// GET /api/membership -- the authenticated member's own state.
@@ -153,7 +157,15 @@ async fn get_membership(
     let dues_exempt = live
         .as_ref()
         .is_some_and(|o| o.applies_at(now) && o.amount.is_none());
+    // Read from the member's tier, not the reminder table: a member an
+    // administrator set to the onboarding tier is waiting from that moment.
+    let onboarding_role = cfg.membership.onboarding_role.trim();
+    let onboarding_waiting = cfg.membership.onboarding_required
+        && !onboarding_role.is_empty()
+        && u.membership_next_due_at.is_some()
+        && state.db.user_primary_role(u.id).map_err(ApiError::from)? == onboarding_role;
     Ok(Json(ApiResponse::success(MembershipView {
+        onboarding_waiting,
         enrolled: u.membership_next_due_at.is_some(),
         is_member,
         balance: balance.with_scale(2).to_string(),

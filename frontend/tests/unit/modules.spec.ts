@@ -276,7 +276,7 @@ const EXPECTED: Record<string, Expected> = {
   },
   membership: {
     key: 'membership',
-    paths: ['/admin/membership'],
+    paths: ['/admin/membership', '/onboarding'],
     ...NONE,
     cards: ['membership'],
     profile: [['membership', 'body']],

@@ -993,6 +993,27 @@ export interface MemberDues {
   exempt: boolean
   history: DuesOverride[]
 }
+/** One member the onboarding gate holds (#298). */
+export interface OnboardingWaiting {
+  user_id: string
+  full_name: string
+  email: string
+  held_since: string
+  last_reminded_at: string | null
+  emails_sent: number
+  days_waiting: number
+}
+export interface OnboardingStatus {
+  required: boolean
+  emails: boolean
+  reminder_days: number
+  reminder_max: number
+  waiting: OnboardingWaiting[]
+}
+/** One onboarding email as it would be sent (#298). */
+export type OnboardingMailPreview = (
+  { kind: 'first' } | { kind: 'reminder'; number: number; of: number }
+) & { subject: string; body: string }
 export interface SetDuesOverride {
   kind: 'amount' | 'exempt'
   amount?: string
@@ -1061,6 +1082,14 @@ export const membershipAdminApi = withErrorGuard({
   },
   setPersonAutomation(userId: string, body: ScopeModes) {
     return apiClient.put<PersonAutomation>(`/admin/membership/users/${userId}/automation`, body)
+  },
+  /** Who the onboarding gate holds, longest-waiting first (#298). */
+  onboarding() {
+    return apiClient.get<OnboardingStatus>('/admin/membership/onboarding')
+  },
+  /** The onboarding emails exactly as they would be sent (#298). */
+  onboardingPreview() {
+    return apiClient.get<OnboardingMailPreview[]>('/admin/membership/onboarding/preview')
   },
 })
 
