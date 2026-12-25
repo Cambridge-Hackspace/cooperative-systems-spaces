@@ -448,6 +448,7 @@ async fn main() -> Result<(), anyhow::Error> {
             config_manager.clone(),
             door_service.clone(),
             stripe,
+            mail_service.clone(),
         );
 
         let interval_secs = app_config.membership.accrual_interval_secs.max(1);

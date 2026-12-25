@@ -203,6 +203,13 @@ plan_name = "Membership"
 # them held until their renewal or a hand edit.
 onboarding_required = false
 onboarding_role = ""
+# Onboarding's emails (#298), separate from the gate and off by default: the
+# first email to a member it holds, then a reminder every
+# onboarding_reminder_days, at most onboarding_reminder_max of them, stopping
+# the moment they finish. Read them first in the admin page's preview.
+onboarding_emails = false
+onboarding_reminder_days = 7
+onboarding_reminder_max = 4
 
 [tool_billing]
 # Metered pay-per-use tool billing (Phase 2). Charges tool use against the

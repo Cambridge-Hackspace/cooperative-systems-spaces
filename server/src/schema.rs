@@ -94,6 +94,15 @@ diesel::table! {
 }
 
 diesel::table! {
+    onboarding_reminders (user_id) {
+        user_id -> Uuid,
+        held_since -> Timestamptz,
+        last_sent_at -> Nullable<Timestamptz>,
+        sent_count -> Int4,
+    }
+}
+
+diesel::table! {
     membership_role_proposals (id) {
         id -> Uuid,
         user_id -> Uuid,
@@ -1451,6 +1460,7 @@ diesel::table! {
 
 diesel::allow_tables_to_appear_in_same_query!(
     member_signatures,
+    onboarding_reminders,
     training_step_documents,
     alert_acknowledgements,
     alert_heartbeat_runs,

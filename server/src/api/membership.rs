@@ -85,6 +85,8 @@ pub fn admin_routes() -> Router<AppState> {
             "/users/{id}/automation",
             get(admin_get_user_automation).put(admin_set_user_automation),
         )
+        .route("/onboarding", get(admin_onboarding))
+        .route("/onboarding/preview", get(admin_onboarding_preview))
         .route("/proposals", get(admin_list_proposals))
         .route("/proposals/{id}/apply", post(admin_apply_proposal))
         .route("/proposals/{id}/dismiss", post(admin_dismiss_proposal))
@@ -195,6 +197,78 @@ async fn admin_status(
         enrolled_count,
         recent_runs,
     })))
+}
+
+/// One member the onboarding gate holds, as the admin list shows them (#298).
+#[derive(Debug, Serialize)]
+pub struct OnboardingWaiting {
+    pub user_id: Uuid,
+    pub full_name: String,
+    pub email: String,
+    /// When the gate first held them: when they paid, or were set to the
+    /// onboarding tier.
+    pub held_since: chrono::DateTime<chrono::Utc>,
+    pub last_reminded_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Emails sent so far, the first included.
+    pub emails_sent: i32,
+    /// Whole days since `held_since`.
+    pub days_waiting: i64,
+}
+
+/// The onboarding settings an admin needs beside the list (#298).
+#[derive(Debug, Serialize)]
+pub struct OnboardingStatus {
+    pub required: bool,
+    pub emails: bool,
+    pub reminder_days: u32,
+    pub reminder_max: u32,
+    pub waiting: Vec<OnboardingWaiting>,
+}
+
+/// GET /api/admin/membership/onboarding -- who the onboarding gate holds,
+/// longest-waiting first, and whether it is on and emailing (#298).
+async fn admin_onboarding(
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Result<Json<ApiResponse<OnboardingStatus>>, ApiError> {
+    require_enabled(&state)?;
+    let cfg = state.config_manager.get_config().membership;
+    let now = chrono::Utc::now();
+    let waiting = state
+        .db
+        .onboarding_waiting()
+        .map_err(ApiError::from)?
+        .into_iter()
+        .map(|(user, held_since, last, sent)| OnboardingWaiting {
+            user_id: user.id,
+            full_name: user.full_name,
+            email: user.email,
+            held_since,
+            last_reminded_at: last,
+            emails_sent: sent,
+            days_waiting: (now - held_since).num_days(),
+        })
+        .collect();
+    Ok(Json(ApiResponse::success(OnboardingStatus {
+        required: cfg.onboarding_required,
+        emails: cfg.onboarding_emails,
+        reminder_days: cfg.onboarding_reminder_days,
+        reminder_max: cfg.onboarding_reminder_max,
+        waiting,
+    })))
+}
+
+/// GET /api/admin/membership/onboarding/preview -- the first email and the
+/// first reminder exactly as they would be sent (#298), so they can be read
+/// before onboarding mail is turned on.
+async fn admin_onboarding_preview(
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> Result<Json<ApiResponse<Vec<crate::onboarding::MailPreview>>>, ApiError> {
+    require_enabled(&state)?;
+    Ok(Json(ApiResponse::success(crate::onboarding::previews(
+        &state.config_manager.get_config(),
+    ))))
 }
 
 /// POST /api/admin/membership/reconcile -- run a renewal cycle now.

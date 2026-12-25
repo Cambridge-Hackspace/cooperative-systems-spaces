@@ -226,13 +226,19 @@ pub struct DigestCounts {
     pub proposed: i64,
     pub applied: i64,
     pub dismissed: i64,
+    /// Members the onboarding gate holds (#298).
+    pub onboarding_waiting: i64,
 }
 
 impl DigestCounts {
     /// Worth sending: something is waiting, or something happened. A day of
     /// nothing is not announced.
     pub fn worth_sending(&self) -> bool {
-        self.open > 0 || self.proposed > 0 || self.applied > 0 || self.dismissed > 0
+        self.open > 0
+            || self.proposed > 0
+            || self.applied > 0
+            || self.dismissed > 0
+            || self.onboarding_waiting > 0
     }
 }
 
@@ -442,6 +448,11 @@ mod tests {
             },
             DigestCounts {
                 dismissed: 1,
+                ..Default::default()
+            },
+            // #298: a member the onboarding gate holds is waiting too.
+            DigestCounts {
+                onboarding_waiting: 1,
                 ..Default::default()
             },
         ] {

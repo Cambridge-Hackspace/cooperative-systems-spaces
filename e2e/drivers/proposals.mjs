@@ -102,7 +102,7 @@ await main(async () => {
     const d = digests[0] ?? {}
     assertEq('proposals/the-digest-counts-what-is-open', openNow, d.event_data?.open, brief(d))
     ok('proposals/the-digest-counts-what-was-proposed', d.event_data?.proposed >= 1, brief(d))
-    assertEq('proposals/the-digest-carries-counts-only', JSON.stringify(['applied', 'dismissed', 'open', 'proposed', 'since']), JSON.stringify(Object.keys(d.event_data ?? {}).sort()), brief(d))
+    assertEq('proposals/the-digest-carries-counts-only', JSON.stringify(['applied', 'dismissed', 'onboarding_waiting', 'open', 'proposed', 'since']), JSON.stringify(Object.keys(d.event_data ?? {}).sort()), brief(d))
     ok('proposals/the-digest-names-nobody', d.user_id === null && !JSON.stringify(d).includes(lena.email), brief(d))
 
     // ---- a plan role is re-judged every cycle, and proposed once --------------

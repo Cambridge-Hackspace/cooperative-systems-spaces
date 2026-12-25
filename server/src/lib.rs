@@ -54,6 +54,7 @@ pub mod mfa;
 pub mod models;
 pub mod mqtt;
 pub mod oidc;
+pub mod onboarding;
 pub mod pages;
 pub mod power_metrics;
 pub mod profile;

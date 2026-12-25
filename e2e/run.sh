@@ -2154,6 +2154,9 @@ stage_visitors() {
   absorb_driver_cases || true
   assert_eq "visitors/onboarding-switched-off-holds-nobody" "0" \
     "$(sql_ro "SELECT count(*) FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE r.name LIKE 'onboarding-main-%'" | tr -d ' ')"
+  # #298: and nobody is left on the reminder list -- a release ends the hold.
+  assert_eq "visitors/onboarding-switched-off-reminds-nobody" "0" \
+    "$(sql_ro "SELECT count(*) FROM onboarding_reminders" | tr -d ' ')"
   assert_eq "visitors/onboarding-config-restored" "onboarding_required = false" \
     "$(grep -m1 '^onboarding_required = ' "${STACK_DIR}/config.toml")"
 

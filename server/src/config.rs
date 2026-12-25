@@ -332,6 +332,27 @@ pub struct MembershipConfig {
     /// creates one -- and required only when `onboarding_required` is on.
     #[serde(default)]
     pub onboarding_role: String,
+    /// Whether onboarding sends mail (#298): the first email to a member the
+    /// gate holds, and the reminders after it. Off by default, and separate
+    /// from the gate: while off nothing here sends anything, though the
+    /// waiting list and the home-page prompt still work. An administrator
+    /// previews each email before turning it on.
+    #[serde(default)]
+    pub onboarding_emails: bool,
+    /// Days between reminders after the first email. Default 7.
+    #[serde(default = "default_onboarding_reminder_days")]
+    pub onboarding_reminder_days: u32,
+    /// How many reminders follow the first email, at most. Default 4.
+    #[serde(default = "default_onboarding_reminder_max")]
+    pub onboarding_reminder_max: u32,
+}
+
+fn default_onboarding_reminder_days() -> u32 {
+    7
+}
+
+fn default_onboarding_reminder_max() -> u32 {
+    4
 }
 
 /// `[alerts]` -- the alert feed (#87).
@@ -369,6 +390,9 @@ impl Default for MembershipConfig {
             plan_name: "Membership".to_string(),
             onboarding_required: false,
             onboarding_role: String::new(),
+            onboarding_emails: false,
+            onboarding_reminder_days: default_onboarding_reminder_days(),
+            onboarding_reminder_max: default_onboarding_reminder_max(),
         }
     }
 }
@@ -2396,6 +2420,14 @@ fn validate_config(config: &AppConfig) -> Result<()> {
             ));
         }
     }
+    // A reminder every zero days would be one per cycle, which is every hour
+    // on a busy ticker; refused rather than read as "as often as possible".
+    if config.membership.onboarding_reminder_days == 0 {
+        return Err(anyhow::anyhow!(
+            "membership.onboarding_reminder_days is 0: give the days between reminders \
+             (default 7), or set onboarding_reminder_max = 0 for no reminders."
+        ));
+    }
     // Onboarding gates what membership grants (#297); without the module it
     // would gate nothing, and a switch that does nothing is a mistake to say so.
     if config.membership.onboarding_required && !config.membership.enabled {
@@ -3141,14 +3173,43 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         assert_eq!(
-            text.lines().count() - 2,
+            text.lines().count() - 5,
             old.lines().count(),
-            "the fixture must remove exactly the two onboarding keys"
+            "the fixture must remove exactly the five onboarding keys (#297, #298)"
         );
         std::fs::write(&path, &old).expect("write the config");
         let loaded = AppConfig::from_file(&path).expect("a pre-onboarding config loads as it is");
         assert!(!loaded.membership.onboarding_required);
         assert!(loaded.membership.onboarding_role.is_empty());
+        // #298: no mail, and the documented cadence, without being asked.
+        assert!(!loaded.membership.onboarding_emails);
+        assert_eq!(loaded.membership.onboarding_reminder_days, 7);
+        assert_eq!(loaded.membership.onboarding_reminder_max, 4);
+    }
+
+    #[test]
+    fn onboarding_mail_is_off_by_default_with_a_weekly_cadence() {
+        let m = MembershipConfig::default();
+        assert!(!m.onboarding_emails);
+        assert_eq!(
+            (m.onboarding_reminder_days, m.onboarding_reminder_max),
+            (7, 4)
+        );
+    }
+
+    #[test]
+    fn a_reminder_every_zero_days_is_refused() {
+        let mut config = AppConfig::default();
+        config.membership.onboarding_reminder_days = 0;
+        let err = validate_config(&config).expect_err("every cycle is not an interval");
+        assert!(
+            err.to_string().contains("onboarding_reminder_days"),
+            "{err}"
+        );
+        // No reminders at all is a choice, said with the maximum.
+        config.membership.onboarding_reminder_days = 7;
+        config.membership.onboarding_reminder_max = 0;
+        validate_config(&config).expect("no reminders is fine");
     }
 
     #[test]
