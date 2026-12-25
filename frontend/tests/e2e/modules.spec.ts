@@ -149,6 +149,35 @@ test.describe('the calendar module', () => {
   })
 })
 
+test.describe('the wiki module', () => {
+  // Two different "not found"s here, told apart by level: the router's own
+  // page (an h1, NotFoundView) when no route matches, and the wiki viewer's
+  // answer for a page its repository lacks (an h2, PageViewer). The fake
+  // serves no wiki pages, so with the wiki on the second is what proves the
+  // route resolved to the wiki. What a real wiki page shows is the pages
+  // driver's, against the stack's repository.
+  test('on: Wiki is in the navigation and its pages are routes', async ({ page, request }) => {
+    await setModules(request, { wiki: true })
+    await page.goto('/')
+    await expect(page.locator('nav a[href="/wiki"]').first()).toBeAttached()
+    await page.goto('/wiki/Home')
+    await expect(page.getByRole('heading', { level: 2, name: 'Page Not Found' })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'Page Not Found' })).toHaveCount(0)
+  })
+
+  test('off: no Wiki in the navigation, and its pages reach not-found', async ({
+    page,
+    request,
+  }) => {
+    await setModules(request, { wiki: false })
+    await page.goto('/')
+    await expect(page.locator('footer').getByRole('link', { name: 'About' })).toBeVisible()
+    await expect(page.locator('a[href="/wiki"]')).toHaveCount(0)
+    await page.goto('/wiki/Home')
+    await expect(page.getByRole('heading', { level: 1, name: 'Page Not Found' })).toBeVisible()
+  })
+})
+
 test.describe("the member's own profile", () => {
   // One module's profile card both ways, in the real bundle: the card is
   // loaded on demand, and this is where that load is seen to work. Which

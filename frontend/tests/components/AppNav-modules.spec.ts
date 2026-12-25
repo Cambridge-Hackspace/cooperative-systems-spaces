@@ -39,12 +39,12 @@ const PLACES = {
   footer: 'footer nav',
 } as const
 
-async function app(calendar: boolean, routeName = 'home') {
+async function app(calendar: boolean, routeName = 'home', pages: Record<string, unknown> = {}) {
   route.name = routeName
   api.get.mockImplementation((path: string) =>
     Promise.resolve(
       path === '/config/public'
-        ? { success: true, data: { calendar: { enabled: calendar } } }
+        ? { success: true, data: { calendar: { enabled: calendar }, pages } }
         : { success: false }
     )
   )
@@ -96,5 +96,38 @@ describe('the navigation', () => {
     expect(on.find(`${PLACES.desktop} a[href="/events"]`).classes()).toContain('active')
     const off = await app(true, 'about')
     expect(off.find(`${PLACES.desktop} a[href="/events"]`).classes()).not.toContain('active')
+  })
+})
+
+describe('the wiki and site entries', () => {
+  const both = { wiki_enabled: true, wiki_link: 'Both', site_enabled: true, site_link: 'Both' }
+
+  it.each([
+    ['mobile', PLACES.mobile],
+    ['desktop', PLACES.desktop],
+  ])('are in the %s navigation when their modules are on', async (_, at) => {
+    const w = await app(false, 'home', both)
+    expect(w.find(at).find('a[href="/wiki"]').text()).toBe('Wiki')
+    expect(w.find(at).find('a[href="/page"]').text()).toBe('Pages')
+  })
+
+  it('stay out of the footer, which never had them', async () => {
+    const w = await app(true, 'home', both)
+    expect(w.find(`${PLACES.footer} a[href="/events"]`).exists()).toBe(true)
+    expect(w.find(`${PLACES.footer} a[href="/wiki"]`).exists()).toBe(false)
+    expect(w.find(`${PLACES.footer} a[href="/page"]`).exists()).toBe(false)
+  })
+
+  it('are left out when the link setting keeps them off the navigation', async () => {
+    const w = await app(false, 'home', { ...both, wiki_link: 'HomePage', site_link: 'None' })
+    expect(w.find(`${PLACES.desktop} a[href="/about"]`).exists()).toBe(true)
+    expect(w.find('a[href="/wiki"]').exists()).toBe(false)
+    expect(w.find('a[href="/page"]').exists()).toBe(false)
+  })
+
+  it('mark the wiki as the page you are on, on any wiki page', async () => {
+    const w = await app(false, 'wiki', both)
+    expect(w.find(`${PLACES.desktop} a[href="/wiki"]`).classes()).toContain('active')
+    expect(w.find(`${PLACES.desktop} a[href="/page"]`).classes()).not.toContain('active')
   })
 })

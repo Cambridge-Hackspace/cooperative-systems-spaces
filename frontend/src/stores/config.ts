@@ -135,6 +135,14 @@ export interface PublicConfig {
   visitors?: PublicVisitorsConfig
 }
 
+/**
+ * Whether a pages link setting puts the link in the site's navigation. Shared
+ * by the store's own checks and the wiki and site modules' entries (#306).
+ */
+export function linkInNav(link: string | undefined): boolean {
+  return link === 'Navigation' || link === 'Both'
+}
+
 export const useConfigStore = defineStore('config', () => {
   // State
   const config = ref<PublicConfig | null>(null)
@@ -223,7 +231,7 @@ export const useConfigStore = defineStore('config', () => {
     }
     const link = config.value?.pages?.wiki_link
     console.log('Wiki link location:', link)
-    return link === 'Navigation' || link === 'Both'
+    return linkInNav(link)
   }
 
   function shouldShowSiteInNav(): boolean {
@@ -233,7 +241,7 @@ export const useConfigStore = defineStore('config', () => {
     }
     const link = config.value?.pages?.site_link
     console.log('Site link location:', link)
-    return link === 'Navigation' || link === 'Both'
+    return linkInNav(link)
   }
 
   function shouldShowWikiOnHomePage(): boolean {

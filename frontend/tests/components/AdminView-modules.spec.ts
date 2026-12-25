@@ -13,9 +13,12 @@ import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createTestingPinia } from '@pinia/testing'
 
-vi.mock('@/utils/api', () => ({
+vi.mock('@/utils/api', async (importOriginal) => ({
   apiClient: { get: vi.fn(), post: vi.fn() },
   adminApi: {},
+  // The real requests: the refresh cards' wiring to them is under test, and
+  // they reach the network only through the global fetch each case stubs.
+  pagesAdminApi: (await importOriginal<typeof import('@/utils/api')>()).pagesAdminApi,
 }))
 
 import AdminView from '@/views/AdminView.vue'
@@ -25,15 +28,25 @@ const ADMIN = ['member.access', 'staff.access', 'admin.access']
 // Card, the config block that switches it, and where its link goes. Written
 // out rather than read off the modules, so the table is the check.
 const CARDS = [
+  { card: 'wiki-card', key: 'pages.wiki_enabled', href: null },
+  { card: 'site-card', key: 'pages.site_enabled', href: null },
   { card: 'groupsio-card', key: 'groupsio', href: '/admin/groupsio' },
   { card: 'membership-card', key: 'membership', href: '/admin/membership' },
   { card: 'tool-billing-card', key: 'tool_billing', href: '/admin/tool-billing' },
   { card: 'visitors-card', key: 'visitors', href: '/admin/visitors' },
 ]
 
-/** A config with only the modules named switched on. */
-function modulesOn(...keys: string[]): Record<string, { enabled: boolean }> {
-  return Object.fromEntries(CARDS.map((c) => [c.key, { enabled: keys.includes(c.key) }]))
+/**
+ * A config with only the modules named switched on: `block` for a block's own
+ * `enabled`, `block.flag` for a flag inside one (the wiki and site).
+ */
+function modulesOn(...keys: string[]): Record<string, Record<string, unknown>> {
+  const config: Record<string, Record<string, unknown>> = {}
+  for (const c of CARDS) {
+    const [block = c.key, flag = 'enabled'] = c.key.split('.')
+    config[block] = { ...config[block], [flag]: keys.includes(c.key) }
+  }
+  return config
 }
 
 async function dashboard(visitors: boolean, permissions: string[]) {
@@ -93,11 +106,13 @@ describe("the admin dashboard's module cards", () => {
 })
 
 describe('each module card', () => {
-  it.each(CARDS)('$card shows, leading to $href, when only its module is on', async (c) => {
+  it.each(CARDS)('$card shows when only its module is on', async (c) => {
     const w = await dashboardWith(modulesOn(c.key), ADMIN)
     const card = w.find(`[data-test="${c.card}"]`)
     expect(card.exists()).toBe(true)
-    expect(card.find('a').attributes('href')).toBe(c.href)
+    // The refresh cards hold a button, not a link; PagesRefreshCard.spec has it.
+    if (c.href) expect(card.find('a').attributes('href')).toBe(c.href)
+    else expect(card.find('button').exists()).toBe(true)
     // And it is alone: no other module's card came with it.
     for (const other of CARDS.filter((o) => o.card !== c.card)) {
       expect(w.find(`[data-test="${other.card}"]`).exists()).toBe(false)
@@ -110,5 +125,29 @@ describe('each module card', () => {
     expect(w.find(`[data-test="${c.card}"]`).exists()).toBe(false)
     // The others drew -- so this one's absence is its module's.
     expect(w.findAll('[data-test$="-card"]')).toHaveLength(rest.length)
+  })
+})
+
+describe("the wiki's and site's refresh cards", () => {
+  // Each card is the shared PagesRefreshCard with its own endpoint; a card
+  // that refreshed the other's pages would look right and do the wrong thing.
+  it.each([
+    ['wiki-card', 'pages.wiki_enabled', '/api/admin/pages/wiki/refresh'],
+    ['site-card', 'pages.site_enabled', '/api/admin/pages/site/refresh'],
+  ])('%s refreshes its own pages', async (card, key, url) => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: () => Promise.resolve({ success: true }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const w = await dashboardWith(modulesOn(key), ADMIN)
+      await w.find(`[data-test="${card}"] button`).trigger('click')
+      await flushPromises()
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(fetchMock.mock.calls[0]?.[0]).toBe(url)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

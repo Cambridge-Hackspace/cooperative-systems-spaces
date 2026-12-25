@@ -15,6 +15,6 @@ export const calendar: AppModule = {
       component: () => import('@/views/EventsView.vue'),
     },
   ],
-  navEntries: [{ id: 'events', label: 'Events', to: '/events', routeName: 'events' }],
+  navEntries: [{ id: 'events', label: 'Events', to: '/events', routeName: 'events', footer: true }],
   homeSlots: [{ id: 'events', load: () => import('./HomeEvents.vue') }],
 }

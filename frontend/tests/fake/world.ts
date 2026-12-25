@@ -116,9 +116,14 @@ export const TIER_PERMISSIONS: Record<string, string[]> = {
   admin: ['member.access', 'staff.access', 'admin.access'],
 }
 
-/** The feature modules the fake can switch, by their key in /config/public (#306). */
+/**
+ * The feature modules the fake can switch (#306): by their block in
+ * /config/public, except wiki and site, which are flags in the `pages` block.
+ */
 export const FAKE_MODULES = [
   'calendar',
+  'wiki',
+  'site',
   'visitors',
   'groupsio',
   'membership',
@@ -129,6 +134,8 @@ export type FakeModule = (typeof FAKE_MODULES)[number]
 function allModulesOff(): Record<FakeModule, boolean> {
   return {
     calendar: false,
+    wiki: false,
+    site: false,
     visitors: false,
     groupsio: false,
     membership: false,

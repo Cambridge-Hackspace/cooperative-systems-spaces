@@ -93,16 +93,22 @@ describe('the router', () => {
 // every module but it on. Written out rather than read off the modules.
 const PAGES = [
   { key: 'calendar', path: '/events', name: 'events' },
+  { key: 'pages.wiki_enabled', path: '/wiki/Home', name: 'wiki' },
+  { key: 'pages.site_enabled', path: '/page/about', name: 'site' },
   { key: 'groupsio', path: '/admin/groupsio', name: 'admin-groupsio' },
   { key: 'membership', path: '/admin/membership', name: 'admin-membership' },
   { key: 'tool_billing', path: '/admin/tool-billing', name: 'admin-tool-billing' },
   { key: 'visitors', path: '/admin/visitors', name: 'admin-visitors' },
 ]
 
+/** Only the modules named on: `block` for a block's `enabled`, `block.flag` for a flag in one. */
 function modulesOn(...keys: string[]): PublicConfig {
-  return Object.fromEntries(
-    PAGES.map((p) => [p.key, { enabled: keys.includes(p.key) }])
-  ) as unknown as PublicConfig
+  const config: Record<string, Record<string, unknown>> = {}
+  for (const p of PAGES) {
+    const [block = p.key, flag = 'enabled'] = p.key.split('.')
+    config[block] = { ...config[block], [flag]: keys.includes(p.key) }
+  }
+  return config as unknown as PublicConfig
 }
 
 describe("each module's page", () => {

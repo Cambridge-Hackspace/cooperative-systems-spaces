@@ -51,7 +51,10 @@ export async function requests(
 export async function setModules(
   request: APIRequestContext,
   modules: Partial<
-    Record<'calendar' | 'visitors' | 'groupsio' | 'membership' | 'tool_billing', boolean>
+    Record<
+      'calendar' | 'wiki' | 'site' | 'visitors' | 'groupsio' | 'membership' | 'tool_billing',
+      boolean
+    >
   >
 ) {
   const res = await request.post('/__fake/modules', { data: modules })

@@ -32,12 +32,6 @@
             <li v-if="authStore.isAuthenticated">
               <router-link to="/modules">My Modules</router-link>
             </li>
-            <li v-if="showWikiInNav">
-              <router-link to="/wiki">Wiki</router-link>
-            </li>
-            <li v-if="showSiteInNav">
-              <router-link to="/page">Pages</router-link>
-            </li>
             <li><router-link to="/contact">Contact</router-link></li>
             <li><router-link to="/directions">Directions</router-link></li>
             <li v-if="authStore.isAuthenticated && canAccessStaff">
@@ -102,16 +96,6 @@
           <li v-if="authStore.isAuthenticated">
             <router-link to="/modules" :class="{ active: $route.name === 'my-modules' }"
               >My Modules</router-link
-            >
-          </li>
-          <li v-if="showWikiInNav">
-            <router-link to="/wiki" :class="{ active: $route.path.startsWith('/wiki') }"
-              >Wiki</router-link
-            >
-          </li>
-          <li v-if="showSiteInNav">
-            <router-link to="/page" :class="{ active: $route.path.startsWith('/page') }"
-              >Pages</router-link
             >
           </li>
           <li>
@@ -196,7 +180,7 @@
         <span>|</span>
         <router-link to="/about" class="link link-hover">About</router-link>
         <span>|</span>
-        <template v-for="entry in moduleNav" :key="entry.id">
+        <template v-for="entry in footerNav" :key="entry.id">
           <router-link :to="entry.to" class="link link-hover">{{ entry.label }}</router-link>
           <span>|</span>
         </template>
@@ -392,13 +376,11 @@ const canAccessAdmin = computed(() => authStore.isAdmin)
 const moduleNav = computed(() =>
   navEntries(configStore.config, (permission) => authStore.hasPermission(permission))
 )
+const footerNav = computed(() => moduleNav.value.filter((entry) => entry.footer))
 
 // A permission, not a role (#87): whoever holds alerts.view sees the feed.
 const canSeeAlerts = computed(() => authStore.hasPermission('alerts.view'))
 
-// Pages visibility
-// Restored after the merge: dev's nav rework dropped the Pages link and its
-// computed, but `[pages] site_enabled` still gates a real feature and
 // Organization display name, configurable via server config. Falls back to the
 // historical label until the config loads, so the header/footer never flash empty.
 const siteName = computed(() => configStore.siteName())
@@ -420,15 +402,6 @@ watch(
   }
 )
 
-// `tests/unit/config-store.spec.ts` asserts the two links are decided
-// independently.
-const showSiteInNav = computed(() => configStore.shouldShowSiteInNav())
-
-const showWikiInNav = computed(() => {
-  const result = configStore.shouldShowWikiInNav()
-  console.log('showWikiInNav computed:', result)
-  return result
-})
 // Methods
 async function logout() {
   globalLoading.value = true

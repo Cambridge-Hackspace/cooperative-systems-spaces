@@ -369,10 +369,10 @@ const api: Connect.NextHandleFunction = (req, res) => {
       return ok(res, {
         site: { site_name: 'Fake Space' },
         pages: {
-          wiki_enabled: false,
-          wiki_link: 'None',
-          site_enabled: false,
-          site_link: 'None',
+          wiki_enabled: world.modules.wiki,
+          wiki_link: world.modules.wiki ? 'Navigation' : 'None',
+          site_enabled: world.modules.site,
+          site_link: world.modules.site ? 'Navigation' : 'None',
         },
         tools: { tool_categories: [{ value: 'saw', label: 'Saw' }] },
         registration_challenge: {

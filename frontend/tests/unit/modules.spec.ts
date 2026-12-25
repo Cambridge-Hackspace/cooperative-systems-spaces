@@ -143,6 +143,19 @@ describe('the registry', () => {
     expect(navEntries(null, () => true, mods).map((e) => e.id)).toEqual(['b-0', 'b-1', 'a-0'])
   })
 
+  it("leaves out an entry the server's config does not put in the navigation", () => {
+    const m: AppModule = {
+      ...fake('m', true),
+      navEntries: [
+        { id: 'always', label: 'A', to: '/a', routeName: 'm' },
+        { id: 'if-asked', label: 'B', to: '/b', routeName: 'm', shown: (c) => c !== null },
+      ],
+    }
+    expect(navEntries(null, () => true, [m]).map((e) => e.id)).toEqual(['always'])
+    const someConfig = {} as PublicConfig
+    expect(navEntries(someConfig, () => true, [m]).map((e) => e.id)).toEqual(['always', 'if-asked'])
+  })
+
   it('gives the home page the sections of enabled modules, in module order', () => {
     const withHome = (id: string, enabled: boolean): AppModule => ({
       ...fake(id, enabled),
@@ -186,7 +199,8 @@ describe('the visitors module', () => {
 })
 
 // Written out here rather than read off the modules, so the table is the
-// check: each module, the config block that switches it, the pages it owns,
+// check: each module, the config flag that switches it (`block` for a block's
+// own `enabled`, `block.flag` for a flag inside one), the pages it owns,
 // and what it adds to the dashboard, the profile, the navigation and the home
 // page. An empty list means the module adds none.
 interface Expected {
@@ -205,6 +219,20 @@ const EXPECTED: Record<string, Expected> = {
     paths: ['/events'],
     nav: [['Events', '/events']],
     home: ['events'],
+  },
+  wiki: {
+    key: 'pages.wiki_enabled',
+    paths: ['/wiki/:slug(.*)*'],
+    ...NONE,
+    cards: ['wiki'],
+    nav: [['Wiki', '/wiki']],
+  },
+  site: {
+    key: 'pages.site_enabled',
+    paths: ['/page/:slug(.*)*'],
+    ...NONE,
+    cards: ['site'],
+    nav: [['Pages', '/page']],
   },
   groupsio: {
     key: 'groupsio',
@@ -241,20 +269,27 @@ const EXPECTED: Record<string, Expected> = {
   },
 }
 
-/** A config with only `key` switched on, every other module's block present and off. */
-function onlyOn(key: string | null): PublicConfig {
-  const blocks = Object.fromEntries(
-    Object.values(EXPECTED).map((e) => [e.key, { enabled: e.key === key }])
-  )
-  return blocks as unknown as PublicConfig
+/**
+ * A config with each module in the table switched by `on`, every block
+ * present. The pages links are set to show, so a nav entry's absence is its
+ * module's switch.
+ */
+function configWith(on: (key: string) => boolean): PublicConfig {
+  const config: Record<string, Record<string, unknown>> = {
+    pages: { wiki_link: 'Both', site_link: 'Both' },
+  }
+  for (const e of Object.values(EXPECTED)) {
+    const [block = e.key, flag = 'enabled'] = e.key.split('.')
+    config[block] = { ...config[block], [flag]: on(e.key) }
+  }
+  return config as unknown as PublicConfig
 }
 
+/** A config with only `key` switched on. */
+const onlyOn = (key: string | null) => configWith((k) => k === key)
+
 /** A config with every module in the table switched on. */
-function onlyOnAll(): PublicConfig {
-  return Object.fromEntries(
-    Object.values(EXPECTED).map((e) => [e.key, { enabled: true }])
-  ) as unknown as PublicConfig
-}
+const onlyOnAll = () => configWith(() => true)
 
 describe('the modules', () => {
   it('are the ones this table expects, and no others', () => {
@@ -284,6 +319,36 @@ describe('the modules', () => {
       expect((m?.homeSlots ?? []).map((s) => s.id)).toEqual(home)
     }
   )
+
+  it('puts only Events in the footer', () => {
+    const all = navEntries(onlyOnAll(), () => true)
+    expect(all.filter((e) => e.footer).map((e) => e.label)).toEqual(['Events'])
+  })
+
+  it.each([
+    ['Navigation', true],
+    ['Both', true],
+    ['HomePage', false],
+    ['None', false],
+  ])('shows the wiki and site entries with the link set to %s: %s', (link, shown) => {
+    const config = {
+      ...onlyOnAll(),
+      pages: { wiki_enabled: true, site_enabled: true, wiki_link: link, site_link: link },
+    }
+    const labels = navEntries(config, () => true).map((e) => e.label)
+    expect(labels.includes('Wiki')).toBe(shown)
+    expect(labels.includes('Pages')).toBe(shown)
+  })
+
+  it('decides the wiki and site entries each by its own link', () => {
+    const config = {
+      ...onlyOnAll(),
+      pages: { wiki_enabled: true, site_enabled: true, wiki_link: 'Both', site_link: 'None' },
+    }
+    const labels = navEntries(config, () => true).map((e) => e.label)
+    expect(labels).toContain('Wiki')
+    expect(labels).not.toContain('Pages')
+  })
 
   it("marks each navigation entry active on its own module's route", () => {
     for (const m of MODULES) {

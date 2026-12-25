@@ -16,8 +16,10 @@ import type { PublicConfig } from '@/stores/config'
 import { calendar } from './calendar'
 import { groupsio } from './groupsio'
 import { membership } from './membership'
+import { site } from './site'
 import { toolBilling } from './tool-billing'
 import { visitors } from './visitors'
+import { wiki } from './wiki'
 
 export interface AdminCard {
   /** Unique across modules; the dashboard keys and tests by it. */
@@ -53,6 +55,13 @@ export interface NavEntry {
   routeName: string
   /** A permission the member needs to see it; none means everyone, signed in or not. */
   permission?: string
+  /**
+   * Whether the server's config puts this entry in the navigation, beyond the
+   * module being on (the wiki's link setting, say). Absent means always.
+   */
+  shown?: (config: PublicConfig | null) => boolean
+  /** Whether the footer carries it too. The footer is short, so only by choice. */
+  footer?: boolean
 }
 
 /** A section a module adds to the home page, below the space's own. */
@@ -76,6 +85,8 @@ export interface AppModule {
 // prettier-ignore
 export const MODULES: readonly AppModule[] = [
   calendar,
+  wiki,
+  site,
   membership,
   toolBilling,
   groupsio,
@@ -144,6 +155,7 @@ export function navEntries(
 ): NavEntry[] {
   return enabledModules(config, modules)
     .flatMap((m) => m.navEntries ?? [])
+    .filter((entry) => entry.shown?.(config) ?? true)
     .filter((entry) => entry.permission === undefined || can(entry.permission))
 }
 
