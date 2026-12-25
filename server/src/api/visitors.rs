@@ -438,6 +438,11 @@ async fn publish_version(
             "signing_progress_reopened": reopened,
         }),
     );
+    // Wording everyone must sign again undoes everyone's onboarding until
+    // they do (#297).
+    if reopen {
+        crate::membership::after_onboarding_change(state.membership.as_ref(), None);
+    }
     Ok((
         StatusCode::CREATED,
         Json(ApiResponse::success(VersionResponse::from(published))),

@@ -204,6 +204,20 @@ async function mainPhase() {
     'completed',
     tourNow?.user_progress?.status
   )
+
+  // Leave the course as later drivers expect it: a step that expires the
+  // moment it is signed off is one nobody can finish, and onboarding.mjs
+  // finishes the course as it stands.
+  const restored = await PUT(`/api/training/steps/${tour.json?.data?.id}`, {
+    token: admin.token,
+    body: { expires_after_days: 365 },
+  })
+  assertEq(
+    'spacecourse/the-step-lasts-a-year-again',
+    365,
+    restored.json?.data?.expires_after_days,
+    restored.text.slice(0, 200)
+  )
 }
 
 main(mainPhase)

@@ -427,13 +427,15 @@ async fn main() -> Result<(), anyhow::Error> {
         info!("Initializing membership billing...");
         // Which roles billing may give is a fact about the roles table, so it
         // is checked here rather than in validate_config (#301).
-        if let Some(why) = css_server::membership_plans::membership_roles_error(
+        // So is whether the onboarding gate (#297) has a role and a course.
+        if let Some(why) = css_server::membership_plans::membership_config_error(
             &db_manager.rbac(),
-            &app_config.membership.member_role,
-            &app_config.membership.lapsed_role,
+            &app_config.membership,
+            db_manager.space_course_has_steps()?,
         ) {
             return Err(anyhow::anyhow!(
-                "[membership] {why}. Fix membership.member_role / lapsed_role, or the roles."
+                "[membership] {why}. Fix [membership] (member_role, lapsed_role, \
+                 onboarding_role, onboarding_required), the roles, or the space's course."
             ));
         }
         let stripe = if app_config.stripe.enabled {

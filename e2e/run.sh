@@ -1488,6 +1488,15 @@ stage_stripe() {
   assert_eq "stripe/checkout-marks-its-links-as-checkout" "checkout checkout" \
     "$(sql_ro "SELECT coalesce(string_agg(link_source, ' '), '') FROM user_stripe_customers WHERE customer_id ~ '^cus_scope_(cara|cid)_'" | tr -d '\n')"
 
+  # #297: the onboarding gate refuses to switch on while the space has no
+  # course (onboarding.mjs refuse). It runs here because no space step exists
+  # yet -- the database says so first, so a refusal cannot be for another
+  # reason.
+  assert_eq "stripe/onboarding-precondition-no-space-course" "0" \
+    "$(sql_ro "SELECT count(*) FROM training_steps WHERE course = 'space'" | tr -d ' ')"
+  run_node onboarding.mjs refuse >"${OUT}/logs/onboarding-refuse.log" 2>&1 || true
+  absorb_driver_cases || true
+
   collect_server_log
   emit_junit stripe "driver=stripe.mjs"
 }
@@ -2137,8 +2146,19 @@ stage_visitors() {
   assert_eq "visitors/member-signature-trigger-attached" "27" \
     "$(sql_ro "SELECT tgtype FROM pg_trigger WHERE tgname = 'member_signatures_immutable' AND tgrelid = 'member_signatures'::regclass AND tgenabled = 'O'" | tr -d ' ')"
 
+  # #297: the onboarding gate, switched on against the course the drivers
+  # above made (onboarding.mjs main), and off again. The database is the
+  # second oracle: switching it off released everyone it held, so nobody is
+  # left at its tier, and the config the later stages read is as shipped.
+  run_node onboarding.mjs main >"${OUT}/logs/onboarding-main.log" 2>&1 || true
+  absorb_driver_cases || true
+  assert_eq "visitors/onboarding-switched-off-holds-nobody" "0" \
+    "$(sql_ro "SELECT count(*) FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE r.name LIKE 'onboarding-main-%'" | tr -d ' ')"
+  assert_eq "visitors/onboarding-config-restored" "onboarding_required = false" \
+    "$(grep -m1 '^onboarding_required = ' "${STACK_DIR}/config.toml")"
+
   collect_server_log
-  emit_junit visitors "driver=visitors.mjs signing.mjs"
+  emit_junit visitors "driver=visitors.mjs signing.mjs onboarding.mjs"
 }
 
 # ===========================================================================
