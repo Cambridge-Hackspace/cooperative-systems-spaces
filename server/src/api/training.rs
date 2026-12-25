@@ -933,6 +933,9 @@ async fn update_training_progress(
         .update_user_training_progress(target_user_id, step_id, &update_progress)
         .map_err(|e| ApiError::from_db("Failed to update training progress", e))?;
 
+    // A step completed, or taken back, may finish or undo onboarding (#297).
+    crate::membership::after_onboarding_change(state.membership.as_ref(), Some(target_user_id));
+
     Ok(Json(ApiResponse::success(updated_progress)))
 }
 
@@ -1139,6 +1142,9 @@ async fn complete_training_session(
     {
         tracing::warn!("Failed to log training session completion to audit: {}", e);
     }
+
+    // A completed step may finish onboarding (#297), before the tools are told.
+    crate::membership::after_onboarding_change(state.membership.as_ref(), Some(target_user_id));
 
     // Broadcast updated toolguard state to all devices
     crate::api::toolguard::broadcast_toolguard_state(&state).await;

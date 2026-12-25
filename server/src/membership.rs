@@ -119,6 +119,91 @@ pub fn plan_role_transition(
     None
 }
 
+/// The onboarding role a paid-up member is held at until they finish the
+/// space's course (#297), with its level. `None` when nobody is held: the gate
+/// is off, or this member has finished.
+pub type OnboardingHold<'a> = Option<(&'a str, i16)>;
+
+/// Decide a member's tier again after their onboarding may have changed
+/// (#297): `Some(uid)` for one member, `None` for every enrolled member (a
+/// document everyone must sign again). Called by the handlers where it
+/// changes; does nothing without the membership module, or with the gate off.
+///
+/// A failure is logged, not returned: the signature, the completion or the
+/// publication has already happened, and its caller must not be told it
+/// failed. The daily cycle decides everyone again in any case.
+pub fn after_onboarding_change(membership: Option<&Arc<MembershipService>>, who: Option<Uuid>) {
+    let Some(membership) = membership else {
+        return;
+    };
+    let result = match who {
+        Some(uid) => membership.reassess_onboarding(uid).map(|()| 0),
+        None => membership.reassess_onboarding_all(),
+    };
+    match result {
+        Ok(0) => {}
+        Ok(errors) => warn!("membership: onboarding failed for {errors} member(s)"),
+        Err(e) => warn!("membership: onboarding could not be decided again: {e}"),
+    }
+}
+
+/// Whether a paid-up member is one the onboarding gate held (#297): their
+/// tier is the configured onboarding role. Billing itself never puts anyone
+/// there, so once the gate is off they are released. Matched by name, not by
+/// rank: a member an administrator put at another tier between the lapsed and
+/// member roles is not the gate's to release. An onboarding role left empty
+/// matches nobody, so the documented way to switch the gate off is to set
+/// `onboarding_required = false` and leave `onboarding_role` named.
+pub fn held_by_onboarding(primary_role: &str, onboarding_role: &str) -> bool {
+    let onboarding_role = onboarding_role.trim();
+    !onboarding_role.is_empty() && primary_role == onboarding_role
+}
+
+/// [`plan_role_transition`], with the onboarding gate (#297) in front of it.
+///
+/// An entitled member who has not finished onboarding (`hold` is `Some`) is
+/// given the onboarding role rather than the member role: granted it from
+/// below, and moved down to it from anywhere up to and including the member
+/// role -- a member whose waiver needs signing again loses the doors until
+/// they sign. Above the member role (staff, admin) billing never touches a
+/// tier, gate or no gate.
+///
+/// A hold that does not sit strictly between the lapsed role and the member
+/// role is ignored, so a plan whose member role ranks at or below the
+/// onboarding role is billed as if the gate were off; config validation
+/// refuses that shape for `[membership]` itself.
+///
+/// Everything else -- not entitled, or no hold -- is [`plan_role_transition`].
+#[allow(clippy::too_many_arguments)]
+pub fn onboarding_role_transition(
+    current_level: i16,
+    entitled: bool,
+    is_last_admin: bool,
+    member_role: &str,
+    member_level: i16,
+    lapsed_role: &str,
+    lapsed_level: i16,
+    hold: OnboardingHold<'_>,
+) -> Option<String> {
+    if let (true, Some((onboarding_role, onboarding_level))) = (entitled, hold) {
+        if lapsed_level < onboarding_level && onboarding_level < member_level {
+            let below = current_level < onboarding_level;
+            let above_up_to_member =
+                current_level > onboarding_level && current_level <= member_level;
+            return (below || above_up_to_member).then(|| onboarding_role.to_string());
+        }
+    }
+    plan_role_transition(
+        current_level,
+        entitled,
+        is_last_admin,
+        member_role,
+        member_level,
+        lapsed_role,
+        lapsed_level,
+    )
+}
+
 /// Every Stripe price the deployment knows and the plan each means (#273):
 /// the configured `stripe.price_id`, which is the default plan's, and the
 /// recorded rows.
@@ -370,7 +455,14 @@ impl MembershipService {
             );
         }
 
-        match plan_role_transition(
+        // The onboarding gate (#297): off unless `[membership]
+        // onboarding_required`, and then only for a member who has not
+        // finished the space's course.
+        let onboarding_role = self.onboarding_hold_role(user.id)?;
+        let hold = onboarding_role
+            .as_deref()
+            .map(|role| (role, graph.level_of_name(role).unwrap_or(0)));
+        match onboarding_role_transition(
             current_level,
             entitled,
             is_last_admin,
@@ -378,19 +470,23 @@ impl MembershipService {
             member_level,
             &lapsed_role,
             lapsed_level,
+            hold,
         ) {
             Some(new_role) => {
+                let held = onboarding_role.as_deref() == Some(new_role.as_str());
+                let new_level = graph.level_of_name(&new_role).unwrap_or(0);
                 let change = Change {
                     key: TIER_KEY.to_string(),
-                    kind: if entitled {
-                        ChangeKind::Grant
-                    } else {
-                        ChangeKind::Removal
-                    },
+                    // Up is a grant and anything else a removal, as for every
+                    // tier change: a member held back for onboarding moves
+                    // down, though their dues are paid.
+                    kind: tier_kind(current_level, new_level),
                     from_role: Some(current_role.clone()),
                     to_role: Some(new_role.clone()),
                     role_id: None,
-                    reason: if entitled {
+                    reason: if held {
+                        "dues are paid; onboarding is not finished".to_string()
+                    } else if entitled {
                         "dues are paid".to_string()
                     } else {
                         "dues are not covered".to_string()
@@ -410,6 +506,91 @@ impl MembershipService {
         // renewal, taken back on a lapse (#271).
         let grants = self.plan_grants(false)?;
         self.sync_plan_roles(user.id, &grants, Origin::Automation)?;
+        Ok(())
+    }
+
+    /// The role to hold `uid` at for onboarding (#297), or `None` when the
+    /// gate is off or they have finished the space's course.
+    ///
+    /// A space with no course holds nobody. The gate refuses to switch on
+    /// without one (boot and reload, `membership_config_error`); if the
+    /// course is emptied afterwards, holding every member back would shut
+    /// every door at once, so this fails open and says so.
+    fn onboarding_hold_role(&self, uid: Uuid) -> Result<Option<String>, DatabaseError> {
+        let cfg = self.config.get_config().membership;
+        if !cfg.onboarding_required || cfg.onboarding_role.trim().is_empty() {
+            return Ok(None);
+        }
+        Ok(match self.db.onboarding_state(uid)? {
+            crate::models::OnboardingState::Complete => None,
+            crate::models::OnboardingState::Incomplete => Some(cfg.onboarding_role),
+            crate::models::OnboardingState::NoCourse => {
+                warn!(
+                    "membership: onboarding is required but the space has no course; \
+                     nobody is held back"
+                );
+                None
+            }
+        })
+    }
+
+    /// Decide one member's tier again after their onboarding may have changed
+    /// (#297): a step signed or completed, its completion edited, or a
+    /// document published that everyone must sign again. Does nothing unless
+    /// the gate is on, so a deploy with it off changes nobody; and nothing
+    /// for someone not enrolled, whom dues do not cover.
+    pub fn reassess_onboarding(&self, uid: Uuid) -> Result<(), DatabaseError> {
+        if !self.enabled() || !self.config.get_config().membership.onboarding_required {
+            return Ok(());
+        }
+        let Some(user) = self.db.find_user_by_id(uid)? else {
+            return Ok(());
+        };
+        if user.membership_next_due_at.is_none() {
+            return Ok(());
+        }
+        let terms = self.terms_for(&user)?;
+        self.apply_role(&user, true, &terms)
+    }
+
+    /// [`Self::reassess_onboarding`] for every enrolled member: after a
+    /// document everyone must sign again, and daily, since a completion that
+    /// expires with time raises no event. Returns how many failed.
+    ///
+    /// With the gate off it releases whoever the gate held -- an enrolled
+    /// member [`held_by_onboarding`] -- and touches nobody else, so switching
+    /// the gate off undoes it without waiting for each member's renewal. With
+    /// no onboarding role named, as shipped, it does nothing at all.
+    pub fn reassess_onboarding_all(&self) -> Result<usize, DatabaseError> {
+        if !self.enabled() {
+            return Ok(0);
+        }
+        let cfg = self.config.get_config().membership;
+        if !cfg.onboarding_required && cfg.onboarding_role.trim().is_empty() {
+            return Ok(0); // never switched on, or nothing named to release
+        }
+        let mut errors = 0;
+        for user in self.db.enrolled_users()? {
+            let result = if cfg.onboarding_required {
+                self.reassess_onboarding(user.id)
+            } else {
+                self.release_if_held(&user, &cfg.onboarding_role)
+            };
+            if let Err(e) = result {
+                errors += 1;
+                warn!("membership: onboarding for {} failed: {e}", user.email);
+            }
+        }
+        Ok(errors)
+    }
+
+    /// With the gate off: decide again a paid member the gate held, which
+    /// grants their plan's member role.
+    fn release_if_held(&self, user: &User, onboarding_role: &str) -> Result<(), DatabaseError> {
+        if held_by_onboarding(&self.db.user_primary_role(user.id)?, onboarding_role) {
+            let terms = self.terms_for(user)?;
+            self.apply_role(user, true, &terms)?;
+        }
         Ok(())
     }
 
@@ -1119,7 +1300,18 @@ impl MembershipService {
             }
         }
 
-        // 4. The daily digest of proposed role changes: counts only.
+        // 4. Onboarding (#297): a course completion that has expired since
+        //    yesterday raised no event, so each enrolled member is decided
+        //    again. With the gate off, only whoever it held is released.
+        match self.reassess_onboarding_all() {
+            Ok(errors) => outcome.errors += errors,
+            Err(e) => {
+                outcome.errors += 1;
+                warn!("membership: onboarding pass failed: {e}");
+            }
+        }
+
+        // 5. The daily digest of proposed role changes: counts only.
         if let Err(e) = self.send_digest_if_due() {
             outcome.errors += 1;
             warn!("membership: proposals digest failed: {e}");
@@ -1306,6 +1498,128 @@ mod tests {
             "historical",
             HISTORICAL,
         )
+    }
+
+    // --- onboarding_role_transition (#297) -----------------------------------
+    //
+    // The ladder on the seeded 10-step scale, with an onboarding tier in the
+    // gap #301 left for it: guest 10, historical 20, waiting 25, active 30,
+    // staff 40, admin 50. `held` is a member who has not finished onboarding.
+    mod onboarding {
+        use super::super::onboarding_role_transition;
+
+        const GUEST: i16 = 10;
+        const HISTORICAL: i16 = 20;
+        const WAITING: i16 = 25;
+        const ACTIVE: i16 = 30;
+        const STAFF: i16 = 40;
+        const ADMIN: i16 = 50;
+
+        fn decide(current: i16, entitled: bool, held: bool) -> Option<String> {
+            decide_with(current, entitled, held.then_some(("waiting", WAITING)))
+        }
+
+        fn decide_with(current: i16, entitled: bool, hold: Option<(&str, i16)>) -> Option<String> {
+            onboarding_role_transition(
+                current,
+                entitled,
+                false,
+                "active",
+                ACTIVE,
+                "historical",
+                HISTORICAL,
+                hold,
+            )
+        }
+
+        fn some(role: &str) -> Option<String> {
+            Some(role.to_string())
+        }
+
+        #[test]
+        fn a_paid_member_who_has_not_finished_is_held_at_the_onboarding_role() {
+            assert_eq!(decide(GUEST, true, true), some("waiting"));
+            assert_eq!(decide(HISTORICAL, true, true), some("waiting"));
+            // Already waiting: nothing to write.
+            assert_eq!(decide(WAITING, true, true), None);
+        }
+
+        #[test]
+        fn a_member_whose_onboarding_goes_stale_drops_back_to_waiting() {
+            // A waiver everyone must sign again: an active member who has not
+            // signed it loses the member role, though their dues are paid.
+            assert_eq!(decide(ACTIVE, true, true), some("waiting"));
+        }
+
+        #[test]
+        fn staff_and_admins_are_never_moved_by_the_gate() {
+            assert_eq!(decide(STAFF, true, true), None);
+            assert_eq!(decide(ADMIN, true, true), None);
+        }
+
+        #[test]
+        fn finishing_onboarding_grants_the_member_role() {
+            assert_eq!(decide(WAITING, true, false), some("active"));
+            assert_eq!(decide(GUEST, true, false), some("active"));
+            assert_eq!(decide(ACTIVE, true, false), None);
+        }
+
+        #[test]
+        fn a_lapse_is_a_lapse_whether_or_not_onboarding_is_finished() {
+            for held in [true, false] {
+                assert_eq!(decide(WAITING, false, held), some("historical"));
+                assert_eq!(decide(ACTIVE, false, held), some("historical"));
+                assert_eq!(decide(HISTORICAL, false, held), None);
+            }
+        }
+
+        #[test]
+        fn with_the_gate_off_it_is_exactly_the_plan_transition() {
+            // No hold for anyone: the deploy-is-a-no-op guarantee, case by case.
+            for current in [GUEST, HISTORICAL, WAITING, ACTIVE, STAFF, ADMIN] {
+                for entitled in [true, false] {
+                    assert_eq!(
+                        decide_with(current, entitled, None),
+                        super::super::plan_role_transition(
+                            current,
+                            entitled,
+                            false,
+                            "active",
+                            ACTIVE,
+                            "historical",
+                            HISTORICAL,
+                        ),
+                        "current {current}, entitled {entitled}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn only_a_member_at_the_onboarding_role_is_one_the_gate_held() {
+            use super::super::held_by_onboarding;
+            assert!(held_by_onboarding("waiting", "waiting"));
+            assert!(held_by_onboarding("waiting", " waiting "));
+            // Anyone at another tier, however ranked, is not the gate's.
+            for role in ["guest", "historical", "probation", "active", "staff"] {
+                assert!(!held_by_onboarding(role, "waiting"), "{role}");
+            }
+            // No onboarding role named: nobody, not even an empty name.
+            assert!(!held_by_onboarding("waiting", ""));
+            assert!(!held_by_onboarding("", " "));
+        }
+
+        #[test]
+        fn a_hold_out_of_place_for_this_plan_is_ignored() {
+            // A plan whose member role ranks at or below the onboarding role,
+            // or an onboarding role at or below the lapsed role: billed as if
+            // the gate were off, never granting more than the plan does.
+            let at_member = Some(("waiting", ACTIVE));
+            assert_eq!(decide_with(GUEST, true, at_member), some("active"));
+            assert_eq!(decide_with(ACTIVE, true, at_member), None);
+            let at_lapsed = Some(("waiting", HISTORICAL));
+            assert_eq!(decide_with(GUEST, true, at_lapsed), some("active"));
+        }
     }
 
     #[test]

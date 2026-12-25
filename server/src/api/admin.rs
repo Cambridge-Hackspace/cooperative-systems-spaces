@@ -272,17 +272,24 @@ async fn reload_config(
 ) -> Result<Json<ApiResponse<serde_json::Value>>, ApiError> {
     // Attempt to reload the configuration. Billing's roles are checked
     // against the roles table before the new file takes effect (#301).
+    // So is the onboarding gate (#297): its role, and a course to finish.
     let graph = state.db.rbac();
+    let space_course = state.db.space_course_has_steps().map_err(ApiError::from)?;
+    // A file these checks refuse is the operator's to fix, not the server's
+    // fault: it is answered 400 with the reason, and the running config is
+    // kept. Kept apart from the other failures, which stay 500 as before.
+    let mut refused: Option<String> = None;
     let checked = state.config_manager.reload_config_checked(|c| {
         if !c.membership.enabled {
             return Ok(());
         }
-        match crate::membership_plans::membership_roles_error(
-            &graph,
-            &c.membership.member_role,
-            &c.membership.lapsed_role,
-        ) {
-            Some(why) => Err(anyhow::anyhow!("[membership] {why}")),
+        match crate::membership_plans::membership_config_error(&graph, &c.membership, space_course)
+        {
+            Some(why) => {
+                let why = format!("[membership] {why}");
+                refused = Some(why.clone());
+                Err(anyhow::anyhow!(why))
+            }
             None => Ok(()),
         }
     });
@@ -301,6 +308,13 @@ async fn reload_config(
                     }
                 }),
                 "Configuration reloaded successfully".to_string(),
+            )))
+        }
+        Err(_) if refused.is_some() => {
+            let why = refused.unwrap_or_default();
+            tracing::warn!("configuration not reloaded: {why}");
+            Err(ApiError::BadRequest(format!(
+                "The configuration was not reloaded, and the running one is kept: {why}"
             )))
         }
         Err(e) => {

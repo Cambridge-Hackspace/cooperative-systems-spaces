@@ -3409,6 +3409,20 @@ impl DatabaseManager {
         Ok(crate::models::SpaceCourseOverview { state, steps })
     }
 
+    /// Whether the space has a course at all (#295): the onboarding gate
+    /// (#297) refuses to switch on without one, since nobody could finish it.
+    pub fn space_course_has_steps(&self) -> Result<bool, DatabaseError> {
+        use crate::schema::training_steps;
+
+        let mut conn = self.get_connection()?;
+        let steps: i64 = training_steps::table
+            .filter(training_steps::course.eq(crate::models::COURSE_SPACE))
+            .count()
+            .get_result(&mut conn)
+            .map_err(DatabaseError::Diesel)?;
+        Ok(steps > 0)
+    }
+
     /// Whether a member has completed the space's course (#295): every step
     /// completed and none expired. The one question onboarding (#294) asks.
     pub fn onboarding_state(

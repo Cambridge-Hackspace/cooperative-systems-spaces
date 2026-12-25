@@ -226,6 +226,82 @@ pub fn membership_roles_error(
     }
 }
 
+/// Why `onboarding_role` cannot be where a paid-up member waits for
+/// onboarding (#297), or `None`: it passes [`billing_tier_error`] (dues never
+/// grant staff or admin, onboarding or not) and ranks strictly between the
+/// lapsed role and the member role. Below the member role, so a door whose
+/// rule asks for the member role stays shut to it; above the lapsed role, so
+/// a lapse still takes something away from someone waiting.
+///
+/// It must not carry "member.access" either: the member tier is the lowest
+/// tier that does, and billing's ceiling, so an onboarding tier carrying it
+/// would become the member tier and push the real member role over the
+/// ceiling. [`billing_tier_error`] on the member role reports that one.
+pub fn onboarding_role_error(
+    graph: &crate::rbac::RoleGraph,
+    onboarding_role: &str,
+    member_role: &str,
+    lapsed_role: &str,
+) -> Option<String> {
+    if let Some(why) = billing_tier_error(graph, onboarding_role) {
+        return Some(format!("onboarding_role: {why}"));
+    }
+    let level = graph.level_of_name(onboarding_role).unwrap_or(i16::MIN);
+    let member_level = graph.level_of_name(member_role).unwrap_or(i16::MIN);
+    let lapsed_level = graph.level_of_name(lapsed_role).unwrap_or(i16::MAX);
+    if level >= member_level {
+        return Some(format!(
+            "onboarding_role {onboarding_role:?} must rank below the member role \
+             {member_role:?}, so a door that asks for the member role stays shut until \
+             onboarding is finished"
+        ));
+    }
+    if level <= lapsed_level {
+        return Some(format!(
+            "onboarding_role {onboarding_role:?} must rank above the lapsed role \
+             {lapsed_role:?}, so a lapse still takes something away"
+        ));
+    }
+    None
+}
+
+/// Why `[membership]` cannot run against this roles table and this space,
+/// or `None` (#301, #297). Checked at boot and before a reload takes effect.
+///
+/// - The member and lapsed roles: [`membership_roles_error`].
+/// - With onboarding required: its role, [`onboarding_role_error`], and a
+///   space course to finish. With no course nobody could ever finish, so
+///   switching the gate on would hold every paying member back; it is
+///   refused instead.
+pub fn membership_config_error(
+    graph: &crate::rbac::RoleGraph,
+    cfg: &crate::config::MembershipConfig,
+    space_course_has_steps: bool,
+) -> Option<String> {
+    if let Some(why) = membership_roles_error(graph, &cfg.member_role, &cfg.lapsed_role) {
+        return Some(why);
+    }
+    if !cfg.onboarding_required {
+        return None;
+    }
+    if let Some(why) = onboarding_role_error(
+        graph,
+        &cfg.onboarding_role,
+        &cfg.member_role,
+        &cfg.lapsed_role,
+    ) {
+        return Some(why);
+    }
+    if !space_course_has_steps {
+        return Some(
+            "onboarding_required is on but the space has no course to finish (#295): \
+             add its steps before switching the gate on"
+                .to_string(),
+        );
+    }
+    None
+}
+
 /// The tier to write when an enrolled member moves between plans, or when
 /// their plan's member role is edited (#271); `None` for no change.
 ///
@@ -501,6 +577,110 @@ mod tests {
         let none = crate::rbac::RoleGraph::from_rows(&[(id(1), "x".to_string(), 10)], &[], &[])
             .with_tiers(&[id(1)]);
         assert!(billing_tier_error(&none, "x").is_some_and(|w| w.contains("no member tier")));
+    }
+
+    // #297. A ladder with an onboarding tier, every name chosen here rather
+    // than seeded: what is checked is the shape, not the names.
+    fn onboarding_ladder(onboarding_carries_member_access: bool) -> crate::rbac::RoleGraph {
+        let id = |n: u128| Uuid::from_u128(n);
+        let mut perms = vec![
+            (id(3), "member.access".to_string()),
+            (id(4), "staff.access".to_string()),
+        ];
+        if onboarding_carries_member_access {
+            perms.push((id(5), "member.access".to_string()));
+        }
+        crate::rbac::RoleGraph::from_rows(
+            &[
+                (id(1), "newcomer".to_string(), 10),
+                (id(2), "lapsed".to_string(), 20),
+                (id(5), "waiting".to_string(), 25),
+                (id(3), "full-member".to_string(), 30),
+                (id(4), "crew".to_string(), 40),
+                (id(6), "wood-shop".to_string(), 0),
+            ],
+            &perms,
+            &[(id(4), id(3)), (id(3), id(2))],
+        )
+        .with_tiers(&[id(1), id(2), id(5), id(3), id(4)])
+    }
+
+    #[test]
+    fn an_onboarding_tier_between_lapsed_and_member_is_accepted() {
+        let g = onboarding_ladder(false);
+        assert_eq!(
+            onboarding_role_error(&g, "waiting", "full-member", "lapsed"),
+            None
+        );
+    }
+
+    #[test]
+    fn an_onboarding_role_out_of_place_is_refused_and_says_why() {
+        let g = onboarding_ladder(false);
+        let why =
+            |role: &str| onboarding_role_error(&g, role, "full-member", "lapsed").expect("refused");
+        // At or above the member role a door asking for it would open.
+        assert!(why("full-member").contains("rank below the member role"));
+        // At or below the lapsed role a lapse would take nothing away.
+        assert!(why("lapsed").contains("rank above the lapsed role"));
+        assert!(why("newcomer").contains("rank above the lapsed role"));
+        // Dues never grant staff, onboarding or not.
+        assert!(why("crew").contains("staff or admin"));
+        assert!(why("wood-shop").contains("not a tier"));
+        assert!(why("nobody").contains("no role named"));
+    }
+
+    #[test]
+    fn an_onboarding_tier_carrying_member_access_is_refused_through_the_member_role() {
+        // It would become the member tier -- billing's ceiling -- and the real
+        // member role would rank above it.
+        let g = onboarding_ladder(true);
+        let cfg = crate::config::MembershipConfig {
+            member_role: "full-member".to_string(),
+            lapsed_role: "lapsed".to_string(),
+            onboarding_required: true,
+            onboarding_role: "waiting".to_string(),
+            ..Default::default()
+        };
+        let why = membership_config_error(&g, &cfg, true).expect("refused");
+        assert!(
+            why.contains("member_role") && why.contains("ranks above the member tier"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn the_onboarding_gate_is_checked_only_when_it_is_on() {
+        let g = onboarding_ladder(false);
+        let mut cfg = crate::config::MembershipConfig {
+            member_role: "full-member".to_string(),
+            lapsed_role: "lapsed".to_string(),
+            onboarding_role: "full-member".to_string(), // out of place, but unused
+            ..Default::default()
+        };
+        assert_eq!(membership_config_error(&g, &cfg, false), None);
+
+        cfg.onboarding_required = true;
+        assert!(membership_config_error(&g, &cfg, true)
+            .is_some_and(|w| w.contains("rank below the member role")));
+
+        cfg.onboarding_role = "waiting".to_string();
+        assert_eq!(membership_config_error(&g, &cfg, true), None);
+        // No course to finish: switching the gate on is refused.
+        assert!(membership_config_error(&g, &cfg, false).is_some_and(|w| w.contains("no course")));
+    }
+
+    #[test]
+    fn the_member_and_lapsed_roles_are_still_checked_first() {
+        let g = onboarding_ladder(false);
+        let cfg = crate::config::MembershipConfig {
+            member_role: "crew".to_string(),
+            lapsed_role: "lapsed".to_string(),
+            ..Default::default()
+        };
+        assert!(
+            membership_config_error(&g, &cfg, true).is_some_and(|w| w.starts_with("member_role:"))
+        );
     }
 
     // #271. Levels as seeded: guest 1, historical 2, active 3, staff 4.

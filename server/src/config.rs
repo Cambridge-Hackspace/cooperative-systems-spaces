@@ -319,6 +319,19 @@ pub struct MembershipConfig {
     /// hardcoded in the feature; shown on the profile/admin cards and used as the
     /// Stripe checkout product name.
     pub plan_name: String,
+    /// Whether a paid-up member must finish the space's course (#295, #297)
+    /// before they hold their plan's member role. Off by default, and while
+    /// off nothing about onboarding changes anyone's role: a payment grants
+    /// the member role exactly as before. Turning it on is the launch (#299).
+    #[serde(default)]
+    pub onboarding_required: bool,
+    /// The tier a paid-up member holds until they finish onboarding: a role
+    /// from the roles table, ranked strictly between `lapsed_role` and
+    /// `member_role`, so a door whose rule asks for the member role stays shut
+    /// to them. Empty by default -- no tier is seeded for it; an administrator
+    /// creates one -- and required only when `onboarding_required` is on.
+    #[serde(default)]
+    pub onboarding_role: String,
 }
 
 /// `[alerts]` -- the alert feed (#87).
@@ -354,6 +367,8 @@ impl Default for MembershipConfig {
             currency: "USD".to_string(),
             accrual_interval_secs: 86_400,
             plan_name: "Membership".to_string(),
+            onboarding_required: false,
+            onboarding_role: String::new(),
         }
     }
 }
@@ -2372,6 +2387,22 @@ fn validate_config(config: &AppConfig) -> Result<()> {
                 ));
             }
         }
+        if config.membership.onboarding_required
+            && config.membership.onboarding_role.trim().is_empty()
+        {
+            return Err(anyhow::anyhow!(
+                "membership.onboarding_required is true but membership.onboarding_role is \
+                 empty: name the tier a paid-up member holds until they finish onboarding."
+            ));
+        }
+    }
+    // Onboarding gates what membership grants (#297); without the module it
+    // would gate nothing, and a switch that does nothing is a mistake to say so.
+    if config.membership.onboarding_required && !config.membership.enabled {
+        return Err(anyhow::anyhow!(
+            "membership.onboarding_required is true but membership.enabled is false: \
+             onboarding gates the role membership grants."
+        ));
     }
 
     // Stripe is the online-payment layer on top of the membership module. It
@@ -3076,6 +3107,78 @@ mod tests {
                 "the refusal should say it must be a bare origin, got: {err}"
             );
         }
+    }
+
+    // --- onboarding (#297) ---------------------------------------------------
+
+    fn membership_on() -> AppConfig {
+        let mut config = AppConfig::default();
+        config.membership.enabled = true;
+        config.membership.due_amount = "10.00".to_string();
+        config
+    }
+
+    #[test]
+    fn onboarding_is_off_and_names_no_role_by_default() {
+        // The deploy-is-a-no-op guarantee starts here: nothing gates until an
+        // operator turns it on, and no seed role name is assumed.
+        let m = MembershipConfig::default();
+        assert!(!m.onboarding_required);
+        assert!(m.onboarding_role.is_empty());
+    }
+
+    #[test]
+    fn a_membership_table_from_before_onboarding_still_loads() {
+        // An existing config has no onboarding keys. Without a default on each,
+        // the loader would take it for an incomplete file, back it up, rewrite
+        // it and refuse to start -- on every server, at the deploy.
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("config.toml");
+        let text = toml::to_string_pretty(&membership_on()).expect("serialize");
+        let old: String = text
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("onboarding_"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            text.lines().count() - 2,
+            old.lines().count(),
+            "the fixture must remove exactly the two onboarding keys"
+        );
+        std::fs::write(&path, &old).expect("write the config");
+        let loaded = AppConfig::from_file(&path).expect("a pre-onboarding config loads as it is");
+        assert!(!loaded.membership.onboarding_required);
+        assert!(loaded.membership.onboarding_role.is_empty());
+    }
+
+    #[test]
+    fn requiring_onboarding_without_naming_its_role_is_refused() {
+        let mut config = membership_on();
+        config.membership.onboarding_required = true;
+        let err = validate_config(&config).expect_err("a gate with nowhere to hold anyone");
+        assert!(err.to_string().contains("onboarding_role"), "{err}");
+
+        config.membership.onboarding_role = "onboarding".to_string();
+        validate_config(&config)
+            .expect("named, the shape is fine; the roles table decides the rest");
+    }
+
+    #[test]
+    fn requiring_onboarding_without_membership_is_refused() {
+        let mut config = AppConfig::default();
+        config.membership.onboarding_required = true;
+        config.membership.onboarding_role = "onboarding".to_string();
+        let err = validate_config(&config).expect_err("onboarding gates what membership grants");
+        assert!(err.to_string().contains("membership.enabled"), "{err}");
+    }
+
+    #[test]
+    fn an_onboarding_role_with_the_gate_off_is_not_required_to_be_anything() {
+        // Naming the tier ahead of the launch is allowed; only switching the
+        // gate on asks anything of it.
+        let mut config = AppConfig::default();
+        config.membership.onboarding_role = "onboarding".to_string();
+        validate_config(&config).expect("an unused setting imposes nothing");
     }
 
     #[test]

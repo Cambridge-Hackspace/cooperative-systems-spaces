@@ -190,6 +190,19 @@ currency = "USD"
 accrual_interval_secs = 86400
 # Display label for the subscription/plan shown to members.
 plan_name = "Membership"
+# Onboarding (#297). When true, a paid-up member holds onboarding_role until
+# they finish the space's course (its signing steps and any others), and only
+# then their plan's member_role -- so a door whose rule asks for the member
+# role stays shut until they have signed. Off by default: while off, a payment
+# grants member_role as before. Switching it on needs a space course with at
+# least one step, and an onboarding_role that is a tier ranked strictly between
+# lapsed_role and member_role and carrying no member.access; no such tier is
+# seeded, so create one first. To switch it off again, set onboarding_required
+# back to false and leave onboarding_role named: the next membership cycle
+# gives everyone it held their member role. Clearing onboarding_role too leaves
+# them held until their renewal or a hand edit.
+onboarding_required = false
+onboarding_role = ""
 
 [tool_billing]
 # Metered pay-per-use tool billing (Phase 2). Charges tool use against the

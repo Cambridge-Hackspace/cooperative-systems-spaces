@@ -112,6 +112,10 @@ one_shot_periods = 1
 currency = "USD"
 accrual_interval_secs = 3600
 plan_name = "CSS E2E Membership"
+# Off, as shipped: the stack proves the deploy changes nobody's role. The
+# onboarding driver switches it on for its own phase.
+onboarding_required = false
+onboarding_role = ""
 
 [tool_billing]
 # Enabled so the stripe/toolbilling stage exercises metered tool billing against

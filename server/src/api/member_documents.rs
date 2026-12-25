@@ -340,7 +340,11 @@ async fn sign(
     }) {
         tracing::error!("Failed to write member_document_signed audit log: {}", e);
     }
-    // A completed step can open doors and tools (#297).
+    // A completed step can finish onboarding, and so open doors and tools
+    // (#297): the member's tier is decided again before the tools are told.
+    if complete {
+        crate::membership::after_onboarding_change(state.membership.as_ref(), Some(user.0.id));
+    }
     crate::api::toolguard::broadcast_toolguard_state(&state).await;
     Ok((
         StatusCode::CREATED,
