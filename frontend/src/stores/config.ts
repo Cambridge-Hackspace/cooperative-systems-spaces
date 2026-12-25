@@ -107,6 +107,8 @@ export interface PublicBrandingConfig {
 export interface PublicThemeConfig {
   logo_url?: string | null
   favicon_url?: string | null
+  /** The space's theme for anyone who has not chosen one (#305). */
+  default_theme?: string | null
 }
 
 export interface PublicConfig {
@@ -309,6 +311,11 @@ export const useConfigStore = defineStore('config', () => {
     return config.value?.theme?.logo_url?.trim() || ''
   }
 
+  /** `[theme] default_theme`, or '' to follow each device's light/dark setting. */
+  function defaultTheme(): string {
+    return config.value?.theme?.default_theme?.trim() || ''
+  }
+
   // Name of the profile field that holds the user's RFID/NFC card id, if
   // the server has one configured. Shared between ToolGuard and door access.
   function cardIdField(): string | null {
@@ -340,6 +347,7 @@ export const useConfigStore = defineStore('config', () => {
     contactEmail,
     brandLinks,
     logoUrl,
+    defaultTheme,
     cardIdField,
   }
 })

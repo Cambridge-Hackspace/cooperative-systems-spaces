@@ -341,7 +341,8 @@ function readableOn(hex: string): string {
     return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4
   }
   const L = 0.2126 * lin((n >> 16) & 255) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255)
-  return L > 0.179 ? '#000000' : '#ffffff'
+  // Black or white text, against a colour the theme did not choose (shared.css).
+  return L > 0.179 ? 'var(--ink-on-light)' : 'var(--ink-on-dark)'
 }
 
 /**

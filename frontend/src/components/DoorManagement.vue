@@ -388,7 +388,7 @@
             v-if="qrDataUrl"
             :src="qrDataUrl"
             alt="Door QR"
-            class="mx-auto border border-base-300 rounded p-2 bg-white"
+            class="mx-auto border border-base-300 rounded p-2 paper"
           />
           <code class="block mt-2 break-all text-xs bg-base-200 p-2 rounded">{{ qrUrl }}</code>
         </div>

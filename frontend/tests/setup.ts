@@ -98,10 +98,23 @@ export function setPrefersDark(value: boolean): void {
   for (const listener of mediaListeners) listener(event)
 }
 
+// The same, for `prefers-reduced-motion: reduce` (#305): decorative motion
+// must stop when it is set, so a mock frozen at `false` would leave that
+// branch untested.
+let reducedMotionNow = false
+
+export function setPrefersReducedMotion(value: boolean): void {
+  if (value === reducedMotionNow) return
+  reducedMotionNow = value
+  const event = { matches: value, media: '(prefers-reduced-motion: reduce)' } as MediaQueryListEvent
+  for (const listener of mediaListeners) listener(event)
+}
+
 Object.defineProperty(window, 'matchMedia', {
   writable: true,
   value: (query: string) => ({
     get matches() {
+      if (query.includes('prefers-reduced-motion: reduce')) return reducedMotionNow
       return query.includes('prefers-color-scheme: dark') ? prefersDarkNow : false
     },
     media: query,
@@ -119,4 +132,5 @@ Object.defineProperty(window, 'matchMedia', {
 // MediaQueryList once, so a test that turns it on must not leak into the next.
 afterEach(() => {
   setPrefersDark(false)
+  setPrefersReducedMotion(false)
 })

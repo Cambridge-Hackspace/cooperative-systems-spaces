@@ -1,6 +1,6 @@
 // Tier 11's measurable half: is the text readable, in every theme?
 //
-// Fourteen themes ship. Nobody looks at all fourteen, and the ones nobody looks
+// Fifteen themes ship. Nobody looks at all fifteen, and the ones nobody looks
 // at are exactly where an unreadable pairing survives — a `text-error` that is
 // dark red on a dark card renders, passes every other test in this repository,
 // and cannot be read.
@@ -189,13 +189,13 @@ const SEMANTIC = ['error', 'warning', 'success', 'info'] as const
 const AA_NORMAL = 4.5
 
 describe('the palettes were read', () => {
-  it('finds all fourteen themes', async () => {
+  it('finds all fifteen themes', async () => {
     // Either loader silently returning nothing would make every assertion below
     // pass over an empty set -- which for an accessibility check is the worst
     // possible failure, because the report says "all themes pass".
     const custom = customThemes()
     const builtin = await builtinThemes()
-    expect(Object.keys(custom).length, `custom: ${Object.keys(custom).join(',')}`).toBe(8)
+    expect(Object.keys(custom).length, `custom: ${Object.keys(custom).join(',')}`).toBe(9)
     expect(Object.keys(builtin).length, `builtin: ${Object.keys(builtin).join(',')}`).toBe(6)
   })
 
@@ -321,7 +321,7 @@ const EXPECTED_FAILURES = 36
 describe('at least one theme is meaningfully dark and one is meaningfully light', () => {
   // A sanity check on the whole exercise. If every theme resolved to the same
   // near-white base, the ratios above would all be similar and the audit would
-  // be measuring one theme fourteen times.
+  // be measuring one theme fifteen times.
   it('the base backgrounds span a real range', async () => {
     const all = { ...customThemes(), ...(await builtinThemes()) }
     const lums = Object.values(all)

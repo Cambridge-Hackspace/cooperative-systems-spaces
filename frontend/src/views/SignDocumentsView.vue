@@ -148,6 +148,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { memberDocumentsApi } from '@/utils/api'
+import { paperColour } from '@/themes/paper'
 import type { SigningStepView } from '@/types'
 
 const route = useRoute()
@@ -217,7 +218,7 @@ function startStroke(e: PointerEvent) {
   const [x, y] = point(e)
   ctx.lineWidth = 2.5
   ctx.lineCap = 'round'
-  ctx.strokeStyle = '#1f3a8a'
+  ctx.strokeStyle = paperColour('--paper-pen')
   ctx.beginPath()
   ctx.moveTo(x, y)
 }

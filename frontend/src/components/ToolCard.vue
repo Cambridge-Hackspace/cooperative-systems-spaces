@@ -1,112 +1,143 @@
 <template>
-  <div class="tool-card" :class="`status-${tool.status} bg-base-300`">
-    <div class="tool-header">
-      <div class="tool-title text-base-content">
-        <h3>{{ tool.name }}</h3>
-        <span class="tool-category text-secondary">{{ formatCategory(tool.category) }}</span>
-      </div>
-      <div class="tool-status">
-        <span class="status-badge" :class="`status-${tool.status}`">
-          {{ formatStatus(tool.status) }}
-        </span>
-      </div>
-    </div>
-
-    <div class="tool-info">
-      <div v-if="tool.description" class="info-row">
-        <strong>Description:</strong> {{ tool.description }}
-      </div>
-      <div v-if="tool.location" class="info-row">
-        <strong>Location:</strong> {{ tool.location }}
-      </div>
-      <div v-if="tool.serial_number" class="info-row">
-        <strong>Serial #:</strong> {{ tool.serial_number }}
-      </div>
-      <div v-if="tool.purchase_date" class="info-row">
-        <strong>Purchased:</strong> {{ formatDate(tool.purchase_date) }}
-      </div>
-      <div v-if="tool.purchase_price" class="info-row">
-        <strong>Price:</strong> ${{ tool.purchase_price }}
-      </div>
-    </div>
-
-    <div v-if="canManage" class="tool-actions">
-      <div class="status-controls">
-        <select
-          :value="selectedStatus ?? tool.status"
-          class="status-select select select-primary"
-          @change="onStatusChange"
-        >
-          <option value="idle">Idle</option>
-          <option value="in_use">In Use</option>
-          <option value="maintenance">Maintenance</option>
-          <option value="broken">Broken</option>
-          <option value="repair">Repair</option>
-          <option value="retired">Retired</option>
-        </select>
-        <button v-if="selectedStatus" class="btn btn-sm btn-primary" @click="confirmStatusChange">
-          Update
-        </button>
+  <div
+    class="tool-card card h-full border-l-4 bg-base-200 shadow-sm transition-shadow hover:shadow-md"
+    :class="[`status-${tool.status}`, tone.border]"
+  >
+    <!--
+      Built from the theme's components (#305): a tool's status is a meaning
+      (success, warning, info, error...), and each theme decides what that
+      looks like. The status-* classes stay as hooks for tests and themes.
+    -->
+    <div class="card-body gap-4 p-6">
+      <div class="tool-header flex items-start justify-between gap-2">
+        <div class="tool-title text-base-content">
+          <h3 class="text-lg font-bold leading-tight">{{ tool.name }}</h3>
+          <span class="tool-category text-xs font-semibold uppercase text-secondary">
+            {{ formatCategory(tool.category) }}
+          </span>
+        </div>
+        <div class="tool-status">
+          <span
+            class="status-badge badge font-semibold uppercase"
+            :class="[`status-${tool.status}`, tone.badge]"
+          >
+            {{ formatStatus(tool.status) }}
+          </span>
+        </div>
       </div>
 
-      <textarea
-        v-if="selectedStatus"
-        v-model="statusChangeNotes"
-        placeholder="Notes for status change..."
-        class="notes-input"
-        rows="2"
-      ></textarea>
+      <div class="tool-info flex-1 space-y-2 text-sm leading-snug">
+        <div v-if="tool.description" class="info-row">
+          <strong class="text-base-content">Description:</strong> {{ tool.description }}
+        </div>
+        <div v-if="tool.location" class="info-row">
+          <strong class="text-base-content">Location:</strong> {{ tool.location }}
+        </div>
+        <div v-if="tool.serial_number" class="info-row">
+          <strong class="text-base-content">Serial #:</strong> {{ tool.serial_number }}
+        </div>
+        <div v-if="tool.purchase_date" class="info-row">
+          <strong class="text-base-content">Purchased:</strong> {{ formatDate(tool.purchase_date) }}
+        </div>
+        <div v-if="tool.purchase_price" class="info-row">
+          <strong class="text-base-content">Price:</strong> ${{ tool.purchase_price }}
+        </div>
+      </div>
 
-      <div class="action-buttons">
-        <button class="btn btn-sm btn-secondary" @click="$emit('edit', tool)">Edit</button>
-        <button class="btn btn-sm btn-info" @click="$emit('view-history', tool)">History</button>
-        <button v-if="hasTrainingSteps" class="btn btn-sm btn-info" @click="showTraining">
-          <span class="training-icon">🎓</span>
-          Manage Training
-        </button>
-        <button v-else class="btn btn-sm btn-primary" @click="showSetupTraining">
-          <span class="training-icon">🎓</span>
-          Set Up Training
-        </button>
+      <div v-if="canManage" class="tool-actions mt-auto space-y-2 border-t border-base-300 pt-4">
+        <div class="status-controls flex items-center gap-2">
+          <select
+            :value="selectedStatus ?? tool.status"
+            class="status-select select select-bordered select-sm flex-1"
+            @change="onStatusChange"
+          >
+            <option value="idle">Idle</option>
+            <option value="in_use">In Use</option>
+            <option value="maintenance">Maintenance</option>
+            <option value="broken">Broken</option>
+            <option value="repair">Repair</option>
+            <option value="retired">Retired</option>
+          </select>
+          <button v-if="selectedStatus" class="btn btn-sm btn-primary" @click="confirmStatusChange">
+            Update
+          </button>
+        </div>
+
+        <textarea
+          v-if="selectedStatus"
+          v-model="statusChangeNotes"
+          placeholder="Notes for status change..."
+          class="notes-input textarea textarea-bordered w-full text-sm"
+          rows="2"
+        ></textarea>
+
+        <div class="action-buttons flex flex-wrap gap-2">
+          <button class="btn btn-sm btn-secondary" @click="$emit('edit', tool)">Edit</button>
+          <button class="btn btn-sm btn-info" @click="$emit('view-history', tool)">History</button>
+          <button v-if="hasTrainingSteps" class="btn btn-sm btn-info" @click="showTraining">
+            <span class="training-icon">🎓</span>
+            Manage Training
+          </button>
+          <button v-else class="btn btn-sm btn-primary" @click="showSetupTraining">
+            <span class="training-icon">🎓</span>
+            Set Up Training
+          </button>
+          <button
+            class="btn btn-sm btn-error"
+            :disabled="tool.status === 'in_use'"
+            @click="$emit('delete', tool)"
+          >
+            Delete
+          </button>
+        </div>
+      </div>
+
+      <div v-else class="member-actions mt-auto space-y-2 border-t border-base-300 pt-4">
+        <div class="availability-info">
+          <div
+            v-if="tool.status === 'idle'"
+            class="available alert alert-success justify-center py-2 font-semibold"
+          >
+            ✅ Available for use
+          </div>
+          <div
+            v-else-if="tool.status === 'in_use'"
+            class="in-use alert alert-warning justify-center py-2 font-semibold"
+          >
+            ⏳ Currently in use
+          </div>
+          <div v-else class="unavailable alert alert-error justify-center py-2 font-semibold">
+            ❌ Not available ({{ formatStatus(tool.status) }})
+          </div>
+        </div>
+        <!-- Training Button -->
         <button
-          class="btn btn-sm btn-danger"
-          :disabled="tool.status === 'in_use'"
-          @click="$emit('delete', tool)"
+          v-if="hasTrainingSteps"
+          class="btn btn-info training-btn w-full"
+          @click="showTraining"
         >
-          Delete
+          <span class="training-icon">🎓</span>
+          View Training
         </button>
-      </div>
-    </div>
 
-    <div v-else class="member-actions">
-      <div class="availability-info">
-        <div v-if="tool.status === 'idle'" class="available">✅ Available for use</div>
-        <div v-else-if="tool.status === 'in_use'" class="in-use">⏳ Currently in use</div>
-        <div v-else class="unavailable">❌ Not available ({{ formatStatus(tool.status) }})</div>
-      </div>
-      <!-- Training Button -->
-      <button v-if="hasTrainingSteps" class="btn btn-info training-btn" @click="showTraining">
-        <span class="training-icon">🎓</span>
-        View Training
-      </button>
+        <!--
+          `v-if`, not `v-else-if`. This was chained onto the button above, whose
+          condition is `hasTrainingSteps` -- so the else branch only ran when
+          there were no training steps, while its own condition required there to
+          be some. The two are mutually exclusive, and this warning could
+          therefore never render: nobody was ever told that training is required
+          before using a tool.
 
-      <!--
-        `v-if`, not `v-else-if`. This was chained onto the button above, whose
-        condition is `hasTrainingSteps` -- so the else branch only ran when
-        there were no training steps, while its own condition required there to
-        be some. The two are mutually exclusive, and this warning could
-        therefore never render: nobody was ever told that training is required
-        before using a tool.
-
-        They are also not alternatives. A tool with training steps that the
-        viewer has not completed should show both the button and the warning.
-      -->
-      <div
-        v-if="tool.status === 'idle' && hasTrainingSteps && !canUseBasedOnTraining"
-        class="training-warning"
-      >
-        <p>⚠️ Training required before using this tool</p>
-        <small>Click "View Training" to see requirements</small>
+          They are also not alternatives. A tool with training steps that the
+          viewer has not completed should show both the button and the warning.
+        -->
+        <div
+          v-if="tool.status === 'idle' && hasTrainingSteps && !canUseBasedOnTraining"
+          class="training-warning alert alert-warning flex-col gap-1 text-center"
+        >
+          <p class="font-semibold">⚠️ Training required before using this tool</p>
+          <small class="text-xs">Click "View Training" to see requirements</small>
+        </div>
       </div>
     </div>
 
@@ -122,7 +153,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import type { Tool, ToolStatus } from '../types/tools'
 import ToolTrainingModal from './ToolTrainingModal.vue'
 
@@ -148,6 +179,22 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const emit = defineEmits<Emits>()
+
+/**
+ * What each status means, as the theme's classes for that meaning (#305).
+ * Whole class names, so Tailwind sees them in the source.
+ */
+const TONES: Record<string, { border: string; badge: string }> = {
+  idle: { border: 'border-l-success', badge: 'badge-success' },
+  in_use: { border: 'border-l-warning', badge: 'badge-warning' },
+  maintenance: { border: 'border-l-info', badge: 'badge-info' },
+  broken: { border: 'border-l-error', badge: 'badge-error' },
+  repair: { border: 'border-l-accent', badge: 'badge-accent' },
+  retired: { border: 'border-l-base-300', badge: 'badge-ghost' },
+}
+const tone = computed(
+  () => TONES[props.tool.status] ?? { border: 'border-l-base-300', badge: 'badge-ghost' }
+)
 
 // State
 const statusChangeNotes = ref<string | null>(null)
@@ -202,222 +249,3 @@ const onTrainingStatusChanged = (toolId: string, canAccessTool: boolean) => {
   emit('training-status-changed', toolId, canAccessTool)
 }
 </script>
-
-<style scoped>
-.tool-card {
-  //background: white;
-  border-radius: 8px;
-  padding: 1.5rem;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-  border-left: 4px solid #ddd;
-  transition: all 0.2s;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-}
-
-.tool-card:hover {
-  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.15);
-}
-
-.tool-card.status-idle {
-  border-left-color: #27ae60;
-}
-
-.tool-card.status-in_use {
-  border-left-color: #f39c12;
-}
-
-.tool-card.status-maintenance {
-  border-left-color: #3498db;
-}
-
-.tool-card.status-broken {
-  border-left-color: #e74c3c;
-}
-
-.tool-card.status-repair {
-  border-left-color: #9b59b6;
-}
-
-.tool-card.status-retired {
-  border-left-color: #95a5a6;
-}
-
-.tool-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 1rem;
-}
-
-.tool-title h3 {
-  margin: 0 0 0.25rem 0;
-  //color: #2c3e50;
-  font-size: 1.2rem;
-}
-
-.tool-category {
-  font-size: 0.8rem;
-  //color: #7f8c8d;
-  text-transform: uppercase;
-  font-weight: 600;
-}
-
-.status-badge {
-  padding: 0.25rem 0.5rem;
-  border-radius: 12px;
-  font-size: 0.75rem;
-  font-weight: 600;
-  text-transform: uppercase;
-}
-
-.status-badge.status-idle {
-  background-color: #d5f4e6;
-  color: #27ae60;
-}
-
-.status-badge.status-in_use {
-  background-color: #fdeaa7;
-  color: #f39c12;
-}
-
-.status-badge.status-maintenance {
-  background-color: #d6eaf8;
-  color: #3498db;
-}
-
-.status-badge.status-broken {
-  background-color: #fadbd8;
-  color: #e74c3c;
-}
-
-.status-badge.status-repair {
-  background-color: #e8daef;
-  color: #9b59b6;
-}
-
-.status-badge.status-retired {
-  background-color: #eaecee;
-  color: #95a5a6;
-}
-
-.tool-info {
-  margin-bottom: 1rem;
-  flex: 1;
-}
-
-.info-row {
-  margin-bottom: 0.5rem;
-  font-size: 0.9rem;
-  line-height: 1.4;
-}
-
-.info-row strong {
-  color: #2c3e50;
-}
-
-.training-required {
-  color: #e67e22;
-  font-weight: 600;
-}
-
-.tool-actions,
-.member-actions {
-  border-top: 1px solid #ecf0f1;
-  padding-top: 1rem;
-  margin-top: auto;
-}
-
-.status-controls {
-  display: flex;
-  gap: 0.5rem;
-  align-items: center;
-  margin-bottom: 0.5rem;
-}
-
-.status-select {
-  flex: 1;
-  padding: 0.25rem 0.5rem;
-  border: 1px solid #ddd;
-  border-radius: 4px;
-  font-size: 0.9rem;
-}
-
-.notes-input {
-  width: 100%;
-  padding: 0.5rem;
-  border: 1px solid #ddd;
-  border-radius: 4px;
-  margin-bottom: 0.5rem;
-  font-size: 0.9rem;
-  resize: vertical;
-}
-
-.action-buttons {
-  display: flex;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-}
-
-.availability-info {
-  margin-bottom: 1rem;
-  padding: 0.5rem;
-  border-radius: 4px;
-  text-align: center;
-  font-weight: 600;
-}
-
-.available {
-  background-color: #d5f4e6;
-  color: #27ae60;
-}
-
-.in-use {
-  background-color: #fdeaa7;
-  color: #f39c12;
-}
-
-.unavailable {
-  background-color: #fadbd8;
-  color: #e74c3c;
-}
-
-.training-warning {
-  background-color: #fff3cd;
-  border: 1px solid #ffeaa7;
-  border-radius: 4px;
-  padding: 0.75rem;
-  text-align: center;
-  color: #856404;
-}
-
-.training-warning p {
-  margin: 0 0 0.25rem 0;
-  font-weight: 600;
-}
-
-.training-warning small {
-  font-size: 0.8rem;
-  opacity: 0.9;
-}
-
-.training-btn {
-  background-color: #17a2b8;
-  color: white;
-  margin-bottom: 0.5rem;
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.5rem;
-}
-
-.training-btn:hover {
-  background-color: #138496;
-}
-
-.training-icon {
-  font-size: 1rem;
-}
-</style>

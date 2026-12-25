@@ -36,7 +36,7 @@
             v-if="drawingUrl"
             :src="drawingUrl"
             alt="The drawn signature"
-            class="max-h-40 bg-white rounded"
+            class="max-h-40 paper rounded"
           />
           <span v-else class="text-sm text-base-content/60">The drawing could not be loaded.</span>
         </div>

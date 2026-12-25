@@ -4,7 +4,7 @@
 // `Promise.all([authStore.initialize(), configStore.fetchConfig()])`, and
 // clears it in a `finally`. While it is true the template renders
 //
-//     <div class="fixed inset-0 bg-black/50 ... z-50">
+//     <div class="fixed inset-0 scrim ... z-50">
 //
 // which covers the entire viewport and intercepts every pointer event. That is
 // the correct way to render a blocking load — and it means the *only* thing
@@ -87,6 +87,23 @@ function mountApp() {
   })
 }
 
+const CONFIG = {
+  data: {
+    site: { site_name: 'Test Space' },
+    pages: { wiki_enabled: false, wiki_link: 'None', site_enabled: false, site_link: 'None' },
+    tools: { tool_categories: [] },
+    registration_challenge: {
+      enabled: false,
+      hint: '',
+      throttle_enabled: false,
+      terms_of_service_checkbox: false,
+      terms_of_service_md: '',
+      recaptcha_enabled: false,
+      recaptcha_site_key: '',
+    },
+  },
+}
+
 beforeEach(() => {
   localStorage.clear()
   for (const m of Object.values(mocks)) m.mockReset()
@@ -98,23 +115,7 @@ beforeEach(() => {
   // The shape `PublicConfig` declares. A fixture that invents one tests the
   // component against a server that does not exist -- which is how the browser
   // tier spent two cycles on a fake whose config had no `pages` block.
-  mocks.get.mockResolvedValue({
-    success: true,
-    data: {
-      site: { site_name: 'Test Space' },
-      pages: { wiki_enabled: false, wiki_link: 'None', site_enabled: false, site_link: 'None' },
-      tools: { tool_categories: [] },
-      registration_challenge: {
-        enabled: false,
-        hint: '',
-        throttle_enabled: false,
-        terms_of_service_checkbox: false,
-        terms_of_service_md: '',
-        recaptcha_enabled: false,
-        recaptcha_site_key: '',
-      },
-    },
-  })
+  mocks.get.mockResolvedValue({ success: true, data: CONFIG.data })
 })
 
 afterEach(() => {
@@ -211,5 +212,19 @@ describe('the loading overlay', () => {
     await flushPromises()
     await nextTick()
     expect(wrapper.find(OVERLAY).exists()).toBe(false)
+  })
+})
+
+describe("the space's default theme reaches an anonymous visitor (#305)", () => {
+  it('is applied once the public config names it', async () => {
+    document.documentElement.removeAttribute('data-theme')
+    mocks.get.mockResolvedValue({
+      success: true,
+      data: { ...CONFIG.data, theme: { default_theme: 'workshop' } },
+    })
+    const w = mountApp()
+    await flushPromises()
+    expect(document.documentElement.getAttribute('data-theme')).toBe('workshop')
+    w.unmount()
   })
 })

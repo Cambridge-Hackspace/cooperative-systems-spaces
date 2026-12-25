@@ -112,6 +112,25 @@
           </div>
         </div>
       </div>
+
+      <div class="form-control mt-6">
+        <label class="label cursor-pointer justify-start gap-4" for="theme-motion">
+          <input
+            id="theme-motion"
+            type="checkbox"
+            class="toggle"
+            :checked="motionOn"
+            @change="toggleMotion"
+          />
+          <span class="label-text">
+            Background animation
+            <span class="block text-xs text-base-content/70">
+              Moving lights and current in themes that have them. Kept on this device; your device's
+              reduced-motion setting always turns it off.
+            </span>
+          </span>
+        </label>
+      </div>
     </div>
   </div>
 </template>
@@ -119,7 +138,10 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { useAuthStore } from '@/stores/auth'
+import { useConfigStore } from '@/stores/config'
+import { themeGroups as groupThemes } from '@/themes/registry'
 import { apiClient } from '@/utils/api'
+import { motionSwitchedOn, setMotion } from '@/utils/motion'
 import { resolveTheme, SYSTEM_THEME } from '@/utils/theme'
 import type { User } from '@/types'
 
@@ -132,6 +154,7 @@ const props = withDefaults(defineProps<Props>(), {
 })
 
 const authStore = useAuthStore()
+const configStore = useConfigStore()
 const loading = ref(false)
 const successMessage = ref('')
 const errorMessage = ref('')
@@ -140,53 +163,23 @@ const selectedTheme = ref<string | null>(null)
 // Get the user ID (either from props or current user)
 const effectiveUserId = computed(() => props.userId || authStore.user?.id || '')
 
-// Get current theme from user meta — no saved value means "system"
-// (matches how App.vue resolves the theme for display).
+// The theme showing: the member's own choice, else the space's default, else
+// "system" (matches how App.vue resolves the theme for display).
 const currentTheme = computed(() => {
-  return (authStore.user?.meta as any)?.theme || SYSTEM_THEME
+  const stored = authStore.user?.meta?.theme
+  if (typeof stored === 'string' && stored) return stored
+  return configStore.defaultTheme() || SYSTEM_THEME
 })
 
-// Themes from tailwind.config.js (must match the config exactly), plus
-// "system" which isn't a real daisyUI theme — it resolves to css-light/
-// css-dark based on the browser's prefers-color-scheme.
-const themes = [
-  { value: SYSTEM_THEME, label: 'System', group: 'CSS' },
-  { value: 'css-light', label: 'CSS Light', group: 'CSS' },
-  { value: 'css-dark', label: 'CSS Dark', group: 'CSS' },
-  { value: 'afterdark', label: 'After Dark', group: 'NEIAM' },
-  { value: 'her', label: 'Her', group: 'NEIAM' },
-  { value: 'forest', label: 'Forest', group: 'NEIAM' },
-  { value: 'sky', label: 'Sky', group: 'NEIAM' },
-  { value: 'clays', label: 'Clays', group: 'NEIAM' },
-  { value: 'stones', label: 'Stones', group: 'NEIAM' },
-  { value: 'lofi', label: 'Lo-Fi', group: 'DAISY' },
-  { value: 'black', label: 'Black', group: 'DAISY' },
-  { value: 'light', label: 'Light', group: 'DAISY' },
-  { value: 'dark', label: 'Dark', group: 'DAISY' },
-  { value: 'cupcake', label: 'Cupcake', group: 'DAISY' },
-  { value: 'corporate', label: 'Corporate', group: 'DAISY' },
-]
+// The registry is the list (#305): adding a theme there adds it here.
+const themeGroups = computed(() => groupThemes())
 
-// Group themes by their group property
-const themeGroups = computed(() => {
-  const groups = new Map<string, { name: string; themes: typeof themes }>()
-
-  themes.forEach((theme) => {
-    if (!groups.has(theme.group)) {
-      groups.set(theme.group, {
-        name: theme.group,
-        themes: [],
-      })
-    }
-    groups.get(theme.group).themes.push(theme)
-  })
-
-  // Return in a specific order: CSS, NEIAM, DAISY
-  const order = ['CSS', 'NEIAM', 'DAISY']
-  return order
-    .filter((groupName) => groups.has(groupName))
-    .map((groupName) => groups.get(groupName))
-})
+// Decorative motion, per device (utils/motion.ts).
+const motionOn = ref(motionSwitchedOn())
+function toggleMotion() {
+  motionOn.value = !motionOn.value
+  setMotion(motionOn.value)
+}
 
 async function selectTheme(theme: string) {
   if (loading.value || theme === currentTheme.value) return
@@ -208,7 +201,10 @@ async function selectTheme(theme: string) {
       }
 
       // Apply the theme immediately
-      document.documentElement.setAttribute('data-theme', resolveTheme(theme))
+      document.documentElement.setAttribute(
+        'data-theme',
+        resolveTheme(theme, configStore.defaultTheme())
+      )
 
       successMessage.value = `Theme changed to ${theme}`
 
@@ -233,6 +229,9 @@ async function selectTheme(theme: string) {
 
 // Apply current theme on mount
 onMounted(() => {
-  document.documentElement.setAttribute('data-theme', resolveTheme(currentTheme.value))
+  document.documentElement.setAttribute(
+    'data-theme',
+    resolveTheme(currentTheme.value, configStore.defaultTheme())
+  )
 })
 </script>
