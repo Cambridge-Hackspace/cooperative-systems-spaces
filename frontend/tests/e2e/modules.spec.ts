@@ -178,6 +178,27 @@ test.describe('the wiki module', () => {
   })
 })
 
+test.describe('the cmi5 module', () => {
+  // On is cmi5-player.spec, which switches it on and takes a module to
+  // completion. This is the other way: an admin, so both of its entries
+  // would show if anything did.
+  test('off: no My Modules or Training Modules, and both pages reach not-found', async ({
+    page,
+    request,
+  }) => {
+    await setModules(request, { cmi5: false })
+    await signIn(page, 'ada')
+    await page.goto('/')
+    await expect(page.locator('a[href="/admin/roster"]').first()).toBeAttached()
+    await expect(page.locator('a[href="/modules"]')).toHaveCount(0)
+    await expect(page.locator('a[href="/admin/cmi5"]')).toHaveCount(0)
+    for (const path of ['/modules', '/admin/cmi5']) {
+      await page.goto(path)
+      await expect(page.getByRole('heading', { level: 1, name: 'Page Not Found' })).toBeVisible()
+    }
+  })
+})
+
 test.describe("the member's own profile", () => {
   // One module's profile card both ways, in the real bundle: the card is
   // loaded on demand, and this is where that load is seen to work. Which

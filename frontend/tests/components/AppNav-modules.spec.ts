@@ -13,7 +13,14 @@ import { createTestingPinia } from '@pinia/testing'
 import { flushPromises, mount } from '@vue/test-utils'
 
 const api = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
-vi.mock('@/utils/api', () => ({ apiClient: api, userApi: {}, adminApi: {}, profileApi: {} }))
+vi.mock('@/utils/api', () => ({
+  apiClient: api,
+  userApi: {},
+  adminApi: {},
+  profileApi: {},
+  // Signed in, the shell loads the tiers; none come back, which it tolerates.
+  rolesApi: { tiers: () => Promise.resolve({ success: false }) },
+}))
 
 const route = vi.hoisted(() => ({ name: 'home', path: '/', params: {}, meta: {} }))
 vi.mock('vue-router', async () => {
@@ -39,13 +46,32 @@ const PLACES = {
   footer: 'footer nav',
 } as const
 
-async function app(calendar: boolean, routeName = 'home', pages: Record<string, unknown> = {}) {
+/** Who /auth/me says is signed in: nobody, unless a case says otherwise. */
+let me: { permissions: string[] } | null = null
+
+async function app(
+  calendar: boolean,
+  routeName = 'home',
+  pages: Record<string, unknown> = {},
+  more: Record<string, unknown> = {}
+) {
   route.name = routeName
   api.get.mockImplementation((path: string) =>
     Promise.resolve(
       path === '/config/public'
-        ? { success: true, data: { calendar: { enabled: calendar }, pages } }
-        : { success: false }
+        ? { success: true, data: { calendar: { enabled: calendar }, pages, ...more } }
+        : path === '/auth/me' && me
+          ? {
+              success: true,
+              data: {
+                id: 'u1',
+                username: 'ada',
+                role: 'x',
+                roles: [],
+                permissions: me.permissions,
+              },
+            }
+          : { success: false }
     )
   )
   const w = mount(App, {
@@ -63,6 +89,7 @@ async function app(calendar: boolean, routeName = 'home', pages: Record<string, 
 }
 
 beforeEach(() => {
+  me = null
   api.get.mockReset()
   localStorage.clear()
   vi.spyOn(console, 'log').mockImplementation(() => {})
@@ -129,5 +156,47 @@ describe('the wiki and site entries', () => {
     const w = await app(false, 'wiki', both)
     expect(w.find(`${PLACES.desktop} a[href="/wiki"]`).classes()).toContain('active')
     expect(w.find(`${PLACES.desktop} a[href="/page"]`).classes()).not.toContain('active')
+  })
+})
+
+describe("cmi5's entries", () => {
+  const cmi5On = { cmi5: { enabled: true } }
+  const ADMIN = ['member.access', 'staff.access', 'admin.access']
+
+  it.each([
+    ['mobile', PLACES.mobile],
+    ['desktop', PLACES.desktop],
+  ])('give My Modules to a signed-in member in the %s navigation', async (_, at) => {
+    me = { permissions: [] }
+    const w = await app(false, 'home', {}, cmi5On)
+    expect(w.find(at).find('a[href="/modules"]').text()).toBe('My Modules')
+  })
+
+  it('give a visitor no My Modules', async () => {
+    const w = await app(false, 'home', {}, cmi5On)
+    expect(w.find(`${PLACES.desktop} a[href="/about"]`).exists()).toBe(true)
+    expect(w.find('a[href="/modules"]').exists()).toBe(false)
+  })
+
+  it('put Training Modules in both Admin menus for an admin, after the core entries', async () => {
+    me = { permissions: ADMIN }
+    const w = await app(false, 'home', {}, cmi5On)
+    for (const at of [PLACES.mobile, PLACES.desktop]) {
+      const admin = w.find(at).find('details ul')
+      const labels = admin.findAll('a').map((a) => a.text())
+      expect(labels).toEqual(['Dashboard', 'Roster', 'Audit Log', 'Training Modules'])
+      expect(admin.find('a[href="/admin/cmi5"]').exists()).toBe(true)
+    }
+    // And only there: not in the main list, not in the footer.
+    expect(w.find(`${PLACES.footer} a[href="/admin/cmi5"]`).exists()).toBe(false)
+    expect(w.findAll('a[href="/admin/cmi5"]')).toHaveLength(2)
+  })
+
+  it('are gone, for an admin too, when cmi5 is off', async () => {
+    me = { permissions: ADMIN }
+    const w = await app(false, 'home', {}, { cmi5: { enabled: false } })
+    expect(w.find(`${PLACES.desktop} details ul a[href="/admin/roster"]`).exists()).toBe(true)
+    expect(w.find('a[href="/modules"]').exists()).toBe(false)
+    expect(w.find('a[href="/admin/cmi5"]').exists()).toBe(false)
   })
 })

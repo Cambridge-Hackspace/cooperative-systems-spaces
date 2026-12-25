@@ -197,15 +197,6 @@ const router = createRouter({
       },
     },
     {
-      path: '/admin/cmi5',
-      name: 'admin-cmi5',
-      component: () => import('@/components/Cmi5Management.vue'),
-      meta: {
-        requiresAuth: true,
-        requiredPermission: 'admin.access',
-      },
-    },
-    {
       // #296: sign the documents a signing step asks for.
       path: '/sign/:stepId',
       name: 'sign-documents',
@@ -219,22 +210,6 @@ const router = createRouter({
       path: '/signatures/:id',
       name: 'signed-copy',
       component: () => import('@/views/SignedCopyView.vue'),
-      meta: {
-        requiresAuth: true,
-      },
-    },
-    {
-      path: '/modules',
-      name: 'my-modules',
-      component: () => import('@/views/Cmi5ModulesView.vue'),
-      meta: {
-        requiresAuth: true,
-      },
-    },
-    {
-      path: '/modules/:auId/play',
-      name: 'cmi5-player',
-      component: () => import('@/views/Cmi5PlayerView.vue'),
       meta: {
         requiresAuth: true,
       },

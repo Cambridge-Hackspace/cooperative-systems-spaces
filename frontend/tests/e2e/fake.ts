@@ -52,7 +52,14 @@ export async function setModules(
   request: APIRequestContext,
   modules: Partial<
     Record<
-      'calendar' | 'wiki' | 'site' | 'visitors' | 'groupsio' | 'membership' | 'tool_billing',
+      | 'calendar'
+      | 'wiki'
+      | 'site'
+      | 'cmi5'
+      | 'visitors'
+      | 'groupsio'
+      | 'membership'
+      | 'tool_billing',
       boolean
     >
   >

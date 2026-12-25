@@ -388,6 +388,7 @@ const api: Connect.NextHandleFunction = (req, res) => {
         calendar: { enabled: world.modules.calendar },
         toolguard: { enabled: true },
         visitors: { enabled: world.modules.visitors },
+        cmi5: { enabled: world.modules.cmi5 },
         groupsio: { enabled: world.modules.groupsio },
         membership: {
           enabled: world.modules.membership,

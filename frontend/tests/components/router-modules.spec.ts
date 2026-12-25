@@ -94,6 +94,8 @@ describe('the router', () => {
 const PAGES = [
   { key: 'calendar', path: '/events', name: 'events' },
   { key: 'pages.wiki_enabled', path: '/wiki/Home', name: 'wiki' },
+  { key: 'cmi5', path: '/modules', name: 'my-modules' },
+  { key: 'cmi5', path: '/admin/cmi5', name: 'admin-cmi5' },
   { key: 'pages.site_enabled', path: '/page/about', name: 'site' },
   { key: 'groupsio', path: '/admin/groupsio', name: 'admin-groupsio' },
   { key: 'membership', path: '/admin/membership', name: 'admin-membership' },

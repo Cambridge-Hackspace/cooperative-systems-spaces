@@ -32,6 +32,17 @@ async function putStatement(sessionToken, stmt) {
 }
 
 main(async () => {
+  // #306: the SPA decides whether cmi5 exists from the public config. The
+  // stack turns cmi5 on, so the config must say so; the off side is the
+  // frontend's, against its fake.
+  const pub = await GET('/api/config/public')
+  assertEq(
+    'cmi5/public-config-says-it-is-on',
+    true,
+    pub.json?.data?.cmi5?.enabled,
+    'the public config tells the SPA cmi5 is on'
+  )
+
   const tag = `cmi5_${Date.now()}_${Math.floor(Math.random() * 1e6)}`
   const admin = await adminAccount('cmi5admin')
 

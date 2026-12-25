@@ -20,7 +20,7 @@
           >
             <li><router-link to="/">Home</router-link></li>
             <li><router-link to="/about">About</router-link></li>
-            <li v-for="entry in moduleNav" :key="entry.id">
+            <li v-for="entry in mainNav" :key="entry.id">
               <router-link :to="entry.to">{{ entry.label }}</router-link>
             </li>
             <li v-if="authStore.isAuthenticated">
@@ -28,9 +28,6 @@
             </li>
             <li v-if="authStore.isAuthenticated">
               <router-link to="/tools">Tools</router-link>
-            </li>
-            <li v-if="authStore.isAuthenticated">
-              <router-link to="/modules">My Modules</router-link>
             </li>
             <li><router-link to="/contact">Contact</router-link></li>
             <li><router-link to="/directions">Directions</router-link></li>
@@ -47,7 +44,9 @@
                   <li><router-link to="/admin">Dashboard</router-link></li>
                   <li><router-link to="/admin/roster">Roster</router-link></li>
                   <li><router-link to="/admin/audit">Audit Log</router-link></li>
-                  <li><router-link to="/admin/cmi5">Training Modules</router-link></li>
+                  <li v-for="entry in adminNav" :key="entry.id">
+                    <router-link :to="entry.to">{{ entry.label }}</router-link>
+                  </li>
                 </ul>
               </details>
             </li>
@@ -75,7 +74,7 @@
               >About</router-link
             >
           </li>
-          <li v-for="entry in moduleNav" :key="entry.id">
+          <li v-for="entry in mainNav" :key="entry.id">
             <router-link :to="entry.to" :class="{ active: $route.name === entry.routeName }">{{
               entry.label
             }}</router-link>
@@ -91,11 +90,6 @@
           <li v-if="authStore.isAuthenticated">
             <router-link to="/tools" :class="{ active: $route.name === 'tools' }"
               >Tools</router-link
-            >
-          </li>
-          <li v-if="authStore.isAuthenticated">
-            <router-link to="/modules" :class="{ active: $route.name === 'my-modules' }"
-              >My Modules</router-link
             >
           </li>
           <li>
@@ -125,7 +119,9 @@
                 <li><router-link to="/admin">Dashboard</router-link></li>
                 <li><router-link to="/admin/roster">Roster</router-link></li>
                 <li><router-link to="/admin/audit">Audit Log</router-link></li>
-                <li><router-link to="/admin/cmi5">Training Modules</router-link></li>
+                <li v-for="entry in adminNav" :key="entry.id">
+                  <router-link :to="entry.to">{{ entry.label }}</router-link>
+                </li>
               </ul>
             </details>
           </li>
@@ -374,9 +370,14 @@ const canAccessAdmin = computed(() => authStore.isAdmin)
 // The enabled modules' navigation entries this member may see (#306), drawn
 // in the desktop bar, the mobile menu and the footer alike.
 const moduleNav = computed(() =>
-  navEntries(configStore.config, (permission) => authStore.hasPermission(permission))
+  navEntries(configStore.config, {
+    signedIn: authStore.isAuthenticated,
+    can: (permission) => authStore.hasPermission(permission),
+  })
 )
-const footerNav = computed(() => moduleNav.value.filter((entry) => entry.footer))
+const mainNav = computed(() => moduleNav.value.filter((entry) => entry.menu !== 'admin'))
+const adminNav = computed(() => moduleNav.value.filter((entry) => entry.menu === 'admin'))
+const footerNav = computed(() => mainNav.value.filter((entry) => entry.footer))
 
 // A permission, not a role (#87): whoever holds alerts.view sees the feed.
 const canSeeAlerts = computed(() => authStore.hasPermission('alerts.view'))

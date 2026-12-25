@@ -26,6 +26,7 @@ import {
   profileCards,
   type AppModule,
   type ProfilePlacement,
+  type Viewer,
 } from '@/modules/registry'
 import { visitors } from '@/modules/visitors'
 import { useConfigStore } from '@/stores/config'
@@ -43,6 +44,10 @@ const fake = (id: string, enabled: boolean, cards: string[] = []): AppModule => 
     load: () => Promise.resolve({}),
   })),
 })
+
+/** A signed-in member who holds every permission, and a visitor holding none. */
+const ALL: Viewer = { signedIn: true, can: () => true }
+const NOBODY_SIGNED_IN: Viewer = { signedIn: false, can: () => false }
 
 const bareRouter = () =>
   createRouter({
@@ -138,9 +143,12 @@ describe('the registry', () => {
       withNav('off', false, [undefined]),
     ]
     const staff = (p: string) => p === 'staff.access'
-    expect(navEntries(null, staff, mods).map((e) => e.id)).toEqual(['b-0', 'b-1'])
-    expect(navEntries(null, () => false, mods).map((e) => e.id)).toEqual(['b-0'])
-    expect(navEntries(null, () => true, mods).map((e) => e.id)).toEqual(['b-0', 'b-1', 'a-0'])
+    expect(navEntries(null, { signedIn: true, can: staff }, mods).map((e) => e.id)).toEqual([
+      'b-0',
+      'b-1',
+    ])
+    expect(navEntries(null, NOBODY_SIGNED_IN, mods).map((e) => e.id)).toEqual(['b-0'])
+    expect(navEntries(null, ALL, mods).map((e) => e.id)).toEqual(['b-0', 'b-1', 'a-0'])
   })
 
   it("leaves out an entry the server's config does not put in the navigation", () => {
@@ -151,9 +159,25 @@ describe('the registry', () => {
         { id: 'if-asked', label: 'B', to: '/b', routeName: 'm', shown: (c) => c !== null },
       ],
     }
-    expect(navEntries(null, () => true, [m]).map((e) => e.id)).toEqual(['always'])
+    expect(navEntries(null, ALL, [m]).map((e) => e.id)).toEqual(['always'])
     const someConfig = {} as PublicConfig
-    expect(navEntries(someConfig, () => true, [m]).map((e) => e.id)).toEqual(['always', 'if-asked'])
+    expect(navEntries(someConfig, ALL, [m]).map((e) => e.id)).toEqual(['always', 'if-asked'])
+  })
+
+  it('keeps a signed-in entry from a visitor, whatever they could otherwise see', () => {
+    const m: AppModule = {
+      ...fake('m', true),
+      navEntries: [
+        { id: 'open', label: 'O', to: '/o', routeName: 'm' },
+        { id: 'members', label: 'M', to: '/m', routeName: 'm', signedIn: true },
+      ],
+    }
+    const visitor: Viewer = { signedIn: false, can: () => true }
+    expect(navEntries(null, visitor, [m]).map((e) => e.id)).toEqual(['open'])
+    expect(navEntries(null, { signedIn: true, can: () => false }, [m]).map((e) => e.id)).toEqual([
+      'open',
+      'members',
+    ])
   })
 
   it('gives the home page the sections of enabled modules, in module order', () => {
@@ -226,6 +250,15 @@ const EXPECTED: Record<string, Expected> = {
     ...NONE,
     cards: ['wiki'],
     nav: [['Wiki', '/wiki']],
+  },
+  cmi5: {
+    key: 'cmi5',
+    paths: ['/modules', '/modules/:auId/play', '/admin/cmi5'],
+    ...NONE,
+    nav: [
+      ['My Modules', '/modules'],
+      ['Training Modules', '/admin/cmi5'],
+    ],
   },
   site: {
     key: 'pages.site_enabled',
@@ -320,8 +353,24 @@ describe('the modules', () => {
     }
   )
 
+  it('gives My Modules to anyone signed in, and Training Modules to admins, in their menu', () => {
+    const config = onlyOn('cmi5')
+    const member: Viewer = { signedIn: true, can: (p) => p === 'member.access' }
+    // A newcomer holds no permissions at all, and still has modules to take.
+    const newcomer: Viewer = { signedIn: true, can: () => false }
+    const admin: Viewer = { signedIn: true, can: (p) => p === 'admin.access' }
+    const entries = (v: Viewer) => navEntries(config, v).map((e) => [e.label, e.menu ?? 'main'])
+    expect(entries(NOBODY_SIGNED_IN)).toEqual([])
+    expect(entries(newcomer)).toEqual([['My Modules', 'main']])
+    expect(entries(member)).toEqual([['My Modules', 'main']])
+    expect(entries(admin)).toEqual([
+      ['My Modules', 'main'],
+      ['Training Modules', 'admin'],
+    ])
+  })
+
   it('puts only Events in the footer', () => {
-    const all = navEntries(onlyOnAll(), () => true)
+    const all = navEntries(onlyOnAll(), ALL)
     expect(all.filter((e) => e.footer).map((e) => e.label)).toEqual(['Events'])
   })
 
@@ -335,7 +384,7 @@ describe('the modules', () => {
       ...onlyOnAll(),
       pages: { wiki_enabled: true, site_enabled: true, wiki_link: link, site_link: link },
     }
-    const labels = navEntries(config, () => true).map((e) => e.label)
+    const labels = navEntries(config, ALL).map((e) => e.label)
     expect(labels.includes('Wiki')).toBe(shown)
     expect(labels.includes('Pages')).toBe(shown)
   })
@@ -345,7 +394,7 @@ describe('the modules', () => {
       ...onlyOnAll(),
       pages: { wiki_enabled: true, site_enabled: true, wiki_link: 'Both', site_link: 'None' },
     }
-    const labels = navEntries(config, () => true).map((e) => e.label)
+    const labels = navEntries(config, ALL).map((e) => e.label)
     expect(labels).toContain('Wiki')
     expect(labels).not.toContain('Pages')
   })

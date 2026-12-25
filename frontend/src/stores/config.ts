@@ -76,6 +76,11 @@ export interface PublicVisitorsConfig {
   enabled: boolean
 }
 
+/** Whether the cmi5 training modules are on (#306). */
+export interface PublicCmi5Config {
+  enabled: boolean
+}
+
 export interface PublicToolBillingConfig {
   enabled: boolean
   billing_mode: string
@@ -132,6 +137,7 @@ export interface PublicConfig {
   groupsio?: PublicGroupsioConfig
   membership?: PublicMembershipConfig
   tool_billing?: PublicToolBillingConfig
+  cmi5?: PublicCmi5Config
   visitors?: PublicVisitorsConfig
 }
 
