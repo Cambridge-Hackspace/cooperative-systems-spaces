@@ -278,33 +278,6 @@ const router = createRouter({
       component: () => import('@/views/OAuthLogoutView.vue'),
     },
     {
-      path: '/admin/groupsio',
-      name: 'admin-groupsio',
-      component: () => import('@/components/GroupsioManagement.vue'),
-      meta: {
-        requiresAuth: true,
-        requiredPermission: 'admin.access',
-      },
-    },
-    {
-      path: '/admin/membership',
-      name: 'admin-membership',
-      component: () => import('@/components/MembershipManagement.vue'),
-      meta: {
-        requiresAuth: true,
-        requiredPermission: 'admin.access',
-      },
-    },
-    {
-      path: '/admin/tool-billing',
-      name: 'admin-tool-billing',
-      component: () => import('@/components/ToolBillingManagement.vue'),
-      meta: {
-        requiresAuth: true,
-        requiredPermission: 'admin.access',
-      },
-    },
-    {
       path: '/admin/doors',
       redirect: { name: 'admin-facility', query: { tab: 'doors' } },
     },

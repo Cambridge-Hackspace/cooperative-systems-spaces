@@ -1,13 +1,13 @@
 // A module switched off is gone, not hidden (#306).
 //
-// The visitors module, both ways, in a real browser: on, the admin dashboard
+// Each module, both ways, in a real browser: on, the admin dashboard
 // has its card and its pages open, by the card and by a deep link; off, the
 // card is absent and the same deep link reaches the not-found page, because
 // the router never learned the route. The switch is the fake's config, set
 // before each page load, since the app reads its modules once, on boot.
 //
-// What this does not prove: anything about the server's own gate on the
-// visitors API. That is the stack battery's visitors stage.
+// What this does not prove: anything about the server's own gate on a
+// module's API. That is each module's stage in the stack battery.
 
 import { expect, test } from '@playwright/test'
 
@@ -51,6 +51,80 @@ test.describe('the visitors module', () => {
     await expect(page.getByRole('heading', { name: 'Page Not Found' })).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Visitor documents' })).toHaveCount(0)
   })
+})
+
+// The three admin-only modules, both ways. Their pages need APIs the fake
+// does not serve, so the page's own heading is the proof the route resolved;
+// what the page then shows is its own component spec's business.
+const ADMIN_MODULES = [
+  {
+    key: 'groupsio',
+    card: 'groupsio-card',
+    link: 'Manage Mailing List',
+    path: '/admin/groupsio',
+    heading: 'Groups.io Mailing List',
+  },
+  {
+    key: 'membership',
+    card: 'membership-card',
+    link: 'Manage Membership',
+    path: '/admin/membership',
+    heading: 'Membership Billing',
+  },
+  {
+    key: 'tool_billing',
+    card: 'tool-billing-card',
+    link: 'Manage Tool Billing',
+    path: '/admin/tool-billing',
+    heading: 'Tool Billing',
+  },
+] as const
+
+for (const m of ADMIN_MODULES) {
+  test.describe(`the ${m.key} module`, () => {
+    test('on: its card leads to its page, which also opens by link', async ({ page, request }) => {
+      await setModules(request, { [m.key]: true })
+      await signIn(page, 'ada')
+
+      await page.goto('/admin')
+      const card = page.locator(`[data-test="${m.card}"]`)
+      await expect(card).toBeVisible()
+      await card.getByRole('link', { name: m.link }).click()
+      await expect(page).toHaveURL(new RegExp(`${m.path}$`))
+      await expect(page.getByRole('heading', { level: 1, name: m.heading })).toBeVisible()
+
+      await page.goto(m.path)
+      await expect(page.getByRole('heading', { level: 1, name: m.heading })).toBeVisible()
+      await expect(page.getByRole('heading', { name: 'Page Not Found' })).toHaveCount(0)
+    })
+
+    test('off: no card, and its link reaches not-found', async ({ page, request }) => {
+      // Every other module on, so the dashboard has module cards and this
+      // one's absence is its own switch.
+      const others = Object.fromEntries(
+        ADMIN_MODULES.filter((o) => o.key !== m.key).map((o) => [o.key, true])
+      )
+      await setModules(request, { ...others, visitors: true, [m.key]: false })
+      await signIn(page, 'ada')
+
+      await page.goto('/admin')
+      await expect(page.locator('[data-test="visitors-card"]')).toBeVisible()
+      await expect(page.locator(`[data-test="${m.card}"]`)).toHaveCount(0)
+
+      await page.goto(m.path)
+      await expect(page.getByRole('heading', { name: 'Page Not Found' })).toBeVisible()
+      await expect(page.getByRole('heading', { level: 1, name: m.heading })).toHaveCount(0)
+    })
+  })
+}
+
+test("the fake's module switch refuses a key it does not know", async ({ request }) => {
+  // The apparatus's own check: a misspelt module would otherwise switch
+  // nothing, and an 'off' test would pass against a module that was never on.
+  const res = await request.post('/__fake/modules', { data: { visitor: true } })
+  expect(res.status()).toBe(400)
+  const good = await request.post('/__fake/modules', { data: { tool_billing: true } })
+  expect(good.ok()).toBe(true)
 })
 
 test('a page load asks for the public config once, for the router and the shell both', async ({

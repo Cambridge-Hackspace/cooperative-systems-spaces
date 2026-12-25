@@ -13,6 +13,9 @@
 import type { AsyncComponentLoader } from 'vue'
 import type { RouteRecordRaw, Router } from 'vue-router'
 import type { PublicConfig } from '@/stores/config'
+import { groupsio } from './groupsio'
+import { membership } from './membership'
+import { toolBilling } from './tool-billing'
 import { visitors } from './visitors'
 
 export interface AdminCard {
@@ -34,6 +37,9 @@ export interface AppModule {
 
 // prettier-ignore
 export const MODULES: readonly AppModule[] = [
+  groupsio,
+  membership,
+  toolBilling,
   visitors,
 ]
 

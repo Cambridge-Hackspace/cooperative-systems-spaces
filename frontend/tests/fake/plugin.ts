@@ -20,7 +20,7 @@ import type { Connect, Plugin } from 'vite'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { validateProfileAgainst } from '../../src/lib/profileValidation'
-import { TIER_PERMISSIONS, World, type Injection } from './world'
+import { FAKE_MODULES, TIER_PERMISSIONS, World, type Injection } from './world'
 
 const world = new World()
 
@@ -287,12 +287,20 @@ const control: Connect.NextHandleFunction = (req, res) => {
     }
     if (path === '/modules') {
       // Switch a module on or off in the config the fake serves (#306).
+      // Each key named is set; a key left out keeps its value. An unknown key,
+      // or a value that is not a boolean, is refused rather than ignored, so a
+      // typo in a spec cannot quietly test the module it meant to switch off.
       const body = (await readBody(req)) as Record<string, unknown>
-      if (typeof body.visitors !== 'boolean') {
-        return err(res, 400, 'modules wants { visitors: boolean }')
+      for (const [key, value] of Object.entries(body)) {
+        if (!(FAKE_MODULES as readonly string[]).includes(key) || typeof value !== 'boolean') {
+          return err(res, 400, `modules wants booleans for ${FAKE_MODULES.join(', ')}`)
+        }
       }
-      world.visitorsEnabled = body.visitors
-      return ok(res, { visitors: world.visitorsEnabled })
+      for (const key of FAKE_MODULES) {
+        const value = body[key]
+        if (typeof value === 'boolean') world.modules[key] = value
+      }
+      return ok(res, world.modules)
     }
     if (path === '/state') {
       return ok(res, {
@@ -379,7 +387,21 @@ const api: Connect.NextHandleFunction = (req, res) => {
         doors: { enabled: true },
         calendar: { enabled: false },
         toolguard: { enabled: true },
-        visitors: { enabled: world.visitorsEnabled },
+        visitors: { enabled: world.modules.visitors },
+        groupsio: { enabled: world.modules.groupsio },
+        membership: {
+          enabled: world.modules.membership,
+          stripe_enabled: false,
+          currency: 'USD',
+          due_amount: '10.00',
+          due_period: 'monthly',
+          plan_name: 'Fake Membership',
+        },
+        tool_billing: {
+          enabled: world.modules.tool_billing,
+          billing_mode: 'Prepaid',
+          currency: 'USD',
+        },
       })
     }
 

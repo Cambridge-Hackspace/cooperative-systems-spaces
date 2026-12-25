@@ -151,14 +151,14 @@ const notice = ref<string | null>(null)
 
 const emit = defineEmits<{ (e: 'changed'): void }>()
 
-const changedScopes = computed(() =>
-  saved.value === null
-    ? []
-    : GROUPS.map((g) => g.scope).filter(
-        (s) =>
-          saved.value[s].grant !== draft[s].grant || saved.value[s].removal !== draft[s].removal
-      )
-)
+const changedScopes = computed(() => {
+  // Read once, so the null check still holds inside the filter's closure.
+  const was = saved.value
+  if (was === null) return []
+  return GROUPS.map((g) => g.scope).filter(
+    (s) => was[s].grant !== draft[s].grant || was[s].removal !== draft[s].removal
+  )
+})
 
 function modeLabel(m: string): string {
   return MODES.find((x) => x.value === m)?.label ?? 'as their group'

@@ -16,7 +16,13 @@ import type { PublicConfig } from '@/stores/config'
 const api = vi.hoisted(() => ({ get: vi.fn() }))
 vi.mock('@/utils/api', () => ({ apiClient: { get: api.get, post: vi.fn() } }))
 
-import { adminCards, enabledModules, installModuleRoutes, type AppModule } from '@/modules/registry'
+import {
+  adminCards,
+  enabledModules,
+  installModuleRoutes,
+  MODULES,
+  type AppModule,
+} from '@/modules/registry'
 import { visitors } from '@/modules/visitors'
 import { useConfigStore } from '@/stores/config'
 
@@ -113,6 +119,64 @@ describe('the visitors module', () => {
     expect(visitors.adminCards?.map((c) => [c.id, c.permission])).toEqual([
       ['visitors', 'admin.access'],
     ])
+  })
+})
+
+// Written out here rather than read off the modules, so the table is the
+// check: each module, the config block that switches it, the pages it owns
+// and its dashboard card.
+const EXPECTED: Record<string, { key: string; paths: string[]; card: string }> = {
+  groupsio: { key: 'groupsio', paths: ['/admin/groupsio'], card: 'groupsio' },
+  membership: { key: 'membership', paths: ['/admin/membership'], card: 'membership' },
+  'tool-billing': { key: 'tool_billing', paths: ['/admin/tool-billing'], card: 'tool-billing' },
+  visitors: {
+    key: 'visitors',
+    paths: [
+      '/admin/visitors',
+      '/admin/visitors/visits',
+      '/admin/visitors/visits/:id',
+      '/visitor-kiosk',
+    ],
+    card: 'visitors',
+  },
+}
+
+/** A config with only `key` switched on, every other module's block present and off. */
+function onlyOn(key: string | null): PublicConfig {
+  const blocks = Object.fromEntries(
+    Object.values(EXPECTED).map((e) => [e.key, { enabled: e.key === key }])
+  )
+  return blocks as unknown as PublicConfig
+}
+
+describe('the modules', () => {
+  it('are the ones this table expects, and no others', () => {
+    expect(MODULES.map((m) => m.id).sort()).toEqual(Object.keys(EXPECTED).sort())
+  })
+
+  it.each(Object.entries(EXPECTED))(
+    '%s is switched by its own config block and no other',
+    (id, { key }) => {
+      const m = MODULES.find((x) => x.id === id)
+      expect(m?.enabled(onlyOn(key))).toBe(true)
+      expect(m?.enabled(onlyOn(null))).toBe(false)
+      for (const other of Object.values(EXPECTED).filter((e) => e.key !== key)) {
+        expect(m?.enabled(onlyOn(other.key))).toBe(false)
+      }
+    }
+  )
+
+  it.each(Object.entries(EXPECTED))('%s owns its pages and its card', (id, { paths, card }) => {
+    const m = MODULES.find((x) => x.id === id)
+    expect(m?.routes.map((r) => r.path).sort()).toEqual([...paths].sort())
+    expect(m?.adminCards?.map((c) => c.id)).toEqual([card])
+  })
+
+  it('never share a route name or a card id, which would add one and drop the other', () => {
+    const names = MODULES.flatMap((m) => m.routes.map((r) => r.name))
+    const cards = MODULES.flatMap((m) => (m.adminCards ?? []).map((c) => c.id))
+    expect(new Set(names).size).toBe(names.length)
+    expect(new Set(cards).size).toBe(cards.length)
   })
 })
 
