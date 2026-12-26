@@ -210,6 +210,12 @@ onboarding_role = ""
 onboarding_emails = false
 onboarding_reminder_days = 7
 onboarding_reminder_max = 4
+# Onboarding's launch for existing members (#299): an administrator's action,
+# run once the waiver is published, which gives every member who has not
+# signed this many days of grace -- their access stands meanwhile, and they
+# are asked to sign as a new member is. Fixed for each member at the launch.
+# Launch before switching onboarding_required on.
+onboarding_grace_days = 120
 
 [tool_billing]
 # Metered pay-per-use tool billing (Phase 2). Charges tool use against the

@@ -556,6 +556,8 @@ pub enum AuditEventType {
     /// The daily count of proposed role changes: open now, and proposed,
     /// applied and dismissed since the last digest. Counts only, no names.
     MembershipProposalsDigest,
+    /// #299: onboarding launched for existing members, with their grace period.
+    MembershipOnboardingLaunched,
     /// An administrator changed when the membership module may change roles
     /// on its own (automatic, shadow, or off).
     MembershipAutomationChanged,
@@ -767,6 +769,7 @@ impl AuditEventType {
             Self::MembershipRoleChangeProposed => "membership_role_change_proposed",
             Self::MembershipRoleChangeDismissed => "membership_role_change_dismissed",
             Self::MembershipProposalsDigest => "membership_proposals_digest",
+            Self::MembershipOnboardingLaunched => "membership_onboarding_launched",
             Self::MembershipAutomationChanged => "membership_automation_changed",
             Self::SubscriptionStarted => "subscription_started",
             Self::SubscriptionCanceled => "subscription_canceled",
@@ -960,6 +963,7 @@ impl AuditEventType {
             MembershipRoleChangeProposed,
             MembershipRoleChangeDismissed,
             MembershipProposalsDigest,
+            MembershipOnboardingLaunched,
             MembershipAutomationChanged,
             SubscriptionStarted,
             SubscriptionCanceled,
@@ -1109,6 +1113,7 @@ impl AuditEventType {
             | MembershipRoleChangeProposed
             | MembershipRoleChangeDismissed
             | MembershipProposalsDigest
+            | MembershipOnboardingLaunched
             | MembershipAutomationChanged
             | SubscriptionStarted
             | SubscriptionCanceled
@@ -1199,6 +1204,7 @@ impl AuditEventType {
             | MembershipDuesOverrideSet
             | MembershipDuesOverrideRemoved
             | MembershipProposalsDigest
+            | MembershipOnboardingLaunched
             | MembershipAutomationChanged
             | DeviceDeleted
             | MfaTotpDisabled

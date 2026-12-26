@@ -2160,6 +2160,20 @@ stage_visitors() {
   assert_eq "visitors/onboarding-config-restored" "onboarding_required = false" \
     "$(grep -m1 '^onboarding_required = ' "${STACK_DIR}/config.toml")"
 
+  # #299: the launch for existing members. The dry run first, alone, so the
+  # database can say it wrote nothing; then the launch itself. Afterwards
+  # nobody holds the launch's tier: switching off released them.
+  run_node onboarding.mjs grace-dry >"${OUT}/logs/onboarding-grace-dry.log" 2>&1 || true
+  absorb_driver_cases || true
+  assert_eq "visitors/onboarding-dry-run-writes-no-grace" "0" \
+    "$(sql_ro "SELECT count(*) FROM onboarding_grace" | tr -d ' ')"
+  run_node onboarding.mjs grace >"${OUT}/logs/onboarding-grace.log" 2>&1 || true
+  absorb_driver_cases || true
+  assert_eq "visitors/onboarding-launch-recorded-its-graces" "t" \
+    "$(sql_ro "SELECT count(*) >= 3 FROM onboarding_grace" | tr -d ' ')"
+  assert_eq "visitors/onboarding-grace-switched-off-holds-nobody" "0" \
+    "$(sql_ro "SELECT count(*) FROM user_roles ur JOIN roles r ON r.id = ur.role_id WHERE r.name LIKE 'onboarding-grace-%'" | tr -d ' ')"
+
   collect_server_log
   emit_junit visitors "driver=visitors.mjs signing.mjs onboarding.mjs"
 }

@@ -118,11 +118,12 @@ async function setup(level, suffix) {
   const original = readFileSync(CONFIG, 'utf8')
   // The role stays named when the gate goes off again: that is how an
   // operator switches it off and releases whoever it held.
-  const setGate = async (on, { emails = false } = {}) => {
+  const setGate = async (on, { emails = false, grace = 120 } = {}) => {
     const text = original
       .replace(/^onboarding_required = .*/m, `onboarding_required = ${on}`)
       .replace(/^onboarding_role = .*/m, `onboarding_role = "${tierName}"`)
       .replace(/^onboarding_emails = .*/m, `onboarding_emails = ${emails}`)
+      .replace(/^onboarding_grace_days = .*/m, `onboarding_grace_days = ${grace}`)
     if (text === original) throw new Error('the stack config has no onboarding keys')
     writeFileSync(CONFIG, text)
     return POST('/api/admin/reload-config', T)
@@ -425,9 +426,213 @@ async function mainPhase() {
   }
 }
 
+/** Finish the space's course for `who`, as it stands: sign each signing
+ * step's documents; an admin signs off the rest. Every signature and
+ * sign-off must be accepted, and the case `label` says which was not: a
+ * refusal shows where it happened, not as an incomplete course later. */
+async function finishCourse(T, who, label) {
+  const as = { token: who.token }
+  const refused = []
+  const course = (await GET(`/api/training/space/overview/${who.user.id}`, T)).json?.data
+  for (const { step } of course?.steps ?? []) {
+    if (step.kind === 'signature') {
+      const view = (await GET(`/api/member-documents/steps/${step.id}`, as)).json?.data
+      for (const doc of view?.documents ?? []) {
+        if (doc.signed && doc.signed.version_id === doc.version_id) continue
+        const signed = await POST(`/api/member-documents/steps/${step.id}/sign`, {
+          ...as,
+          body: {
+            version_id: doc.version_id,
+            sha256: doc.sha256,
+            method: 'typed',
+            typed_name: 'Grace Member',
+          },
+        })
+        if (signed.status !== 201) refused.push(`sign ${step.step_number}: ${signed.status} ${signed.text.slice(0, 150)}`)
+      }
+    } else {
+      await POST(`/api/training/progress/${who.user.id}/start`, {
+        ...T,
+        body: { training_step_id: step.id },
+      })
+      const done = await POST(`/api/training/progress/${who.user.id}/complete`, {
+        ...T,
+        body: { training_step_id: step.id, passed: true },
+      })
+      if (done.status !== 200) refused.push(`complete ${step.step_number}: ${done.status} ${done.text.slice(0, 150)}`)
+    }
+  }
+  ok(`onboarding/${label}-every-step-is-accepted`, refused.length === 0, refused.join(' | '))
+  return (await GET(`/api/training/space/overview/${who.user.id}`, T)).json?.data?.state
+}
+
+// #299, the dry run: counts, writes nothing, sends nothing -- asked with the
+// gate and the emails both on, so "sent nothing" is the dry run's doing and
+// not the settings'. run.sh then reads the grace table, which must be empty.
+async function graceDryPhase() {
+  const { T, member, pay, setGate, restore } = await setup(28, 'gracedry')
+  const unsigned = await member('onb_dry_unsigned')
+  await pay(unsigned)
+  try {
+    const on = await setGate(true, { emails: true })
+    assertEq('onboarding/dry-the-gate-is-on-for-it', 200, on.status, on.text.slice(0, 300))
+    const dry = await POST('/api/admin/membership/onboarding/launch', {
+      ...T,
+      body: { dry_run: true },
+    })
+    assertEq('onboarding/dry-run-answers', 200, dry.status, dry.text.slice(0, 300))
+    ok('onboarding/dry-run-counts-the-unsigned', (dry.json?.data?.to_be_given_grace ?? 0) >= 1)
+    assertEq('onboarding/dry-run-gives-nobody-grace', 0, dry.json?.data?.given_grace)
+    // A request that does not say is a dry run.
+    const unsaid = await POST('/api/admin/membership/onboarding/launch', { ...T, body: {} })
+    assertEq('onboarding/a-launch-that-does-not-say-is-dry', true, unsaid.json?.data?.dry_run)
+    ok('onboarding/dry-run-sends-nothing', await noMailTo(unsigned.user.email))
+  } finally {
+    await restore()
+  }
+}
+
+// #299, the launch: existing members keep their access through their grace;
+// past it, an unsigned member loses it; signing late restores it.
+//
+// Time is not moved -- the suite does not write to the database. A second
+// launch with a grace of 0 days puts a member's deadline at the launch
+// itself, already past when the cycle reads it: that member stands for
+// "past the deadline", the first launch's members for "within it".
+async function gracePhase() {
+  const { T, as, roleOf, member, pay, tierName, setGate, restore } = await setup(27, 'grace')
+  const reconcile = () => POST('/api/admin/membership/reconcile', T)
+  const launch = (dryRun) =>
+    POST('/api/admin/membership/onboarding/launch', { ...T, body: { dry_run: dryRun } })
+
+  // A door for members.
+  const place = async (name) =>
+    (
+      await POST('/api/admin/places', {
+        ...T,
+        body: { name: `${name}-${tag}`, place_type: 'Outside', is_special: true },
+      })
+    ).json?.data?.id
+  const door = (
+    await POST('/api/admin/doors', {
+      ...T,
+      body: {
+        name: `grace-door-${tag}`,
+        place_id_from: await place('grace-outside'),
+        place_id_to: await place('grace-inside'),
+      },
+    })
+  ).json?.data
+  await POST(`/api/admin/doors/${door?.id}/rules`, {
+    ...T,
+    body: { kind: 'role', value: 'active', effect: 'allow' },
+  })
+  const opens = async (who) =>
+    (await POST(`/api/doors/${door?.id}/checkin`, as(who))).json?.data?.unlocked
+
+  // Three existing members, the gate off: one has already signed.
+  const signed = await member('onb_grace_signed')
+  const una = await member('onb_grace_una')
+  const uno = await member('onb_grace_uno')
+  for (const who of [signed, una, uno]) await pay(who)
+  assertEq('onboarding/grace-one-has-already-finished', 'complete', await finishCourse(T, signed, 'grace-signed'))
+
+  try {
+    // The launch, emails off: grace for the two who have not signed.
+    const launched = await launch(false)
+    assertEq('onboarding/grace-launch-answers', 200, launched.status, launched.text.slice(0, 300))
+    const r = launched.json?.data
+    ok(
+      'onboarding/grace-launch-gives-the-unsigned-grace',
+      (r?.given_grace ?? 0) >= 2,
+      JSON.stringify(r)
+    )
+    assertEq('onboarding/grace-launch-says-emails-are-off', false, r?.emails_on)
+    const again = (await launch(false)).json?.data
+    assertEq('onboarding/a-second-launch-extends-nobody', 0, again?.given_grace)
+
+    // A member who joins after: the 0-day launch is theirs alone.
+    const late = await member('onb_grace_late')
+    await pay(late)
+    assertEq(
+      'onboarding/grace-a-new-payer-before-the-gate-is-a-member',
+      'active',
+      await roleOf(late)
+    )
+    await setGate(false, { grace: 0 })
+    const zero = (await launch(false)).json?.data
+    assertEq('onboarding/the-zero-day-launch-moves-only-the-new-member', 1, zero?.given_grace)
+
+    // The gate on: within grace, access stands; past it, it does not.
+    const on = await setGate(true)
+    assertEq('onboarding/grace-the-gate-switches-on', 200, on.status, on.text.slice(0, 300))
+    assertEq('onboarding/grace-a-cycle-runs', 200, (await reconcile()).status)
+    for (const [name, who] of [
+      ['signed', signed],
+      ['una', una],
+      ['uno', uno],
+    ]) {
+      assertEq(`onboarding/within-grace-${name}-keeps-the-member-role`, 'active', await roleOf(who))
+      assertEq(`onboarding/within-grace-${name}-the-door-opens`, true, await opens(who))
+    }
+    assertEq('onboarding/past-the-deadline-an-unsigned-member-waits', tierName, await roleOf(late))
+    assertEq('onboarding/past-the-deadline-the-door-refuses', false, await opens(late))
+
+    // In grace they are asked all the same, with their deadline.
+    const view = (await GET('/api/membership', as(una))).json?.data
+    assertEq('onboarding/in-grace-a-member-is-told-they-wait', true, view?.onboarding_waiting)
+    ok(
+      'onboarding/in-grace-they-are-told-their-deadline',
+      !!view?.onboarding_deadline,
+      JSON.stringify(view)
+    )
+    const signedView = (await GET('/api/membership', as(signed))).json?.data
+    assertEq(
+      'onboarding/a-member-who-signed-is-not-told-to-wait',
+      false,
+      signedView?.onboarding_waiting
+    )
+    const listed = (await GET('/api/admin/membership/onboarding', T)).json?.data?.waiting ?? []
+    const unaRow = listed.find((w) => w.user_id === una.user.id)
+    ok(
+      'onboarding/the-list-shows-a-graced-member-with-their-deadline',
+      !!unaRow?.deadline,
+      JSON.stringify(unaRow)
+    )
+    ok(
+      'onboarding/the-list-leaves-out-who-signed',
+      !listed.some((w) => w.user_id === signed.user.id)
+    )
+    ok('onboarding/with-emails-off-the-launch-sent-nothing', await noMailTo(una.user.email, 1000))
+
+    // With emails on, a graced member's email says their deadline.
+    await setGate(true, { emails: true })
+    await reconcile()
+    const [mail] = await waitForMailTo(una.user.email, 1)
+    ok(
+      'onboarding/a-graced-members-email-says-their-deadline',
+      !!mail && /until \d{1,2} [A-Z][a-z]+ \d{4}/.test(decodeQP(mail)),
+      mail?.slice(0, 800)
+    )
+
+    // Signing late restores access.
+    assertEq('onboarding/signing-late-finishes', 'complete', await finishCourse(T, late, 'grace-late'))
+    assertEq('onboarding/signing-late-restores-the-member-role', 'active', await roleOf(late))
+    assertEq('onboarding/and-the-door-opens-for-them', true, await opens(late))
+
+    // Off again, the role still named: whoever it held is released.
+    await setGate(false)
+    await reconcile()
+  } finally {
+    await restore()
+  }
+}
+
 main(async () => {
   const phase = process.argv[2]
   if (phase === 'refuse') return refusePhase()
   if (phase === 'main') return mainPhase()
-  throw new Error(`onboarding.mjs wants a phase: refuse or main, not ${phase}`)
+  if (phase === 'grace-dry') return graceDryPhase()
+  if (phase === 'grace') return gracePhase()
+  throw new Error(`onboarding.mjs wants a phase: refuse, main, grace-dry or grace, not ${phase}`)
 })

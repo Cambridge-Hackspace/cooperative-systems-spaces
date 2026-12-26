@@ -166,7 +166,11 @@ describe('the audit filter against the server enum', () => {
       // membership_proposals_digest and membership_automation_changed. Billing
       // records like the #271 set; a proposal and its outcome are listed in
       // full on the membership page, which is where they are looked for.
-    ).toBe(126)
+      // 126 -> 127: the onboarding launch (#299) added
+      // membership_onboarding_launched -- once, by an administrator, with its
+      // counts. A billing-administration record like the set above; who it
+      // moved is on the membership page's waiting list.
+    ).toBe(127)
   })
 
   // Named separately because these are the ones that matter in an

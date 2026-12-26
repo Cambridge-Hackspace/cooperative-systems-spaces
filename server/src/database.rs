@@ -5849,6 +5849,51 @@ impl DatabaseManager {
         Ok(())
     }
 
+    // --- onboarding grace (#299) ---------------------------------------------
+
+    /// When the grace the onboarding launch gave `uid` ends, if it gave any.
+    pub fn onboarding_grace_deadline(
+        &self,
+        uid: uuid::Uuid,
+    ) -> Result<Option<chrono::DateTime<chrono::Utc>>, DatabaseError> {
+        use crate::schema::onboarding_grace::dsl::*;
+        let mut conn = self.get_connection()?;
+        onboarding_grace
+            .filter(user_id.eq(uid))
+            .select(deadline)
+            .first(&mut conn)
+            .optional()
+            .map_err(DatabaseError::Diesel)
+    }
+
+    /// Give each of `uids` grace until `until`, unless they already have
+    /// some: a second launch never extends a deadline. Returns how many were
+    /// given it now.
+    pub fn grant_onboarding_grace(
+        &self,
+        uids: &[uuid::Uuid],
+        at: chrono::DateTime<chrono::Utc>,
+        until: chrono::DateTime<chrono::Utc>,
+    ) -> Result<usize, DatabaseError> {
+        use crate::schema::onboarding_grace::dsl::*;
+        if uids.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.get_connection()?;
+        // Granted at the instant the deadline was counted from, not at the
+        // database's now(), which is later: with a grace of 0 days the
+        // deadline would fall before it and the table's check refuse the row.
+        let rows: Vec<_> = uids
+            .iter()
+            .map(|uid| (user_id.eq(*uid), granted_at.eq(at), deadline.eq(until)))
+            .collect();
+        diesel::insert_into(onboarding_grace)
+            .values(&rows)
+            .on_conflict_do_nothing()
+            .execute(&mut conn)
+            .map_err(DatabaseError::Diesel)
+    }
+
     // --- onboarding reminders (#298) -----------------------------------------
 
     /// A held member's reminder state: when the gate first held them, when

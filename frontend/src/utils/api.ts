@@ -1002,6 +1002,20 @@ export interface OnboardingWaiting {
   last_reminded_at: string | null
   emails_sent: number
   days_waiting: number
+  /** The launch's grace deadline, for an existing member given one (#299). */
+  deadline: string | null
+}
+/** What the onboarding launch did, or would do (#299). Counts only. */
+export interface OnboardingLaunch {
+  dry_run: boolean
+  members: number
+  already_finished: number
+  already_in_grace: number
+  to_be_given_grace: number
+  given_grace: number
+  deadline: string
+  gate_on: boolean
+  emails_on: boolean
 }
 export interface OnboardingStatus {
   required: boolean
@@ -1090,6 +1104,12 @@ export const membershipAdminApi = withErrorGuard({
   /** The onboarding emails exactly as they would be sent (#298). */
   onboardingPreview() {
     return apiClient.get<OnboardingMailPreview[]>('/admin/membership/onboarding/preview')
+  },
+  /** Give existing members their grace period, or count who it would (#299). */
+  launchOnboarding(dryRun: boolean) {
+    return apiClient.post<OnboardingLaunch>('/admin/membership/onboarding/launch', {
+      dry_run: dryRun,
+    })
   },
 })
 

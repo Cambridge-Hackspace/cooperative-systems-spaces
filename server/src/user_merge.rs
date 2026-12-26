@@ -178,6 +178,11 @@ pub const DROPPED: &[(&str, &str, &str)] = &[
         "user_id",
         "the absorbed login's onboarding emails; the survivor's own hold is tracked by the next pass (#298)",
     ),
+    (
+        "onboarding_grace",
+        "user_id",
+        "the absorbed login's grace ends with it; the survivor's own deadline, if any, stands (#299)",
+    ),
 ];
 
 /// References by UUID-as-text, with no foreign key, rewritten by value.

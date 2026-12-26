@@ -87,6 +87,7 @@ pub fn admin_routes() -> Router<AppState> {
         )
         .route("/onboarding", get(admin_onboarding))
         .route("/onboarding/preview", get(admin_onboarding_preview))
+        .route("/onboarding/launch", post(admin_onboarding_launch))
         .route("/proposals", get(admin_list_proposals))
         .route("/proposals/{id}/apply", post(admin_apply_proposal))
         .route("/proposals/{id}/dismiss", post(admin_dismiss_proposal))
@@ -125,6 +126,9 @@ pub struct MembershipView {
     /// onboarding tier, with their door access waiting on the space's course.
     /// What the home page's prompt asks.
     pub onboarding_waiting: bool,
+    /// The deadline they are working to, when the onboarding launch gave
+    /// them grace (#299): their access stands until then.
+    pub onboarding_deadline: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// GET /api/membership -- the authenticated member's own state.
@@ -159,8 +163,11 @@ async fn get_membership(
         .is_some_and(|o| o.applies_at(now) && o.amount.is_none());
     let onboarding_waiting = crate::membership::onboarding_waiting(&state.db, &cfg.membership, u)
         .map_err(ApiError::from)?;
+    let onboarding_deadline = crate::membership::onboarding_deadline(&state.db, &cfg.membership, u)
+        .map_err(ApiError::from)?;
     Ok(Json(ApiResponse::success(MembershipView {
         onboarding_waiting,
+        onboarding_deadline,
         enrolled: u.membership_next_due_at.is_some(),
         is_member,
         balance: balance.with_scale(2).to_string(),
@@ -220,6 +227,8 @@ pub struct OnboardingWaiting {
     pub emails_sent: i32,
     /// Whole days since `held_since`.
     pub days_waiting: i64,
+    /// The launch's grace deadline, for an existing member given one (#299).
+    pub deadline: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// The onboarding settings an admin needs beside the list (#298).
@@ -241,12 +250,13 @@ async fn admin_onboarding(
     require_enabled(&state)?;
     let cfg = state.config_manager.get_config().membership;
     let now = chrono::Utc::now();
-    let waiting = state
-        .db
-        .onboarding_waiting()
-        .map_err(ApiError::from)?
-        .into_iter()
-        .map(|(user, held_since, last, sent)| OnboardingWaiting {
+    let mut waiting = Vec::new();
+    for (user, held_since, last, sent) in state.db.onboarding_waiting().map_err(ApiError::from)? {
+        let deadline = state
+            .db
+            .onboarding_grace_deadline(user.id)
+            .map_err(ApiError::from)?;
+        waiting.push(OnboardingWaiting {
             user_id: user.id,
             full_name: user.full_name,
             email: user.email,
@@ -254,8 +264,9 @@ async fn admin_onboarding(
             last_reminded_at: last,
             emails_sent: sent,
             days_waiting: (now - held_since).num_days(),
-        })
-        .collect();
+            deadline,
+        });
+    }
     Ok(Json(ApiResponse::success(OnboardingStatus {
         required: cfg.onboarding_required,
         emails: cfg.onboarding_emails,
@@ -263,6 +274,38 @@ async fn admin_onboarding(
         reminder_max: cfg.onboarding_reminder_max,
         waiting,
     })))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct OnboardingLaunchRequest {
+    /// Count and change nothing. Defaults to true, so a request that forgets
+    /// to say is a dry run, not a launch.
+    #[serde(default = "default_true")]
+    pub dry_run: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// POST /api/admin/membership/onboarding/launch -- give the members there are
+/// now their grace period (#299), or, as a dry run, say how many it would.
+/// Refused while the space has no course, which nobody could finish.
+async fn admin_onboarding_launch(
+    admin: AdminUser,
+    State(state): State<AppState>,
+    Json(req): Json<OnboardingLaunchRequest>,
+) -> Result<Json<ApiResponse<crate::membership::OnboardingLaunch>>, ApiError> {
+    require_enabled(&state)?;
+    if !state.db.space_course_has_steps().map_err(ApiError::from)? {
+        return Err(ApiError::BadRequest(
+            "The space has no onboarding course yet: add its steps (the waiver) first".to_string(),
+        ));
+    }
+    let report = service(&state)?
+        .launch_onboarding(req.dry_run, admin.0.id)
+        .map_err(ApiError::from)?;
+    Ok(Json(ApiResponse::success(report)))
 }
 
 /// GET /api/admin/membership/onboarding/preview -- the first email and the

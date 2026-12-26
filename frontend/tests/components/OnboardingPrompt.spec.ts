@@ -74,4 +74,28 @@ describe('OnboardingPrompt', () => {
     expect(w.find('[data-test="onboarding-prompt"]').exists()).toBe(false)
     expect(w.find('[role="alert"]').exists()).toBe(false)
   })
+
+  // #299: an existing member in the launch's grace is told their deadline.
+  it("tells a member in the launch's grace their deadline", async () => {
+    get.mockClear()
+    get.mockResolvedValue({
+      success: true,
+      data: { onboarding_waiting: true, onboarding_deadline: '2027-04-25T12:00:00Z' },
+    })
+    const w = await prompt()
+    expect(w.find('[data-test="onboarding-deadline"]').text()).toContain(
+      new Date('2027-04-25T12:00:00Z').toLocaleDateString()
+    )
+  })
+
+  it('shows no deadline to a new member, who has none', async () => {
+    get.mockClear()
+    get.mockResolvedValue({
+      success: true,
+      data: { onboarding_waiting: true, onboarding_deadline: null },
+    })
+    const w = await prompt()
+    expect(w.find('[data-test="onboarding-prompt"]').exists()).toBe(true)
+    expect(w.find('[data-test="onboarding-deadline"]').exists()).toBe(false)
+  })
 })
