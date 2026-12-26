@@ -273,6 +273,10 @@ async function mainPhase() {
 
     // #298, emails off (as shipped): nothing is sent, but the list and the
     // preview work.
+    // #298: their own view says they wait -- what the home page's prompt reads.
+    const waitingFlag = async (who) =>
+      (await GET('/api/membership', as(who))).json?.data?.onboarding_waiting
+    assertEq('onboarding/a-held-member-is-told-they-wait', true, await waitingFlag(ona))
     ok('onboarding/emails-off-a-held-payer-is-sent-nothing', await noMailTo(ona.user.email))
     const listed = (await GET('/api/admin/membership/onboarding', T)).json?.data
     assertEq('onboarding/the-list-says-emails-are-off', false, listed?.emails)
@@ -335,6 +339,7 @@ async function mainPhase() {
     assertEq('onboarding/the-course-is-finished', 'complete', await courseState(ona))
     assertEq('onboarding/finishing-makes-a-member-at-once', 'active', await roleOf(ona))
     assertEq('onboarding/and-the-door-opens', true, await opens(ona))
+    assertEq('onboarding/a-member-who-finishes-is-not-told-to-wait', false, await waitingFlag(ona))
     // #298: and their reminders stop -- they are off the list.
     const after = (await GET('/api/admin/membership/onboarding', T)).json?.data?.waiting ?? []
     ok(

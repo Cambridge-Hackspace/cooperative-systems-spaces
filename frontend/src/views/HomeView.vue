@@ -4,6 +4,8 @@
       The space's own front page (#304): its index page from the site-pages
       repository. Everything below it on this page is live data, not wording.
     -->
+    <!-- #298: a member waiting on onboarding is told first. -->
+    <OnboardingPrompt />
     <div v-if="authStore.isAuthenticated" class="mb-8 flex flex-wrap items-center gap-4">
       <h2 class="text-2xl font-bold">Welcome back!</h2>
       <router-link to="/profile/me" class="btn btn-primary">Visit your dashboard</router-link>
@@ -100,6 +102,7 @@ import { ref, computed, defineAsyncComponent, onMounted } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import { useConfigStore } from '@/stores/config'
 import BrandContact from '@/components/BrandContact.vue'
+import OnboardingPrompt from '@/components/OnboardingPrompt.vue'
 import BrandPage from '@/components/BrandPage.vue'
 import { schedulesApi, homeLinksApi } from '@/utils/api'
 import { homeSlots } from '@/modules/registry'

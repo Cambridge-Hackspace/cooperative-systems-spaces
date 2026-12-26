@@ -43,6 +43,9 @@
 
     <MembershipProposals @changed="fetchStatus" />
 
+    <!-- #298: who the onboarding gate holds, and its emails. -->
+    <OnboardingWaitingCard class="mb-6" />
+
     <div class="card bg-base-100 shadow-xl mb-6">
       <div class="card-body">
         <h2 class="card-title">Log a cash payment</h2>
@@ -126,6 +129,7 @@ import { ref, computed, onMounted } from 'vue'
 import { apiClient } from '@/utils/api'
 import MembershipPlans from '@/components/MembershipPlans.vue'
 import MembershipProposals from '@/components/MembershipProposals.vue'
+import OnboardingWaitingCard from '@/components/OnboardingWaitingCard.vue'
 
 interface SyncRun {
   id: string

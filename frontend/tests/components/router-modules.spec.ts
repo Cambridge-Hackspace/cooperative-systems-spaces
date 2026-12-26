@@ -99,6 +99,7 @@ const PAGES = [
   { key: 'pages.site_enabled', path: '/page/about', name: 'site' },
   { key: 'groupsio', path: '/admin/groupsio', name: 'admin-groupsio' },
   { key: 'membership', path: '/admin/membership', name: 'admin-membership' },
+  { key: 'membership', path: '/onboarding', name: 'onboarding' },
   { key: 'tool_billing', path: '/admin/tool-billing', name: 'admin-tool-billing' },
   { key: 'visitors', path: '/admin/visitors', name: 'admin-visitors' },
 ]
