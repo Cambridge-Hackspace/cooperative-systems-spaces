@@ -755,4 +755,25 @@ describe('VisitorKioskView: signing up, passes and cards', () => {
     expect(w.find('[data-test="register-card"]').exists()).toBe(false)
     expect(w.find('[data-test="print-pass"]').exists()).toBe(false)
   })
+
+  // #298: the kiosk does not ask a member to sign; it says their door access
+  // waits on the waiver, and where to sign it -- the QR code carries the link.
+  it('tells a member waiting on onboarding where to sign, after their visit', async () => {
+    const link = 'https://space.example/onboarding'
+    const w = await recognizedVisit({ onboarding_waiting: true, onboarding_link: link })
+    const notice = w.get('[data-test="onboarding-waits"]')
+    expect(notice.text()).toContain('waiting on the membership waiver')
+    expect(notice.text()).toContain(link)
+    expect(notice.get('img').attributes('src')).toBe(`data:qr,${link}`)
+    // Their visit was recorded all the same.
+    expect(w.get('[data-test="done"]').text()).toContain('Thanks, Ada.')
+  })
+
+  it('says nothing about onboarding to a member who is not waiting', async () => {
+    const w = await recognizedVisit({ onboarding_waiting: false, onboarding_link: null })
+    expect(w.find('[data-test="onboarding-waits"]').exists()).toBe(false)
+    // Nor to one the server sent a link with but did not say waits.
+    const odd = await recognizedVisit({ onboarding_link: 'https://space.example/onboarding' })
+    expect(odd.find('[data-test="onboarding-waits"]').exists()).toBe(false)
+  })
 })

@@ -35,7 +35,7 @@
 
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { main, ok, assertEq, GET, POST, PUT, account, adminAccount, RUN_TAG } from './lib.mjs'
+import { main, ok, assertEq, GET, POST, PUT, account, adminAccount, RUN_TAG, boundDevice } from './lib.mjs'
 
 const STACK_DIR = process.env.CSS_STACK_DIR ?? '/stack'
 const CONFIG = join(STACK_DIR, 'config.toml')
@@ -277,6 +277,39 @@ async function mainPhase() {
     const waitingFlag = async (who) =>
       (await GET('/api/membership', as(who))).json?.data?.onboarding_waiting
     assertEq('onboarding/a-held-member-is-told-they-wait', true, await waitingFlag(ona))
+
+    // #298: the visitor kiosk tells them too, and where to finish -- it does
+    // not ask them to sign there.
+    const kioskId = (
+      await POST('/api/admin/visitors/kiosks', { ...T, body: { name: `Onboarding kiosk ${tag}` } })
+    ).json?.data?.id
+    const display = await boundDevice(T.token, kioskId, {
+      role: 'kiosk',
+      name: `onb-display-${tag}`,
+      mac: '02:00:00:00:29:81',
+    })
+    const reader = await boundDevice(T.token, kioskId, {
+      role: 'reader',
+      name: `onb-reader-${tag}`,
+      mac: '02:00:00:00:29:82',
+    })
+    ok('onboarding/the-kiosk-is-set-up', display.bindStatus === 201 && reader.bindStatus === 201)
+    const onaCard = `KO${tag}`.slice(0, 16)
+    await POST(`/api/cards/user/${ona.user.id}`, { ...T, body: { code: onaCard } })
+    const tapAtKiosk = async () => {
+      await POST(`/api/resources/${kioskId}/scan`, {
+        token: reader.token,
+        body: { card: onaCard },
+      })
+      return (await GET('/api/visitors/kiosk/tap', { token: display.token })).json?.data
+    }
+    const heldTap = await tapAtKiosk()
+    assertEq('onboarding/the-kiosk-says-a-held-member-waits', true, heldTap?.onboarding_waiting)
+    ok(
+      'onboarding/the-kiosk-says-where-to-finish',
+      String(heldTap?.onboarding_link ?? '').endsWith('/onboarding'),
+      JSON.stringify(heldTap)
+    )
     ok('onboarding/emails-off-a-held-payer-is-sent-nothing', await noMailTo(ona.user.email))
     const listed = (await GET('/api/admin/membership/onboarding', T)).json?.data
     assertEq('onboarding/the-list-says-emails-are-off', false, listed?.emails)
@@ -340,6 +373,13 @@ async function mainPhase() {
     assertEq('onboarding/finishing-makes-a-member-at-once', 'active', await roleOf(ona))
     assertEq('onboarding/and-the-door-opens', true, await opens(ona))
     assertEq('onboarding/a-member-who-finishes-is-not-told-to-wait', false, await waitingFlag(ona))
+    const doneTap = await tapAtKiosk()
+    assertEq(
+      'onboarding/the-kiosk-says-nothing-once-they-finish',
+      false,
+      doneTap?.onboarding_waiting
+    )
+    assertEq('onboarding/and-gives-no-link', null, doneTap?.onboarding_link)
     // #298: and their reminders stop -- they are off the list.
     const after = (await GET('/api/admin/membership/onboarding', T)).json?.data?.waiting ?? []
     ok(
