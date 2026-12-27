@@ -129,6 +129,13 @@
   position: relative;
   z-index: 1;
 }
+/* The header's menus (Admin, the avatar menu) drop down over the page. Every
+   child of #app is its own stacking context at the same z-index, so without
+   this the page, coming later, sits on top of them: they show through it
+   (the page has no background of its own) but every click lands on the page. */
+[data-theme='workshop'] #app > nav {
+  z-index: 2;
+}
 #ws-wall {
   position: fixed;
   inset: 0;

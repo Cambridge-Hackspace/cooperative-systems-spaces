@@ -52,7 +52,15 @@
             </li>
           </ul>
         </div>
-        <router-link to="/" class="btn btn-ghost">
+        <!-- The logo is a way home, not a tab: it never takes the active
+             highlight, which would paint over the logo's own colours. -->
+        <router-link
+          to="/"
+          class="btn btn-ghost"
+          active-class=""
+          exact-active-class=""
+          data-test="nav-logo"
+        >
           <img
             v-if="logoSrc"
             :src="logoSrc"
