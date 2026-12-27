@@ -200,3 +200,46 @@ describe("cmi5's entries", () => {
     expect(w.find('a[href="/admin/cmi5"]').exists()).toBe(false)
   })
 })
+
+// The Users page is retired into the roster. Staff reached the member list
+// only through the top-level Users link (the Admin menu is an admin's), so that
+// link became Roster rather than vanishing -- and an admin, who has Roster under
+// Admin already, is not shown it twice.
+describe('the roster link', () => {
+  const STAFF = ['member.access', 'staff.access']
+  const ADMIN = ['member.access', 'staff.access', 'admin.access']
+
+  it.each([PLACES.mobile, PLACES.desktop])('is offered to staff in %s', async (at) => {
+    me = { permissions: STAFF }
+    const w = await app(false)
+    const links = w.find(at).findAll('a[href="/admin/roster"]')
+    expect(links).toHaveLength(1)
+    expect(links[0].text()).toBe('Roster')
+  })
+
+  it('appears once per menu for an admin: under Admin, not beside it', async () => {
+    me = { permissions: ADMIN }
+    const w = await app(false)
+    for (const at of [PLACES.mobile, PLACES.desktop]) {
+      const all = w.find(at).findAll('a[href="/admin/roster"]')
+      expect(all).toHaveLength(1)
+      expect(w.find(at).find('details ul a[href="/admin/roster"]').exists()).toBe(true)
+    }
+  })
+
+  it('is not offered to a member who is not staff', async () => {
+    me = { permissions: ['member.access'] }
+    const w = await app(false)
+    expect(w.find(`${PLACES.desktop} a[href="/about"]`).exists()).toBe(true)
+    expect(w.find('a[href="/admin/roster"]').exists()).toBe(false)
+  })
+
+  it('leaves no link to the retired Users page anywhere', async () => {
+    for (const permissions of [STAFF, ADMIN]) {
+      me = { permissions }
+      const w = await app(false)
+      expect(w.find('a[href="/users"]').exists()).toBe(false)
+      expect(w.findAll('a').map((a) => a.text())).not.toContain('Users')
+    }
+  })
+})

@@ -31,8 +31,8 @@
             </li>
             <li><router-link to="/contact">Contact</router-link></li>
             <li><router-link to="/directions">Directions</router-link></li>
-            <li v-if="authStore.isAuthenticated && canAccessStaff">
-              <router-link to="/users">Users</router-link>
+            <li v-if="authStore.isAuthenticated && canAccessStaff && !canAccessAdmin">
+              <router-link to="/admin/roster">Roster</router-link>
             </li>
             <li v-if="authStore.isAuthenticated && canSeeAlerts">
               <router-link to="/alerts">Alerts</router-link>
@@ -102,9 +102,13 @@
               >Directions</router-link
             >
           </li>
-          <li v-if="authStore.isAuthenticated && canAccessStaff">
-            <router-link to="/users" :class="{ active: $route.name === 'users' }"
-              >Users</router-link
+          <!-- Staff reach the roster here; an admin has it under Admin. -->
+          <li v-if="authStore.isAuthenticated && canAccessStaff && !canAccessAdmin">
+            <router-link
+              to="/admin/roster"
+              :class="{ active: $route.name === 'admin-roster' }"
+              data-test="nav-roster"
+              >Roster</router-link
             >
           </li>
           <li v-if="authStore.isAuthenticated && canSeeAlerts">

@@ -51,6 +51,16 @@ describe('the route guard', () => {
     expect(await land('/admin/roster')).toBe('/admin/roster')
   })
 
+  // The Users page is retired into the roster: an old link or bookmark lands
+  // there, under the roster's own guard, and a member profile by id still opens.
+  it('sends /users to the roster, and keeps the roster guard on the way', async () => {
+    signIn(['member.access', 'staff.access'])
+    expect(await land('/users')).toBe('/admin/roster')
+    expect(await land('/users/abc')).toBe('/users/abc')
+    signIn(['member.access'])
+    expect(await land('/users')).toBe('/')
+  })
+
   it('reads no role name: "admin" with no permissions opens nothing', async () => {
     signIn([], 'admin')
     expect(await land('/admin/rbac')).toBe('/')
