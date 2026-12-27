@@ -285,6 +285,15 @@ const control: Connect.NextHandleFunction = (req, res) => {
     if (path === '/requests') {
       return ok(res, world.requests)
     }
+    if (path === '/theme') {
+      // The space's default theme in the config the fake serves (#305).
+      const body = (await readBody(req)) as Record<string, unknown>
+      if (typeof body.default_theme !== 'string') {
+        return err(res, 400, 'theme wants a string default_theme')
+      }
+      world.defaultTheme = body.default_theme
+      return ok(res, world.defaultTheme)
+    }
     if (path === '/modules') {
       // Switch a module on or off in the config the fake serves (#306).
       // Each key named is set; a key left out keeps its value. An unknown key,
@@ -368,6 +377,7 @@ const api: Connect.NextHandleFunction = (req, res) => {
       // a fake that tests the client against a server that does not exist.
       return ok(res, {
         site: { site_name: 'Fake Space' },
+        theme: { default_theme: world.defaultTheme },
         pages: {
           wiki_enabled: world.modules.wiki,
           wiki_link: world.modules.wiki ? 'Navigation' : 'None',

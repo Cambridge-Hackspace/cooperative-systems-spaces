@@ -68,6 +68,12 @@ export async function setModules(
   if (!res.ok()) throw new Error(`fake modules failed: ${res.status()}`)
 }
 
+/** Set the space's default theme in the config the fake serves (#305). */
+export async function setDefaultTheme(request: APIRequestContext, theme: string) {
+  const res = await request.post('/__fake/theme', { data: { default_theme: theme } })
+  if (!res.ok()) throw new Error(`fake theme failed: ${res.status()}`)
+}
+
 export const PASSWORD = 'fake-password'
 
 /**
