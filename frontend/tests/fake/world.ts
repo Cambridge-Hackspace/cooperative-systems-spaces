@@ -173,6 +173,8 @@ export class World {
    * `/__fake/modules` to see the module both ways.
    */
   modules: Record<FakeModule, boolean> = allModulesOff()
+  /** `[theme] default_theme` as /config/public serves it ('' = none). */
+  defaultTheme = ''
   armed: Armed[] = []
   /** Every request the fake has seen, so a spec can assert on retries. */
   requests: Array<{ method: string; path: string }> = []
@@ -204,6 +206,7 @@ export class World {
     ]
     this.challenges.clear()
     this.modules = allModulesOff()
+    this.defaultTheme = ''
     this.recoveryCodes = ['ABCD-EFGH-JKLM', 'NPQR-STUV-WXYZ']
     this.profileFields = [
       {
