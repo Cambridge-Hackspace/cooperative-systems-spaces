@@ -309,13 +309,11 @@ const router = createRouter({
       },
     },
     {
+      // The Users page is retired: the roster does everything it did, access
+      // cards included. Old links and bookmarks land on the roster.
       path: '/users',
       name: 'users',
-      component: () => import('@/views/UsersView.vue'),
-      meta: {
-        requiresAuth: true,
-        requiredPermission: 'staff.access',
-      },
+      redirect: '/admin/roster',
     },
     {
       path: '/users/:userId',

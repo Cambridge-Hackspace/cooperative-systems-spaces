@@ -110,6 +110,10 @@ const stubs = {
     props: ['userId', 'username'],
     template: '<div data-testid="membership-modal">{{ userId }}|{{ username }}</div>',
   },
+  AccessCardManagement: {
+    props: ['userId'],
+    template: '<div data-testid="card-management">{{ userId }}</div>',
+  },
 }
 
 function user(overrides: Partial<User> = {}): User {
@@ -315,6 +319,38 @@ describe('the membership control', () => {
     )
     await wrapper.find('[data-manage-membership="other"]').trigger('click')
     expect(wrapper.find('[data-testid="membership-modal"]').text()).toBe('other|ada')
+  })
+})
+
+// Access cards moved here from the retired Users page. Admin-only, as they were
+// there, because the /cards API behind them is admin-guarded.
+describe('the access-cards control', () => {
+  const other = () => user({ id: 'other', username: 'ada', full_name: 'Ada L' })
+
+  it('is offered to an admin, closed until asked for', async () => {
+    const { wrapper } = await mountRoster('admin', [other()])
+    expect(wrapper.find('[data-manage-cards="other"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="cards-modal"]').exists()).toBe(false)
+  })
+
+  it('is not offered to staff', async () => {
+    const { wrapper } = await mountRoster('staff', [other()])
+    expect(wrapper.find('[data-manage-cards]').exists()).toBe(false)
+    // The row itself rendered, so the control's absence is the permission's.
+    expect(wrapper.text()).toContain('ada')
+  })
+
+  it('opens for the member whose row was pressed, and closes', async () => {
+    const { wrapper } = await mountRoster('admin', [
+      user({ id: 'first', username: 'bruno' }),
+      other(),
+    ])
+    await wrapper.find('[data-manage-cards="other"]').trigger('click')
+    const modal = wrapper.find('[data-testid="cards-modal"]')
+    expect(modal.find('[data-testid="card-management"]').text()).toBe('other')
+    expect(modal.text()).toContain('Ada L (ada)')
+    await modal.find('.modal-action button').trigger('click')
+    expect(wrapper.find('[data-testid="cards-modal"]').exists()).toBe(false)
   })
 })
 

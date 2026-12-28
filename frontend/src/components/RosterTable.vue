@@ -326,6 +326,11 @@
                         View Profile
                       </router-link>
                     </li>
+                    <li v-if="canManageCards">
+                      <a href="#" :data-manage-cards="user.id" @click.prevent="cardsTarget = user">
+                        Manage access cards
+                      </a>
+                    </li>
                     <li v-if="user.id !== authStore.user?.id">
                       <a href="#" :data-merge-user="user.id" @click.prevent="openMerge(user)">
                         Merge into…
@@ -339,6 +344,23 @@
         </table>
       </div>
     </div>
+
+    <!-- Access cards (moved here from the retired Users page) -->
+    <dialog v-if="cardsTarget" class="modal modal-open" data-testid="cards-modal">
+      <div class="modal-box max-w-2xl">
+        <h3 class="font-bold text-lg mb-1">Access cards</h3>
+        <p class="text-sm text-base-content/60 mb-4">
+          {{ cardsTarget.full_name }} ({{ cardsTarget.username }})
+        </p>
+        <AccessCardManagement :user-id="cardsTarget.id" />
+        <div class="modal-action">
+          <button class="btn" @click="cardsTarget = null">Close</button>
+        </div>
+      </div>
+      <form method="dialog" class="modal-backdrop" @click="cardsTarget = null">
+        <button>close</button>
+      </form>
+    </dialog>
 
     <MemberMembershipModal
       v-if="membershipTarget"
@@ -417,6 +439,7 @@ import type { User, UserRole, RbacRole, AssignedUserRole, MergeOutcome } from '@
 import UserMergeModal from '@/components/UserMergeModal.vue'
 import UserMfaModal from '@/components/UserMfaModal.vue'
 import MemberMembershipModal from '@/components/MemberMembershipModal.vue'
+import AccessCardManagement from '@/components/AccessCardManagement.vue'
 import { useConfigStore } from '@/stores/config'
 import { useTiersStore } from '@/stores/tiers'
 
@@ -485,6 +508,10 @@ const availableRoles = computed(() => tiersStore.options)
 const canEditRoles = computed(() => authStore.isAdmin)
 const canToggleUserStatus = computed(() => authStore.isAdmin)
 const canResetMfa = computed(() => authStore.isAdmin)
+// Access cards: admin-only, because the /cards API is admin-guarded.
+const canManageCards = computed(() => authStore.isAdmin)
+/** The member whose access cards are being managed, while that dialog is open. */
+const cardsTarget = ref<User | null>(null)
 
 // #274: an admin opens a member's membership (plan, override, what they owe)
 // from their row, where the membership module is switched on.
